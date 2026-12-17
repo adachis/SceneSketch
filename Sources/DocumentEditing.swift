@@ -22,6 +22,27 @@ enum DocumentEditing {
         restore(next, to: binding, undoManager: undoManager, name: name)
     }
 
+    static func setImportedDescription(_ description: String, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {
+        guard let frame = binding.wrappedValue.frames.first(where: { $0.id == id }),
+              frame.description != description else { return }
+        setDescription(description, approved: false, for: id, in: binding, undoManager: undoManager)
+    }
+
+    private static func setDescription(_ description: String, approved: Bool, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {
+        var document = binding.wrappedValue
+        guard let index = document.frames.firstIndex(where: { $0.id == id }) else { return }
+        let previous = document.frames[index].description
+        let wasApproved = document.frames[index].approved
+        guard previous != description || wasApproved != approved else { return }
+        undoManager?.registerUndo(withTarget: DocumentUndoTarget.shared) { [weak undoManager] _ in
+            setDescription(previous, approved: wasApproved, for: id, in: binding, undoManager: undoManager)
+        }
+        undoManager?.setActionName(L("Describe shot"))
+        document.frames[index].description = description
+        document.frames[index].approved = approved
+        binding.wrappedValue = document
+    }
+
     private static func restore(_ value: StoryboardDocument, to binding: Binding<StoryboardDocument>, undoManager: UndoManager?, name: String) {
         let previous = binding.wrappedValue
         undoManager?.registerUndo(withTarget: DocumentUndoTarget.shared) { [weak undoManager] _ in

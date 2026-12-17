@@ -44,7 +44,7 @@ struct ModelManagementView: View {
             HStack {
                 Text(L("Local models")).font(.title2.bold())
                 Spacer()
-                Text(models.allReady ? L("Ready offline") : L("Setup needed")).foregroundStyle(.secondary)
+                Text(models.requiredReady ? L("Ready offline") : L("Setup needed")).foregroundStyle(.secondary)
             }
             ForEach(ModelGroup.allCases) { group in
                 HStack(spacing: 14) {
@@ -74,9 +74,9 @@ struct ModelManagementView: View {
                 HStack { Text(models.status).font(.callout); Spacer(); Button(L("Pause")) { models.pause() } }
             } else {
                 HStack {
-                    if !models.allReady {
-                        Button(L("Download all — %@", ByteCountFormatter.string(fromByteCount: models.missingBytes(Set(ModelGroup.allCases)), countStyle: .file))) {
-                            models.install(Set(ModelGroup.allCases))
+                    if !models.requiredReady {
+                        Button(L("Download all — %@", ByteCountFormatter.string(fromByteCount: models.missingBytes(ModelGroup.required), countStyle: .file))) {
+                            models.install(ModelGroup.required)
                         }.buttonStyle(.borderedProminent).disabled(!models.canManage)
                     }
                     Button(L("Verify files")) { models.verify() }.disabled(!models.canManage)

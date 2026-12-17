@@ -1,0 +1,218 @@
+import Foundation
+import MLX
+import MLXLLM
+import MLXLMCommon
+
+enum EnrichmentModelChoice: Sendable {
+    case qwen35_9B(URL)
+    case qwen3_4B(URL)
+
+    var directory: URL {
+        switch self {
+        case .qwen35_9B(let url), .qwen3_4B(let url):
+            return url
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .qwen35_9B: "Qwen3.5-9B-4bit"
+        case .qwen3_4B: "Qwen3-4B-MLX-4bit"
+        }
+    }
+}
+
+struct EnrichmentSummary: Sendable {
+    var modelLabel: String
+    var totalShots: Int
+    var enrichedShots: Int
+    var fallbackShots: Int
+    var peakMemoryBytes: Int
+}
+
+struct DescribedShot: Sendable {
+    var linkedDescription: String
+    var plainDescription: String
+    var inFrameTokens: [String]
+    var usedFallback: Bool
+}
+
+protocol ShotEnrichmentSession: Sendable {
+    var choice: EnrichmentModelChoice { get }
+    func enrichShot(contextPack: String, entities: [StoryEntity]) async throws -> DescribedShot
+    func unload() async
+}
+
+enum ShotEnricher {
+    static let modelIdentifier9B = "mlx-community/Qwen3.5-9B-4bit"
+
+    nonisolated static var isModelAvailable: Bool {
+        guard let root = try? ModelPaths.root() else { return false }
+        return resolveModel(at: root) != nil
+    }
+
+    nonisolated static func resolveModel(at root: URL, forceFallback: Bool = false) -> EnrichmentModelChoice? {
+        if !forceFallback, let catalog = try? ModelCatalog.bundled(), catalog.isReady(.enrichment, at: root) {
+            return .qwen35_9B(root.appendingPathComponent(modelIdentifier9B, isDirectory: true))
+        }
+        let text = root.appendingPathComponent("text", isDirectory: true)
+        let required = ["config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors"]
+        guard required.allSatisfy({ FileManager.default.fileExists(atPath: text.appendingPathComponent($0).path) }) else {
+            return nil
+        }
+        return .qwen3_4B(text)
+    }
+
+    actor Session: ShotEnrichmentSession {
+        let choice: EnrichmentModelChoice
+        private var container: ModelContainer?
+        private var previousCacheLimit: Int?
+
+        private init(choice: EnrichmentModelChoice, container: ModelContainer, previousCacheLimit: Int?) {
+            self.choice = choice
+            self.container = container
+            self.previousCacheLimit = previousCacheLimit
+        }
+
+        static func load(modelRoot: URL, forceFallback: Bool = false, cacheLimit: Int? = 256 * 1_024 * 1_024) async throws -> Session {
+            guard let choice = resolveModel(at: modelRoot, forceFallback: forceFallback) else {
+                throw ModelError.notInstalled(.drawing)
+            }
+            let previousCacheLimit = cacheLimit.map { _ in MLX.Memory.cacheLimit }
+            if let cacheLimit { MLX.Memory.cacheLimit = cacheLimit }
+            do {
+                // The text factory reads the language weights from the multimodal checkpoint.
+                let loaded = try await LLMModelFactory.shared.loadContainer(
+                    from: choice.directory.resolvingSymlinksInPath(), using: LocalTokenizerLoader()
+                )
+                return Session(choice: choice, container: loaded, previousCacheLimit: previousCacheLimit)
+            } catch {
+                Stream.gpu.synchronize()
+                MLX.Memory.clearCache()
+                if let previousCacheLimit { MLX.Memory.cacheLimit = previousCacheLimit }
+                throw error
+            }
+        }
+
+        func unload() {
+            container = nil
+            Stream.gpu.synchronize()
+            MLX.Memory.clearCache()
+            if let previousCacheLimit {
+                MLX.Memory.cacheLimit = previousCacheLimit
+                self.previousCacheLimit = nil
+            }
+        }
+
+        func enrichShot(
+            contextPack: String,
+            entities: [StoryEntity]
+        ) async throws -> DescribedShot {
+            guard let container else { throw CancellationError() }
+            for attempt in 0..<2 {
+                try Task.checkCancellation()
+                let prompt = attempt == 0 ? contextPack : contextPack + "\nReturn only the requested JSON object."
+                // Finish the current generation before releasing the render lock on cancellation.
+                let raw = try await Task {
+                    let chat = ChatSession(
+                        container,
+                        instructions: ShotEnrichmentPolicy.systemPrompt,
+                        generateParameters: .init(maxTokens: 320, temperature: 0),
+                        additionalContext: ["enable_thinking": false]
+                    )
+                    do {
+                        let response = try await chat.respond(to: prompt)
+                        await chat.clear()
+                        return response
+                    } catch {
+                        await chat.clear()
+                        throw error
+                    }
+                }.value
+                try Task.checkCancellation()
+                guard let object = ShotEnrichmentPolicy.parseJSONObject(from: raw) else { continue }
+                let scrubbed = ShotEnrichmentPolicy.scrubShotDescription(object.visualDescription)
+                let bounded = ShotEnrichmentPolicy.enforceWordLimit(scrubbed)
+                guard bounded.contains(where: \.isLetter) else { continue }
+                let linked = ShotEnrichmentPolicy.relinkEntities(in: bounded, inFrame: object.inFrame, entities: entities)
+                let plain = (try? EntityTokens.resolve(linked.text, entities: entities)) ?? bounded
+                return DescribedShot(linkedDescription: linked.text, plainDescription: plain, inFrameTokens: linked.inFrameTokens, usedFallback: false)
+            }
+            return DescribedShot(linkedDescription: "", plainDescription: "", inFrameTokens: [], usedFallback: true)
+        }
+    }
+
+    static func enrich(
+        draft: ScreenplayDraft,
+        isolation: isolated (any Actor)? = #isolation,
+        describe: (StoryboardFrame, String, Int, Int) async throws -> DescribedShot?,
+        onShot: @MainActor @Sendable (UUID, String) -> Bool
+    ) async throws -> (enriched: Int, fallback: Int) {
+        let entitiesByID = Dictionary(uniqueKeysWithValues: draft.entities.map { ($0.id, $0) })
+        let framesByScene = Dictionary(grouping: draft.frames, by: \.sceneID)
+        let totalToProcess = draft.frames.count
+        var processed = 0
+        var enrichedCount = 0
+        var fallbackCount = 0
+
+        for scene in draft.scenes {
+            let locationDescription = scene.locationID.flatMap { entitiesByID[$0]?.description } ?? ""
+            let sceneFrames = framesByScene[scene.id, default: []]
+            var charactersSoFar: [String] = []
+            var seenNorm = Set<String>()
+            var previousShots: [String] = []
+            var previousSpeakers: [String] = []
+
+            func appendCharacter(_ name: String) {
+                let norm = name.normalizedName
+                guard !norm.isEmpty, seenNorm.insert(norm).inserted else { return }
+                charactersSoFar.append(name)
+            }
+
+            for frame in sceneFrames {
+                try Task.checkCancellation()
+                let rawAction = ShotEnrichmentPolicy.actionText(for: frame, entities: draft.entities)
+                for speaker in previousSpeakers { appendCharacter(speaker) }
+                for entity in EntityTokens.mentioned(frame.description, entities: draft.entities) where entity.kind == .character {
+                    for part in ShotEnrichmentPolicy.splitSpeakers(entity.name) { appendCharacter(part) }
+                }
+                for name in ShotEnrichmentPolicy.charactersInText(rawAction, entities: draft.entities) {
+                    appendCharacter(name)
+                }
+                let precedingSpeaker = draft.precedingSpeakers[frame.id] ?? ""
+                for name in ShotEnrichmentPolicy.splitSpeakers(precedingSpeaker) { appendCharacter(name) }
+
+                processed += 1
+                let pack = ShotEnrichmentPolicy.formatContextPack(
+                    sceneHeading: scene.title,
+                    locationDescription: locationDescription,
+                    charactersSoFar: charactersSoFar,
+                    previousShots: previousShots,
+                    precedingSpeaker: precedingSpeaker,
+                    currentAction: rawAction
+                )
+                let outcome = try await describe(frame, pack, processed, totalToProcess)
+                try Task.checkCancellation()
+                if let outcome, !outcome.usedFallback, !outcome.linkedDescription.isEmpty,
+                   await onShot(frame.id, outcome.linkedDescription) {
+                    enrichedCount += 1
+                    previousShots.append(outcome.plainDescription)
+                    for tokenOrName in outcome.inFrameTokens {
+                        if let resolved = try? EntityTokens.resolve(tokenOrName, entities: draft.entities) {
+                            appendCharacter(resolved)
+                        } else {
+                            appendCharacter(tokenOrName)
+                        }
+                    }
+                } else {
+                    if outcome?.usedFallback == true { fallbackCount += 1 }
+                    previousShots.append(rawAction)
+                }
+                previousShots = Array(previousShots.suffix(2))
+                previousSpeakers = ShotEnrichmentPolicy.extractDialogueSpeakers(from: frame.sourceText)
+            }
+        }
+
+        return (enrichedCount, fallbackCount)
+    }
+}
