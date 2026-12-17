@@ -133,12 +133,18 @@ struct BoardEditor: View {
         .sheet(isPresented: $showProduction) { ProductionDetailsView(details: documentBinding.production) }
         .sheet(isPresented: $showSetup) { ModelSetupView() }
         .sheet(isPresented: $showLibrary) { LibraryEditor(document: documentBinding) }
-        .sheet(item: $draft) { value in
+        .sheet(item: $draft, onDismiss: {
+            if importDescription.progress == nil {
+                Task { await RenderService.shared.releaseUnusedEnrichment() }
+            }
+        }) { value in
             ImportReview(draft: value) { approved, describe in
                 let (updated, imported) = approved.incorporating(into: document)
                 document = updated; selectedID = document.frames.last?.id; sceneID = document.scenes.last?.id
                 if describe {
                     importDescription.enqueue(imported, document: trackedDocument, undoManager: undoManager)
+                } else {
+                    Task { await RenderService.shared.releaseUnusedEnrichment() }
                 }
                 status = L("Imported scenes: %@. Shots: %@.", String(approved.scenes.count), String(approved.frames.count))
             }
@@ -377,7 +383,10 @@ struct BoardEditor: View {
         busy = true; status = L("Reading screenplay…")
         Task {
             do {
-                draft = try await Task.detached { try ScreenplayImporter.read(url) { update in Task { @MainActor in status = update } } }.value
+                var parsed = try await Task.detached { try ScreenplayImporter.read(url) { update in Task { @MainActor in status = update } } }.value
+                status = L("Checking location descriptions…")
+                await RenderService.shared.filterLocationDescriptions(in: &parsed)
+                draft = parsed
                 status = L("Review the imported screenplay.")
             } catch { errorMessage = (error as? ImportError)?.localizedDescription ?? L("The screenplay couldn’t be read.  Try a PDF, Final Draft, Fountain, or text file."); status = L("Import failed.") }
             busy = false

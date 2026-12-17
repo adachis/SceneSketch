@@ -40,6 +40,8 @@ struct StoryboardCheck {
             try await ReleaseChecks.editor()
         } else if mode == "age-remap" {
             try AgeRemapChecks.run()
+        } else if mode == "staging-cases" {
+            try StagingChecks.run()
         } else if mode == "release" {
             try await ReleaseChecks.run()
         } else if mode == "props" {

@@ -130,7 +130,7 @@ actor RenderService {
             }
             let englishScene = RenderTextPolicy.prepare(try await PromptNormalizer.translateIfNeeded(context.sceneContext, modelRoot: root))
             MLX.Memory.clearCache()
-            let sceneDescription = AgeRemap.apply(RenderTextPolicy.prepare(ShotStaging.prepare(cleaned)))
+            let sceneDescription = AgeRemap.apply(RenderTextPolicy.prepare(ShotStaging.prepare(cleaned, sourceText: frame.sourceText)))
             let prompt = try context.prompt(sceneDescription: sceneDescription, englishDescriptions: englishDescriptions, englishScene: englishScene)
             progress(L("Preparing the image model…"))
             let textDirectory = root.appendingPathComponent("text")
@@ -215,6 +215,40 @@ actor RenderService {
             try await Task.detached(priority: .userInitiated) {
                 try await PromptNormalizer.synthesizeDescription(existing: existing, observations: observations, kind: kind, modelRoot: Self.modelDirectory())
             }.value
+        }
+    }
+
+    func releaseUnusedEnrichment() async {
+        guard !enrichmentActive && !describingShot else { return }
+        await unloadEnrichment()
+    }
+
+    /// Filters candidate location descriptions using the loaded (or resolved) import language model.
+    func filterLocationDescriptions(in draft: inout ScreenplayDraft, forceFallback: Bool = false) async {
+        guard draft.entities.contains(where: { $0.kind == .location && !$0.description.isEmpty }) else { return }
+        guard !foregroundActive && renderBatches == 0 else {
+            for i in draft.entities.indices where draft.entities[i].kind == .location {
+                draft.entities[i].description = ""
+            }
+            return
+        }
+        describingShot = true
+        defer {
+            describingShot = false
+            wakeWaiters()
+        }
+        do {
+            if enrichmentSession == nil {
+                enrichmentSession = try await loadEnrichment(forceFallback)
+            }
+            guard let session = enrichmentSession else { return }
+            await ScreenplayBible.filterLocations(entities: &draft.entities, scenes: draft.scenes, frames: draft.frames) { name, line in
+                try await session.judgeLocation(name: name, description: line)
+            }
+        } catch {
+            for i in draft.entities.indices where draft.entities[i].kind == .location {
+                draft.entities[i].description = ""
+            }
         }
     }
 
