@@ -38,6 +38,8 @@ struct StoryboardCheck {
             print(try await RenderService.shared.synthesizeDescription(existing: args[1], observations: [args[2]], kind: EntityKind(rawValue: args[3]) ?? .character))
         } else if mode == "editor-check" {
             try await ReleaseChecks.editor()
+        } else if mode == "age-remap" {
+            try AgeRemapChecks.run()
         } else if mode == "release" {
             try await ReleaseChecks.run()
         } else if mode == "props" {

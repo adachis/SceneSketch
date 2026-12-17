@@ -46,10 +46,13 @@ actor RenderService {
                 progress(L("Using your original description…"))
             }
             var englishDescriptions: [UUID: String] = [:]
-            for entity in context.entities { englishDescriptions[entity.id] = RenderTextPolicy.prepare(try await PromptNormalizer.translateIfNeeded(entity.description, modelRoot: root)) }
+            for entity in context.entities {
+                englishDescriptions[entity.id] = AgeRemap.apply(RenderTextPolicy.prepare(try await PromptNormalizer.translateIfNeeded(entity.description, modelRoot: root)))
+            }
             let englishScene = RenderTextPolicy.prepare(try await PromptNormalizer.translateIfNeeded(context.sceneContext, modelRoot: root))
             MLX.Memory.clearCache()
-            let prompt = try context.prompt(sceneDescription: RenderTextPolicy.prepare(ShotStaging.prepare(cleaned)), englishDescriptions: englishDescriptions, englishScene: englishScene)
+            let sceneDescription = AgeRemap.apply(RenderTextPolicy.prepare(ShotStaging.prepare(cleaned)))
+            let prompt = try context.prompt(sceneDescription: sceneDescription, englishDescriptions: englishDescriptions, englishScene: englishScene)
             progress(L("Preparing the image model…"))
             let textDirectory = root.appendingPathComponent("text")
             let localText = FileManager.default.fileExists(atPath: textDirectory.appendingPathComponent("config.json").path) ? textDirectory : nil
@@ -75,7 +78,7 @@ actor RenderService {
             guard let adapter = adapterURL ?? Bundle.main.url(forResource: "StoryboardStyle", withExtension: "safetensors") else {
                 throw RenderError.missingAdapter
             }
-            _ = try pipeline.loadLoRA(.init(filePath: adapter.path, scale: 3.5))
+            _ = try pipeline.loadLoRA(.init(filePath: adapter.path, scale: StyleAdapter.scale))
             try Task.checkCancellation()
             progress(L("Drawing the frame…"))
             let references = try context.references.map { reference in
