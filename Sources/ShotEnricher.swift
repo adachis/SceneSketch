@@ -30,6 +30,19 @@ struct EnrichmentSummary: Sendable {
     var peakMemoryBytes: Int
 }
 
+struct DescribedShot: Sendable {
+    var linkedDescription: String
+    var plainDescription: String
+    var inFrameTokens: [String]
+    var usedFallback: Bool
+}
+
+protocol ShotEnrichmentSession: Sendable {
+    var choice: EnrichmentModelChoice { get }
+    func enrichShot(contextPack: String, entities: [StoryEntity]) async throws -> DescribedShot
+    func unload() async
+}
+
 enum ShotEnricher {
     static let modelIdentifier9B = "mlx-community/Qwen3.5-9B-4bit"
 
@@ -50,36 +63,51 @@ enum ShotEnricher {
         return .qwen3_4B(text)
     }
 
-    final class Session {
+    actor Session: ShotEnrichmentSession {
         let choice: EnrichmentModelChoice
         private var container: ModelContainer?
+        private var previousCacheLimit: Int?
 
-        private init(choice: EnrichmentModelChoice, container: ModelContainer) {
+        private init(choice: EnrichmentModelChoice, container: ModelContainer, previousCacheLimit: Int?) {
             self.choice = choice
             self.container = container
+            self.previousCacheLimit = previousCacheLimit
         }
 
-        static func load(modelRoot: URL, forceFallback: Bool = false) async throws -> Session {
+        static func load(modelRoot: URL, forceFallback: Bool = false, cacheLimit: Int? = 256 * 1_024 * 1_024) async throws -> Session {
             guard let choice = resolveModel(at: modelRoot, forceFallback: forceFallback) else {
                 throw ModelError.notInstalled(.drawing)
             }
-            // The text factory reads the language weights from the multimodal checkpoint.
-            let loaded = try await LLMModelFactory.shared.loadContainer(
-                from: choice.directory.resolvingSymlinksInPath(), using: LocalTokenizerLoader()
-            )
-            return Session(choice: choice, container: loaded)
+            let previousCacheLimit = cacheLimit.map { _ in MLX.Memory.cacheLimit }
+            if let cacheLimit { MLX.Memory.cacheLimit = cacheLimit }
+            do {
+                // The text factory reads the language weights from the multimodal checkpoint.
+                let loaded = try await LLMModelFactory.shared.loadContainer(
+                    from: choice.directory.resolvingSymlinksInPath(), using: LocalTokenizerLoader()
+                )
+                return Session(choice: choice, container: loaded, previousCacheLimit: previousCacheLimit)
+            } catch {
+                Stream.gpu.synchronize()
+                MLX.Memory.clearCache()
+                if let previousCacheLimit { MLX.Memory.cacheLimit = previousCacheLimit }
+                throw error
+            }
         }
 
         func unload() {
             container = nil
             Stream.gpu.synchronize()
             MLX.Memory.clearCache()
+            if let previousCacheLimit {
+                MLX.Memory.cacheLimit = previousCacheLimit
+                self.previousCacheLimit = nil
+            }
         }
 
         func enrichShot(
             contextPack: String,
             entities: [StoryEntity]
-        ) async throws -> (linkedDescription: String, plainDescription: String, inFrameTokens: [String], usedFallback: Bool) {
+        ) async throws -> DescribedShot {
             guard let container else { throw CancellationError() }
             for attempt in 0..<2 {
                 try Task.checkCancellation()
@@ -103,34 +131,26 @@ enum ShotEnricher {
                 }.value
                 try Task.checkCancellation()
                 guard let object = ShotEnrichmentPolicy.parseJSONObject(from: raw) else { continue }
-                let scrubbed = ShotEnrichmentPolicy.scrubTraitLeaks(object.visualDescription)
+                let scrubbed = ShotEnrichmentPolicy.scrubShotDescription(object.visualDescription)
                 let bounded = ShotEnrichmentPolicy.enforceWordLimit(scrubbed)
                 guard bounded.contains(where: \.isLetter) else { continue }
                 let linked = ShotEnrichmentPolicy.relinkEntities(in: bounded, inFrame: object.inFrame, entities: entities)
                 let plain = (try? EntityTokens.resolve(linked.text, entities: entities)) ?? bounded
-                return (linked.text, plain, linked.inFrameTokens, false)
+                return DescribedShot(linkedDescription: linked.text, plainDescription: plain, inFrameTokens: linked.inFrameTokens, usedFallback: false)
             }
-            return ("", "", [], true)
+            return DescribedShot(linkedDescription: "", plainDescription: "", inFrameTokens: [], usedFallback: true)
         }
     }
 
     static func enrich(
         draft: ScreenplayDraft,
-        modelRoot: URL,
-        forceFallback: Bool = false,
-        skipFrameIDs: Set<UUID> = [],
-        progress: @MainActor @Sendable (Int, Int) -> Void,
-        onShot: @MainActor @Sendable (UUID, String) -> Void
-    ) async throws -> EnrichmentSummary {
-        MLX.Memory.peakMemory = 0
-        defer { MLX.Memory.clearCache() }
-        try Task.checkCancellation()
-        let session = try await Session.load(modelRoot: modelRoot, forceFallback: forceFallback)
-        defer { session.unload() }
-
+        isolation: isolated (any Actor)? = #isolation,
+        describe: (StoryboardFrame, String, Int, Int) async throws -> DescribedShot?,
+        onShot: @MainActor @Sendable (UUID, String) -> Bool
+    ) async throws -> (enriched: Int, fallback: Int) {
         let entitiesByID = Dictionary(uniqueKeysWithValues: draft.entities.map { ($0.id, $0) })
         let framesByScene = Dictionary(grouping: draft.frames, by: \.sceneID)
-        let totalToProcess = draft.frames.count - draft.frames.filter { skipFrameIDs.contains($0.id) }.count
+        let totalToProcess = draft.frames.count
         var processed = 0
         var enrichedCount = 0
         var fallbackCount = 0
@@ -162,15 +182,7 @@ enum ShotEnricher {
                 let precedingSpeaker = draft.precedingSpeakers[frame.id] ?? ""
                 for name in ShotEnrichmentPolicy.splitSpeakers(precedingSpeaker) { appendCharacter(name) }
 
-                if skipFrameIDs.contains(frame.id) {
-                    previousShots.append((try? EntityTokens.resolve(frame.description, entities: draft.entities)) ?? rawAction)
-                    previousSpeakers = ShotEnrichmentPolicy.extractDialogueSpeakers(from: frame.sourceText)
-                    continue
-                }
-
                 processed += 1
-                await progress(processed, totalToProcess)
-
                 let pack = ShotEnrichmentPolicy.formatContextPack(
                     sceneHeading: scene.title,
                     locationDescription: locationDescription,
@@ -179,9 +191,10 @@ enum ShotEnricher {
                     precedingSpeaker: precedingSpeaker,
                     currentAction: rawAction
                 )
-                let outcome = try await session.enrichShot(contextPack: pack, entities: draft.entities)
-                if !outcome.usedFallback, !outcome.linkedDescription.isEmpty {
-                    await onShot(frame.id, outcome.linkedDescription)
+                let outcome = try await describe(frame, pack, processed, totalToProcess)
+                try Task.checkCancellation()
+                if let outcome, !outcome.usedFallback, !outcome.linkedDescription.isEmpty,
+                   await onShot(frame.id, outcome.linkedDescription) {
                     enrichedCount += 1
                     previousShots.append(outcome.plainDescription)
                     for tokenOrName in outcome.inFrameTokens {
@@ -192,19 +205,14 @@ enum ShotEnricher {
                         }
                     }
                 } else {
-                    fallbackCount += 1
+                    if outcome?.usedFallback == true { fallbackCount += 1 }
                     previousShots.append(rawAction)
                 }
+                previousShots = Array(previousShots.suffix(2))
                 previousSpeakers = ShotEnrichmentPolicy.extractDialogueSpeakers(from: frame.sourceText)
             }
         }
 
-        return EnrichmentSummary(
-            modelLabel: session.choice.label,
-            totalShots: totalToProcess,
-            enrichedShots: enrichedCount,
-            fallbackShots: fallbackCount,
-            peakMemoryBytes: MLX.Memory.peakMemory
-        )
+        return (enrichedCount, fallbackCount)
     }
 }

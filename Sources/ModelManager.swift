@@ -93,6 +93,7 @@ enum ModelPaths {
 @MainActor @Observable final class RuntimeActivity {
     static let shared = RuntimeActivity()
     var isRendering = false
+    var isDescribing = false
     private var activeBatches = 0
     var isBusy: Bool { isRendering || activeBatches > 0 }
     func beginBatch() { activeBatches += 1 }
@@ -110,7 +111,7 @@ enum ModelPaths {
     private(set) var folder = ""
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var repairNeeded = Set<ModelGroup>()
-    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy }
+    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy && !RuntimeActivity.shared.isDescribing }
     var requiredReady: Bool { ModelGroup.required.isSubset(of: installed) }
     var drawingReady: Bool { installed.contains(.drawing) }
 

@@ -114,19 +114,96 @@ enum ScreenplayBible {
     }
 
     static func populateBible(entities: inout [StoryEntity], scenes: [StoryScene], frames: [StoryboardFrame]) {
-        let actionLines: [String] = frames.compactMap { frame in
-            let first = frame.sourceText.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return first.isEmpty || first.hasPrefix("Establishing view") ? nil : first
+        let actionsByScene = Dictionary(grouping: frames, by: \.sceneID).mapValues { frames in
+            frames.compactMap { frame -> String? in
+                let first = frame.sourceText.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return first.isEmpty || first.hasPrefix("Establishing view") ? nil : first
+            }
         }
+        let sceneActions = scenes.map { actionsByScene[$0.id, default: []] }
+        let actionLines = sceneActions.flatMap { $0 }
+        let characterNames = entities.filter { $0.kind == .character }.map(\.name)
         for index in entities.indices where entities[index].kind == .character {
             guard entities[index].description.isEmpty else { continue }
             let name = entities[index].name
             if name.contains("&") || name.localizedCaseInsensitiveContains("voice") || name.normalizedName == "crowd" { continue }
             let lines = findIntroLines(for: name, in: actionLines)
             let desc = extractCharacterTraits(name: name, lines: lines)
-            if !desc.isEmpty { entities[index].description = desc }
+            entities[index].description = desc.isEmpty
+                ? extractExplicitTraits(name: name, sceneActions: sceneActions, characterNames: characterNames)
+                : desc
         }
         populateLocations(entities: &entities, scenes: scenes, frames: frames)
+    }
+
+    private static func exactNamePattern(_ name: String) -> String {
+        let words = name.split { $0.isWhitespace || $0 == "-" }
+        return #"(?<![\p{L}\p{N}'’-])"#
+            + words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"[\s-]+"#)
+    }
+
+    // These forms bind a physical trait to its named subject without ranking whole
+    // paragraphs by nearby hints or assigning a second character's traits to it.
+    private static func extractExplicitTraits(name: String, sceneActions: [[String]], characterNames: [String]) -> String {
+        let exact = exactNamePattern(name)
+        let full = exact + #"(?![\p{L}\p{N}'’-])"#
+        let alias = name.split(separator: " ").last.map(String.init)
+        let uniqueAlias = alias.flatMap { word -> String? in
+            guard word.count >= 4, name.contains(" "),
+                  characterNames.filter({ $0.split(separator: " ").last?.lowercased() == word.lowercased() }).count == 1 else { return nil }
+            return exactNamePattern(word) + #"(?![\p{L}\p{N}'’-])"#
+        }
+        let traitPattern = #"(?:shark[- ]like|pointed|filed|needle[- ]like) teeth"#
+        let position = #"(?:out|in|up|down)\s+(?:runs?|steps?|walks?|comes?)\s+"#
+        let rules: [(String, String)] = [
+            (exact + #"s?\s*,\s*ages?\s+(\d{1,2}\s*[-–]\s*\d{1,2})(?![\d-])"#, "ages $1"),
+            (#"\b((?:blue|green|brown|hazel|gray|amber) eyes)\s+of\s+(?:the\s+)?"# + full, "$1"),
+            (full + #"['’]s\s+((?:blue|green|brown|hazel|gray|amber) eyes)\b"#, "$1"),
+            (#"\b(youngest)\s+"# + full, "$1"),
+            (#"\b(stronger)[- ]looking\s+(?:men|women|boys|girls|people),\s+(?:a|an|the)\s+"# + full, "$1-looking"),
+            (position + full + #"\.\s+(?:[^.!?]{1,45},\s*)?(?:he|she)(?:['’]s|\s+has)\s+(?:gotten|grown)\s+(fleshier|heavier|thinner)\s+with age\b"#, "$1 with age"),
+            (full + #"[^.!?]{0,60},\s*(?:baring|showing)\s+(?:his|her|their)\s+("# + traitPattern + #")\b"#, "$1")
+        ]
+        let patterns = rules.map { (try! NSRegularExpression(pattern: $0.0, options: .caseInsensitive), $0.1) }
+        let nameMatch = try! NSRegularExpression(pattern: full, options: .caseInsensitive)
+        let teethMatch = uniqueAlias.map {
+            try! NSRegularExpression(
+                pattern: #"^(?:The\s+)?"# + $0 + #"[^.!?]{0,60},\s*(?:baring|showing)\s+(?:his|her|their)\s+("# + traitPattern + #")\b"#,
+                options: .caseInsensitive
+            )
+        }
+        var traits: [String] = []
+        func append(_ trait: String) {
+            let normalized = trait.lowercased().replacingOccurrences(of: #"(?<=\d)\s*[-–]\s*(?=\d)"#, with: "-", options: .regularExpression)
+            if !traits.contains(normalized) { traits.append(normalized) }
+        }
+        for lines in sceneActions {
+            var lastFullName: Int?
+            for (index, line) in lines.enumerated() {
+                let range = NSRange(line.startIndex..., in: line)
+                let isNamed = nameMatch.firstMatch(in: line, range: range) != nil
+                if isNamed {
+                    lastFullName = index
+                    if name.range(of: #"(?i)^one[- ]eyed\b"#, options: .regularExpression) != nil {
+                        append("one-eyed")
+                    }
+                }
+                if isNamed || line.localizedCaseInsensitiveContains("ages ") {
+                    for (pattern, template) in patterns {
+                        guard let match = pattern.firstMatch(in: line, range: range) else { continue }
+                        append(pattern.replacementString(for: match, in: line, offset: 0, template: template))
+                    }
+                }
+                if let lastFullName, index - lastFullName <= 6, let teethMatch {
+                    for sentence in splitSentences(line) {
+                        let range = NSRange(sentence.startIndex..., in: sentence)
+                        guard let match = teethMatch.firstMatch(in: sentence, range: range) else { continue }
+                        append(teethMatch.replacementString(for: match, in: sentence, offset: 0, template: "$1"))
+                    }
+                }
+            }
+        }
+        return traits.joined(separator: "; ")
     }
 
     private static func allowedSubtokens(for name: String) -> [String] {
@@ -171,7 +248,7 @@ enum ScreenplayBible {
         let expandedName = name.split(whereSeparator: \.isWhitespace).count == 1
             ? #"|(?-i:"# + capsName + #"(?:\s+[A-Z][A-Z'’.-]{1,20}){1,2}|[A-Z][A-Z'’.-]+\s+['‘’"]"# + capsName + #"['’"]\s+[A-Z][A-Z'’.-]+)"#
             : ""
-        let fullIntroNamePat = #"(?<![\p{L}\p{N}])(?:"# + namePat + expandedName + #")(?![\p{L}\p{N}])(?:,\s*(?:SR\.|JR\.))?"#
+        let fullIntroNamePat = #"(?<![\p{L}\p{N}'’-])(?:"# + namePat + expandedName + #")(?![\p{L}\p{N}'’-]|\s*,?\s*(?i:SR|JR)\b)"#
 
         var ageText = ""
         var traits: [String] = []
@@ -232,7 +309,7 @@ enum ScreenplayBible {
         let capsAlts = [NSRegularExpression.escapedPattern(for: name.uppercased())] + toks.map { NSRegularExpression.escapedPattern(for: $0.uppercased()) }
         let capsPat = "(?:" + capsAlts.joined(separator: "|") + ")"
         let appositiveRegex = try! NSRegularExpression(
-            pattern: #"(?<![\p{L}\p{N}])(?:"# + capsPat + #"(?:,\s*(?:SR\.|JR\.))?(?:\s*,\s*(?:a|an|the)\s+|\s+-\s+(?:a|an|the)\s+|\.\s+[Aa]\s+|,\s+(?=[a-z]))|(?i:"# + namePat + #"\s+is\s+(?:a|an)\s+))([^.!?\n]{3,120})"#
+            pattern: #"(?<![\p{L}\p{N}])(?:"# + capsPat + #"(?!\s*,?\s*(?i:SR|JR)\b)(?:\s*,\s*(?:a|an|the)\s+|\s+-\s+(?:a|an|the)\s+|\.\s+[Aa]\s+|,\s+(?=[a-z]))|(?i:"# + namePat + #"\s+is\s+(?:a|an)\s+))([^.!?\n]{3,120})"#
         )
         for line in lines {
             let ns = line as NSString

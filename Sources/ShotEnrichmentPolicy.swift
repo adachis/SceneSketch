@@ -187,9 +187,22 @@ Current action: \(currentAction)
         return decoded
     }
 
-    static func scrubTraitLeaks(_ text: String) -> String {
+    static func scrubShotDescription(_ text: String) -> String {
         var result = text.replacingOccurrences(of: #"\[\[entity:[^\]]*\]\]"#, with: "", options: .regularExpression)
         let removals: [(String, String)] = [
+            // Strip camera instructions while preserving depicted motion and props such as a frying pan.
+            (#"(?i)\b(?:the\s+)?(?:camera|shot|view)\s+(?:pans?|tilts?|zooms?|dollies|tracks?|cranes?|cuts?|moves?|pushes?|pulls?)\s+(?:(?:slowly|quickly|in|out|up|down|left|right|back|forward)\s+)*(?:to reveal|to show|revealing|showing)\s+"#, ""),
+            (#"(?i)(?:^|(?<=[.!?])\s+)(?:the\s+)?camera\s+(?:pans?|tilts?|zooms?|dollies|tracks?|cranes?|cuts?|moves?|pushes?|pulls?)\b[^.!?]*[.!?]\s*"#, " "),
+            (#"(?i)\b(?:the\s+)?(?:camera|shot|view)\s+(?:shows?|captures?|reveals?|focuses\s+on|frames?)\s+"#, ""),
+            (#"(?i)\b(fac(?:e|es|ing)|look(?:s|ing)?|star(?:e|es|ing)|turn(?:s|ing)?|mov(?:e|es|ing))\s+away\s+from\s+(?:the\s+)?camera\b"#, "$1 away"),
+            (#"(?i)\b(fac(?:e|es|ing)|look(?:s|ing)?|star(?:e|es|ing)|turn(?:s|ing)?|mov(?:e|es|ing))\s+(?:directly\s+)?(?:into|at|toward|towards|to)?\s*(?:the\s+)?camera\b"#, "$1 ahead"),
+            (#"(?i)\b(?:straight\s+)?(?:towards?|away\s+from|into|at|from|to|behind|in\s+front\s+of|off)\s+(?:the\s+)?camera\b"#, ""),
+            (#"(?i)\b(?:the\s+)?(?:top|bottom|upper|lower|left|right)\s+edge\s+of\s+(?:the\s+)?(?:shot|frame|screen)\b"#, "the edge"),
+            (#"(?i),?\s+\b(?:creating|forming|composing|setting up)\s+(?:a|an|the)\s+(?:(?:extreme[- ]close|close|tight|medium|wide)[- ]+)?(?:two[- ]shot|close[- ]?up|(?:tracking|wide|medium) shot)\b(?:\s+(?:composition|framing)\b)?(?:\s+of\s+[^,.;!?]+)?"#, ""),
+            (#"(?i)\b(?:(?:from|in|with|on)\s+)?(?:(?:a|an|the)\s+)?(?:extreme[- ]close[- ]?ups?|close[- ]?ups?|long shots?|(?:extreme[- ]wide|wide|medium(?:[- ]wide|[- ]close)?|tight|establishing|tracking|insert|reaction|reverse|over[- ]the[- ]shoulder|aerial|detail) (?:shots?|views?)|(?:(?:extreme[- ]close|close|tight|medium|wide)[- ]+)?(?:two-shots?|two shot)|(?:low|high|dutch|oblique|canted|camera)[- ]angles?|P\.?O\.?V|point[- ]of[- ]view)(?:\s+(?:composition|framing)\b)?(?:\s+(?:of|on|shows?|reveals?))?\.?\b"#, ""),
+            (#"(?i)\b(?:pan|tilt|zoom|dolly|crane|rack focus|smash cut|match cut|cut|push in|pull back)\s*(?:(?:in|out|up|down|left|right|back|over|across)\s+)?(?:to|onto|on|across|over|towards?)\s*[:,-]?\s+"#, ""),
+            (#"(?i)(?:^|(?<=[.!?])\s+)(?:pan|tilt|zoom|dolly|crane|rack focus|push in|pull back)\s*(?:left|right|up|down|in|out|back|forward)?\s*[:.!?,–—-]\s*"#, " "),
+            (#"(?i)\b(?:camera|over[- ]the[- ]shoulder|off[- ]?screen|on[- ]?screen)\b"#, ""),
             // Parenthetical age/trait tags from script action lines
             (#"\(\s*(?:(?:white|black|biracial|bi-racial|asian|hispanic|early|mid|late)\s*,?\s*)*\d{1,3}\s*s?\s*(?:,\s*[^)]{1,60})?\)"#, ""),
             // Ages: "8-year-old", "in his 70s", "in her late 20s", "40s", "middle-aged"
@@ -209,7 +222,7 @@ Current action: \(currentAction)
             (#"(?i)\bwith\s+(?:(?:short|long|curly|wavy|straight|glossy|shoulder-length|wild-maned|cropped|thinning|receding|thick|messy)\s+)?(?:gray|grey|white|black|brown|blonde?|brunette|red|ginger|auburn|silver|dark|light)\s+hair\b"#, ""),
             (#"(?i)\b(?:gray|grey|white|black|brown|blonde?|brunette|red|ginger|auburn|silver)-haired\b"#, ""),
             (#"(?i)\b(?:short|long|curly|wavy|straight|glossy|shoulder-length|wild-maned)?\s*(?:gray|grey|white|black|brown|blonde?|red|ginger|auburn|silver|dark|light)\s+hair\b"#, ""),
-            (#"(?i)\b(?:blonde?|brunette|redhead|bald|balding)\b"#, ""),
+            (#"(?i)\b(?:blonde?|brunette|redhead|bald|balding|wild[- ]maned)\b"#, ""),
             // Eye colors
             (#"(?i)\bwith\s+(?:(?:bright|piercing|pale|dark|deep)\s+)?(?:blue|green|brown|hazel|gray|grey|amber)\s+eyes\b"#, ""),
             (#"(?i)\b(?:blue|green|brown|hazel|gray|grey|amber)-eyed\b"#, ""),
@@ -233,12 +246,14 @@ Current action: \(currentAction)
             (#",\s*,+"#, ","),
             (#",\s*\."#, "."),
             (#"\bwith\s*([,.])"#, "$1"),
-            (#"^\s*[,;.]\s*"#, "")
+            (#"^\s*[,;.:–—-]+\s*"#, "")
         ]
         for (pattern, replacement) in cleanups {
             result = result.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
         }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = cleaned.first else { return cleaned }
+        return first.uppercased() + cleaned.dropFirst()
     }
 
     static func enforceWordLimit(_ text: String, maxWords: Int = 60) -> String {

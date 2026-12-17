@@ -4,15 +4,26 @@ import UniformTypeIdentifiers
 
 struct BoardEditor: View {
     @Binding private var storedDocument: StoryboardDocument
-    init(document: Binding<StoryboardDocument>) { _storedDocument = document }
+    init(document: Binding<StoryboardDocument>, importDescription: ImportDescription = ImportDescription()) {
+        _storedDocument = document
+        _importDescription = State(initialValue: importDescription)
+    }
+    private var trackedDocument: Binding<StoryboardDocument> {
+        Binding(get: { storedDocument }, set: { value in
+            importDescription.documentChanged(value)
+            storedDocument = value
+        })
+    }
+
     private var document: StoryboardDocument {
         get { storedDocument }
-        nonmutating set { DocumentEditing.apply(newValue, to: $storedDocument, undoManager: undoManager) }
+        nonmutating set { DocumentEditing.apply(newValue, to: trackedDocument, undoManager: undoManager) }
     }
     private var documentBinding: Binding<StoryboardDocument> {
-        Binding(get: { storedDocument }, set: { DocumentEditing.apply($0, to: $storedDocument, undoManager: undoManager) })
+        Binding(get: { storedDocument }, set: { DocumentEditing.apply($0, to: trackedDocument, undoManager: undoManager) })
     }
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedIDs = Set<UUID>()
     private var selectedID: UUID? {
         get { selectedIDs.count == 1 ? selectedIDs.first : nil }
@@ -29,6 +40,7 @@ struct BoardEditor: View {
     @State private var showLibrary = false
     @State private var importingScript = false
     @State private var draft: ScreenplayDraft?
+    @State private var importDescription: ImportDescription
     @State private var showExport = false
     @State private var showProduction = false
     @State private var showSetup = false
@@ -51,44 +63,9 @@ struct BoardEditor: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                TextField(L("Story title"), text: documentBinding.title).font(.headline).textFieldStyle(.plain).padding(16)
-                Picker(L("Filter shots"), selection: $filter) { ForEach(ShotFilter.allCases) { Text(L($0.rawValue)).tag($0) } }
-                    .labelsHidden().accessibilityLabel(L("Filter shots")).padding(.horizontal, 12).padding(.bottom, 8)
-                List(selection: $selectedIDs) {
-                    ForEach(document.scenes) { scene in
-                        Section(isExpanded: Binding(get: { !collapsedScenes.contains(scene.id) }, set: { if $0 { collapsedScenes.remove(scene.id) } else { collapsedScenes.insert(scene.id) } })) {
-                            ForEach(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }) { frame in
-                                HStack(spacing: 9) {
-                                    FrameImage(data: frame.image).frame(width: 70, height: 40).clipped().cornerRadius(4)
-                                    Text(frame.title).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
-                                }.padding(.vertical, 4).tag(frame.id)
-                            }
-                            .onMove { source, destination in moveFrames(sceneID: scene.id, source: source, destination: destination) }
-                        } header: {
-                            Button { sceneID = scene.id; selectedID = nil } label: {
-                                HStack { Text(scene.title).lineLimit(2); Spacer(); Text(filter == .all ? "\(document.frames.filter { $0.sceneID == scene.id }.count)" : "\(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }.count) / \(document.frames.filter { $0.sceneID == scene.id }.count)").monospacedDigit() }
-                            }.buttonStyle(.plain).contextMenu {
-                                Button(L("Edit scene")) { sceneID = scene.id; selectedID = nil }
-                                Button(L("Move scene up")) { moveScene(scene.id, offset: -1) }
-                                Button(L("Move scene down")) { moveScene(scene.id, offset: 1) }
-                            }
-                        }
-                    }
-                }.disabled(busy)
-                if selectedIDs.count > 1 { selectionFooter }
-            }.navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 340)
-        } detail: {
-            if selectedIDs.count > 1 {
-                selectionDetails
-            } else if let index = selectedIndex {
-                FrameEditor(document: documentBinding, frameID: document.frames[index].id, busy: busy, status: status, showHistory: $showHistory, generate: { generate(ids: [document.frames[index].id]) })
-            } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {
-                sceneEditor(sceneIndex)
-            } else { ContentUnavailableView(L("Add a scene to begin"), systemImage: "rectangle.stack") }
+        VStack(spacing: 8) {
+            board
+            boardStatus
         }
         .frame(minWidth: 1060, minHeight: 700)
         .environment(\.locale, Locale(identifier: Localization.code))
@@ -124,8 +101,10 @@ struct BoardEditor: View {
             if selectedIDs.isEmpty { selectedID = document.frames.first?.id }; sceneID = document.scenes.first?.id
             if !hasOfferedModelSetup && !models.requiredReady { hasOfferedModelSetup = true; showSetup = true }
         }
+        .onDisappear { importDescription.cancel() }
         .focusedSceneValue(\.boardCommands, BoardCommandContext(available: availableCommands, perform: perform))
         .onChange(of: storedDocument) { _, snapshot in
+            importDescription.documentChanged(snapshot)
             let valid = Set(snapshot.frames.filter { filter.includes($0) }.map(\.id))
             let previousSelection = selectedIDs
             selectedIDs.formIntersection(valid)
@@ -155,8 +134,12 @@ struct BoardEditor: View {
         .sheet(isPresented: $showSetup) { ModelSetupView() }
         .sheet(isPresented: $showLibrary) { LibraryEditor(document: documentBinding) }
         .sheet(item: $draft) { value in
-            ImportReview(draft: value) { approved in
-                document = approved.applying(to: document); selectedID = document.frames.last?.id; sceneID = document.scenes.last?.id
+            ImportReview(draft: value) { approved, describe in
+                let (updated, imported) = approved.incorporating(into: document)
+                document = updated; selectedID = document.frames.last?.id; sceneID = document.scenes.last?.id
+                if describe {
+                    importDescription.enqueue(imported, document: trackedDocument, undoManager: undoManager)
+                }
                 status = L("Imported scenes: %@. Shots: %@.", String(approved.scenes.count), String(approved.frames.count))
             }
         }
@@ -177,8 +160,77 @@ struct BoardEditor: View {
                 selectedID = document.frames.first?.id; sceneID = document.scenes.first?.id
             }
         }
-        .safeAreaInset(edge: .bottom) { if selectedIndex == nil { Text(status).font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10) } }
     }
+
+    private var board: some View {
+        NavigationSplitView {
+            VStack(spacing: 0) {
+                TextField(L("Story title"), text: documentBinding.title).font(.headline).textFieldStyle(.plain).padding(16)
+                Picker(L("Filter shots"), selection: $filter) { ForEach(ShotFilter.allCases) { Text(L($0.rawValue)).tag($0) } }
+                    .labelsHidden().accessibilityLabel(L("Filter shots")).padding(.horizontal, 12).padding(.bottom, 8)
+                List(selection: $selectedIDs) {
+                    ForEach(document.scenes) { scene in
+                        Section(isExpanded: Binding(get: { !collapsedScenes.contains(scene.id) }, set: { if $0 { collapsedScenes.remove(scene.id) } else { collapsedScenes.insert(scene.id) } })) {
+                            ForEach(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }) { frame in
+                                HStack(spacing: 9) {
+                                    FrameImage(data: frame.image).frame(width: 70, height: 40).clipped().cornerRadius(4)
+                                    Text(frame.title).foregroundColor(colorScheme == .dark ? .white : nil).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
+                                }.padding(.vertical, 4).tag(frame.id)
+                            }
+                            .onMove { source, destination in moveFrames(sceneID: scene.id, source: source, destination: destination) }
+                        } header: {
+                            Button { sceneID = scene.id; selectedID = nil } label: {
+                                HStack { Text(scene.title).lineLimit(2); Spacer(); Text(filter == .all ? "\(document.frames.filter { $0.sceneID == scene.id }.count)" : "\(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }.count) / \(document.frames.filter { $0.sceneID == scene.id }.count)").monospacedDigit() }
+                            }.buttonStyle(.plain).foregroundColor(colorScheme == .dark ? .white : nil).contextMenu {
+                                Button(L("Edit scene")) { sceneID = scene.id; selectedID = nil }
+                                Button(L("Move scene up")) { moveScene(scene.id, offset: -1) }
+                                Button(L("Move scene down")) { moveScene(scene.id, offset: 1) }
+                            }
+                        }
+                    }
+                }.disabled(busy)
+                if selectedIDs.count > 1 { selectionFooter }
+            }.navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 340)
+        } detail: {
+            if selectedIDs.count > 1 {
+                selectionDetails
+            } else if let index = selectedIndex {
+                FrameEditor(document: documentBinding, frameID: document.frames[index].id, busy: busy, status: status, showHistory: $showHistory, generate: { generate(ids: [document.frames[index].id]) })
+            } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {
+                sceneEditor(sceneIndex)
+            } else { ContentUnavailableView(L("Add a scene to begin"), systemImage: "rectangle.stack") }
+        }
+    }
+
+    @ViewBuilder private var boardStatus: some View {
+        if importDescription.progress != nil || importDescription.failure != nil || (selectedIndex == nil && !status.isEmpty) {
+            VStack(alignment: .leading, spacing: 8) {
+                if selectedIndex == nil && !status.isEmpty {
+                    Text(status).font(.callout).foregroundStyle(.secondary)
+                }
+                if let progress = importDescription.progress {
+                    HStack(spacing: 12) {
+                        ProgressView(value: Double(progress.current - 1), total: Double(progress.total))
+                            .accessibilityLabel(L("Shot description progress"))
+                            .frame(width: 100)
+                        Text(progress.paused
+                             ? L("Shot descriptions paused for rendering")
+                             : L("Describing shot %@ of %@…", String(progress.current), String(progress.total)))
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer(minLength: 8)
+                        Button(L("Cancel description")) { importDescription.cancel() }
+                    }
+                } else if let failure = importDescription.failure {
+                    Text(failure).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+        }
+    }
+
     private var selectionFooter: some View {
         HStack {
             Text(L("%@ shots selected", String(selectedIDs.count))).font(.caption).foregroundStyle(.secondary)
@@ -289,7 +341,7 @@ struct BoardEditor: View {
         guard !busy else { return }
         var next = document
         guard let id = next.mergeShots(selectedIDs) else { return }
-        DocumentEditing.apply(next, to: $storedDocument, undoManager: undoManager, name: L("Merge shots"))
+        DocumentEditing.apply(next, to: trackedDocument, undoManager: undoManager, name: L("Merge shots"))
         filter = .all
         selectedID = id
     }
@@ -300,7 +352,7 @@ struct BoardEditor: View {
         guard !ids.isEmpty else { return }; busy = true; stopRequested = false
         RuntimeActivity.shared.beginBatch()
         Task {
-            defer { RuntimeActivity.shared.endBatch() }
+            await RenderService.shared.beginRenderBatch()
             var completed = 0; var failed = false
             for (offset, id) in ids.enumerated() {
                 if stopRequested { break }
@@ -316,6 +368,8 @@ struct BoardEditor: View {
                     }
                 } catch { errorMessage = RenderService.userMessage(for: error); failed = true; break }
             }
+            await RenderService.shared.endRenderBatch()
+            RuntimeActivity.shared.endBatch()
             status = failed ? L("Generation failed after %@ frames.", String(completed)) : stopRequested ? L("Stopped after %@ frames.", String(completed)) : L("Generated %@ of %@ frames.", String(completed), String(ids.count)); busy = false
         }
     }

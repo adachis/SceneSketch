@@ -133,6 +133,31 @@ enum ParsingChecks {
         precondition(charsByName["william tell oliver"]?.contains("in his late 60s") == true, "Oliver: \(charsByName["william tell oliver"] ?? "")")
         precondition(charsByName["godfrey basely"]?.contains("50-year-old") == true && charsByName["godfrey basely"]?.contains(")") == false && charsByName["godfrey basely"]?.contains("steps") == false)
 
+        let recoveredScene = StoryScene(title: "EXT. ROAD - DAY")
+        let traitActions = [
+            "A crowd gathers around young CIMMERIAN BOYS, ages 12-15.",
+            "Flames reflect in the blue eyes of Conan. The Slave Trader watches.",
+            "A guard beats a chained ONE-EYED PRISONER.",
+            "The Acheronian Commander moves to the altar.",
+            "He grabs her arm. The Commander grabs her other arm, baring his shark-like teeth.",
+            "The front door opens and out runs Pearl. Slatternly to begin with, she’s gotten fleshier with age.",
+            "One of the stronger looking women, an ELDER MONK, steps forward.",
+            "He closes in on the YOUNGEST FEMALE MONK, a true innocent with terrified eyes."
+        ]
+        let traitFrames = traitActions.map { action in
+            var frame = StoryboardFrame(description: action, sceneID: recoveredScene.id)
+            frame.sourceText = action
+            return frame
+        }
+        var recovered = ["Cimmerian Boy", "Conan", "Slave Trader", "One-Eyed Prisoner", "Acheronian Commander",
+                         "Pearl", "Elder Monk", "Female Monk", "Female Voice"]
+            .map { StoryEntity(kind: .character, name: $0) }
+        ScreenplayBible.populateBible(entities: &recovered, scenes: [recoveredScene], frames: traitFrames)
+        let recoveredTraits = recovered.map(\.description)
+        precondition(recoveredTraits == ["ages 12-15", "blue eyes", "", "one-eyed", "shark-like teeth",
+                                        "fleshier with age", "stronger-looking", "youngest", ""],
+                     "Incorrect name-bound traits: \(recoveredTraits)")
+
         let kitchenLoc = bibleDraft.entities.first { $0.kind == .location && $0.name.normalizedName == "small kitchen" }
         precondition(kitchenLoc?.description.contains("cast-iron stove") == true && kitchenLoc?.description.contains("teacup") == false)
 
@@ -147,12 +172,24 @@ enum ParsingChecks {
         let decoded = ShotEnrichmentPolicy.parseJSONObject(from: validJSON)
         precondition(decoded?.inFrame == ["Sarah"])
         precondition(ShotEnrichmentPolicy.parseJSONObject(from: "not json") == nil)
-        let scrubbed = ShotEnrichmentPolicy.scrubTraitLeaks(decoded!.visualDescription)
+        let scrubbed = ShotEnrichmentPolicy.scrubShotDescription(decoded!.visualDescription)
         for leak in ["8-year-old", "middle-aged", "blonde", "blue eyes", "glasses", "light skin"] {
             precondition(!scrubbed.lowercased().contains(leak), "Trait leak remained: \(leak) in \(scrubbed)")
         }
-        let adjusted = ShotEnrichmentPolicy.scrubTraitLeaks("Nathan Winer, a tall and strapping teen, adjusts their glasses.")
+        let adjusted = ShotEnrichmentPolicy.scrubShotDescription("Nathan Winer, a tall and strapping teen, adjusts their glasses.")
         precondition(adjusted == "Nathan Winer raises a hand.", "Unclean trait removal: \(adjusted)")
+        let withoutDirection = ShotEnrichmentPolicy.scrubShotDescription(
+            "Wide shot of Pearl stepping out. Pan left. The camera pans left. She moves toward the camera and holds a frying pan."
+        )
+        precondition(withoutDirection == "Pearl stepping out. She moves ahead and holds a frying pan.", withoutDirection)
+        let closeUp = ShotEnrichmentPolicy.scrubShotDescription("Close-up: A doctor opens the door. Low angle on a bed.")
+        precondition(closeUp.hasPrefix("A doctor opens the door.") && closeUp.hasSuffix("a bed."), closeUp)
+        precondition(ShotEnrichmentPolicy.scrubShotDescription("She turns away from the camera.") == "She turns away.")
+        let hospital = ShotEnrichmentPolicy.scrubShotDescription(
+            "The doctor sits beside her in a close two-shot composition, pausing. He turns, creating a tight two-shot composition of them both."
+        )
+        precondition(hospital == "The doctor sits beside her, pausing. He turns.", hospital)
+        precondition(ShotEnrichmentPolicy.scrubShotDescription("Wild-maned Islene clutches her stomach.") == "Islene clutches her stomach.")
         let longText = (1...75).map { "word\($0)" }.joined(separator: " ")
         precondition(ShotEnrichmentPolicy.enforceWordLimit(longText, maxWords: 60).split(whereSeparator: \.isWhitespace).count <= 60)
         let sarahID = bibleDraft.entities.first { $0.kind == .character && $0.name.normalizedName == "sarah" }!.id

@@ -47,6 +47,18 @@ struct StoryboardCheck {
         } else if mode == "enrich-check" {
             guard args.count == 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
             try await EnrichmentChecks.runConan4BCheck(scriptURL: URL(fileURLWithPath: args[1]), modelRoot: root)
+        } else if mode == "enrich-workflow" {
+            try await ImportDescriptionChecks.run()
+        } else if mode == "enrich-memory" {
+            try await EnrichmentChecks.measureImportedShots(
+                scriptURL: URL(fileURLWithPath: args[1]), modelRoot: root,
+                unlimitedCache: args.contains("--unlimited-cache")
+            )
+        } else if mode == "enrich-screenshots" {
+            try await ImportDescriptionChecks.capture(
+                scriptURL: URL(fileURLWithPath: args[1]), output: URL(fileURLWithPath: args[2], isDirectory: true),
+                live: args.contains("--live")
+            )
         } else if mode == "enrich-selected" {
             guard args.count >= 4 else { throw CocoaError(.validationMissingMandatoryProperty) }
             let bibleIndex = args.firstIndex(of: "--bible")

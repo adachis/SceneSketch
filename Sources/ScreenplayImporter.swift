@@ -12,6 +12,10 @@ struct ScreenplayDraft: Identifiable, Sendable {
     var precedingSpeakers: [UUID: String] = [:]
 
     func applying(to original: StoryboardDocument) -> StoryboardDocument {
+        incorporating(into: original).document
+    }
+
+    func incorporating(into original: StoryboardDocument) -> (document: StoryboardDocument, imported: ScreenplayDraft) {
         var result = original
         var mapping: [UUID: UUID] = [:]
         for entity in entities {
@@ -30,14 +34,26 @@ struct ScreenplayDraft: Identifiable, Sendable {
             scene.locationID = scene.locationID.flatMap { mapping[$0] }
             result.scenes.append(scene)
         }
+        var importedSpeakers: [UUID: String] = [:]
         for var frame in frames {
+            let originalID = frame.id
             if result.frames.contains(where: { $0.id == frame.id }) { frame.id = UUID() }
             frame.sceneID = frame.sceneID.flatMap { sceneMapping[$0] }
             for (old, new) in mapping { frame.description = frame.description.replacingOccurrences(of: EntityTokens.token(old), with: EntityTokens.token(new)) }
             result.frames.append(frame)
+            importedSpeakers[frame.id] = precedingSpeakers[originalID]
         }
         if original.title == "Untitled story" || original.title == L("Untitled story") { result.title = title }
-        return result
+        let importedEntityIDs = Set(mapping.values)
+        let imported = ScreenplayDraft(
+            title: title,
+            entities: result.entities.filter { importedEntityIDs.contains($0.id) },
+            scenes: Array(result.scenes.suffix(scenes.count)),
+            frames: Array(result.frames.suffix(frames.count)),
+            warnings: warnings,
+            precedingSpeakers: importedSpeakers
+        )
+        return (result, imported)
     }
 }
 

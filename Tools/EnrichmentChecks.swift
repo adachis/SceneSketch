@@ -1,5 +1,7 @@
 import Foundation
+import Darwin
 import MLX
+import SwiftUI
 
 enum EnrichmentChecks {
     private static let traitLeakCheckRegex = try! NSRegularExpression(
@@ -25,12 +27,12 @@ enum EnrichmentChecks {
         let summary = try await RenderService.shared.enrich(
             draft: draft,
             forceFallback: true,
-            progress: { _, _ in
+            progress: { _, _, _ in
                 let now = ContinuousClock.now
                 if shotStart != start { durations.append(seconds(shotStart.duration(to: now))) }
                 shotStart = now
             },
-            onShot: { id, description in descriptions[id] = description }
+            onShot: { id, description in descriptions[id] = description; return true }
         )
         durations.append(seconds(shotStart.duration(to: .now)))
         precondition(summary.totalShots == 5 && summary.enrichedShots + summary.fallbackShots == 5)
@@ -58,6 +60,48 @@ enum EnrichmentChecks {
         precondition(active < 1_048_576 && cache == 0, "Model memory was not released: active \(active), cache \(cache)")
         print("After unloading: \(active) active bytes, \(cache) cache bytes")
         print("PASS: Conan 4B enrichment (\(summary.enrichedShots) enriched, \(summary.fallbackShots) fallback, \(metrics(durations, peak: summary.peakMemoryBytes)))")
+    }
+
+    @MainActor
+    static func measureImportedShots(scriptURL: URL, modelRoot: URL, unlimitedCache: Bool) async throws {
+        var draft = try ScreenplayImporter.read(scriptURL) { _ in }
+        draft.frames = Array(draft.frames.prefix(40))
+        let (initial, imported) = draft.incorporating(into: StoryboardDocument())
+        var document = initial
+        let binding = Binding(get: { document }, set: { document = $0 })
+        let service = RenderService { _ in
+            let session = try await ShotEnricher.Session.load(modelRoot: modelRoot, cacheLimit: unlimitedCache ? nil : 256 * 1_024 * 1_024)
+            printMemory("loaded")
+            return session
+        }
+        printMemory("before load")
+        var count = 0
+        let summary = try await service.enrich(draft: imported, progress: { _, _, _ in }, onShot: { id, description in
+            DocumentEditing.setImportedDescription(description, for: id, in: binding, undoManager: nil)
+            count += 1
+            printMemory("applied \(count)")
+            return true
+        })
+        precondition(summary.modelLabel == "Qwen3.5-9B-4bit" && summary.enrichedShots + summary.fallbackShots == 40)
+        printMemory("unloaded")
+        print("Run completed: \(summary.enrichedShots) enriched, \(summary.fallbackShots) fallback, \(summary.peakMemoryBytes) peak active MLX bytes")
+    }
+
+    private static func printMemory(_ phase: String) {
+        var info = task_vm_info_data_t()
+        let capacity = MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        var count = mach_msg_type_number_t(capacity)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        precondition(status == KERN_SUCCESS)
+        let stats = MLX.Memory.snapshot()
+        let line = "\(phase): active=\(stats.activeMemory) cache=\(stats.cacheMemory) peak=\(stats.peakMemory) "
+            + "footprint=\(info.phys_footprint) lifetimePeak=\(info.ledger_phys_footprint_peak) "
+            + "resident=\(info.resident_size) external=\(info.external) graphics=\(info.ledger_tag_graphics_footprint)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     private static func seconds(_ duration: Duration) -> Double {
@@ -123,7 +167,7 @@ enum EnrichmentChecks {
 
         MLX.Memory.peakMemory = 0
         let session = try await ShotEnricher.Session.load(modelRoot: modelRoot, forceFallback: forceFallback)
-        defer { session.unload() }
+
 
         var rows: [String] = []
         var times: [Double] = []
@@ -189,6 +233,7 @@ enum EnrichmentChecks {
 
         guard rows.count == expectedCount else { throw CocoaError(.fileReadCorruptFile) }
         try (rows.joined(separator: "\n") + "\n").write(to: outputURL, atomically: true, encoding: .utf8)
+        await session.unload()
         print("Model: \(session.choice.label) | shots: \(times.count) | valid: \(validCount)/\(times.count) | <=60w: \(under60Count)/\(times.count) | leaks: \(leakCount) | \(metrics(times, peak: MLX.Memory.peakMemory))")
     }
 }
