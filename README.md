@@ -46,7 +46,7 @@ Shot suggestions follow action paragraphs and need editorial judgment.  Standalo
 
 FLUX.2 Klein 4B runs in four-bit precision with the included storyboard-style LoRA.  The current configuration produces 1024 × 576 frames in four steps.  Text, vision, and image operations run serially to limit memory use.
 
-Short prompt cleanup uses Qwen3 0.6B and rejects rewrites that discard the original content.  The shot action comes before supporting style and setting details in the rendering prompt.  Translation reuses the Qwen3 4B text encoder, and reference-image descriptions use Qwen3.5 2B.  Original descriptions remain unchanged in the story file.
+Short prompt cleanup uses Qwen3 0.6B and rejects rewrites that discard the original content.  The shot action comes before supporting style and setting details in the rendering prompt.  Translation reuses the Qwen3 4B text encoder, and reference-image descriptions use Qwen3.5 2B.  Age expressions are adjusted at render time so drawn ages match the words, and the stored text is unchanged.  Original descriptions remain unchanged in the story file.
 
 Rendering prompts favor plain, unmarked surfaces.  An on-device text check may retry a frame once if it detects stray lettering, keeping the cleaner result.  Each completed version retains its image, seed, prompt, source description, and reference identifiers.  Open Render History to compare alternatives, select the active image for export, or restore an earlier shot description.  Generated images can still contain unwanted marks, duplicate subjects, or drift in appearance, so review them before use.
 

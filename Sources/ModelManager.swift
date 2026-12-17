@@ -3,16 +3,24 @@ import Observation
 import CryptoKit
 
 enum ModelGroup: String, Codable, CaseIterable, Identifiable, Sendable {
-    case drawing, prompt, vision
+    case drawing, prompt, vision, enrichment
     var id: String { rawValue }
+    var isOptional: Bool { self == .enrichment }
+    static var required: Set<Self> { Set(allCases.filter { !$0.isOptional }) }
     var title: String {
-        switch self { case .drawing: L("Drawing"); case .prompt: L("Prompt cleanup"); case .vision: L("Image descriptions") }
+        switch self {
+        case .drawing: L("Drawing")
+        case .prompt: L("Prompt cleanup")
+        case .vision: L("Image descriptions")
+        case .enrichment: L("Shot enrichment")
+        }
     }
     var detail: String {
         switch self {
         case .drawing: L("FLUX.2 Klein 4B and its text encoder")
         case .prompt: L("Qwen3 0.6B")
         case .vision: L("Qwen3.5 2B")
+        case .enrichment: L("Qwen3.5 9B (optional)")
         }
     }
 }
@@ -85,6 +93,7 @@ enum ModelPaths {
 @MainActor @Observable final class RuntimeActivity {
     static let shared = RuntimeActivity()
     var isRendering = false
+    var isDescribing = false
     private var activeBatches = 0
     var isBusy: Bool { isRendering || activeBatches > 0 }
     func beginBatch() { activeBatches += 1 }
@@ -102,8 +111,8 @@ enum ModelPaths {
     private(set) var folder = ""
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var repairNeeded = Set<ModelGroup>()
-    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy }
-    var allReady: Bool { installed.count == ModelGroup.allCases.count }
+    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy && !RuntimeActivity.shared.isDescribing }
+    var requiredReady: Bool { ModelGroup.required.isSubset(of: installed) }
     var drawingReady: Bool { installed.contains(.drawing) }
 
     private init() { refresh() }
@@ -144,7 +153,10 @@ enum ModelPaths {
                 let root = try ModelPaths.root()
                 let check = Task.detached { () throws -> [ModelGroup] in
                     var failed: [ModelGroup] = []
-                    for file in files {
+                    let presentOptionalGroups = Set(files.filter { file in
+                        file.group.isOptional && FileManager.default.fileExists(atPath: root.appendingPathComponent(file.path).path)
+                    }.map(\.group))
+                    for file in files where !file.group.isOptional || presentOptionalGroups.contains(file.group) {
                         try Task.checkCancellation()
                         if try !ModelCatalog.isVerified(file, at: root) { failed.append(file.group) }
                     }

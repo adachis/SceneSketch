@@ -13,13 +13,21 @@ fi
 xcodegen generate
 mkdir -p Storyboard.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 cp Package.resolved Storyboard.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
-BUILD_ROOT="${STORYBOARD_DERIVED_DATA:-$PROJECT_ROOT/build}"
+# Keep derived data out of build/ itself: xcodebuild writes its own Info.plist there,
+# which would replace the one xcodegen generates for the app.
+BUILD_ROOT="${STORYBOARD_DERIVED_DATA:-$PROJECT_ROOT/build/DerivedData}"
 PATH_MAPS="-ffile-prefix-map=\"$BUILD_ROOT\"=Build -ffile-prefix-map=\"$PROJECT_ROOT\"=SceneSketch"
 xcodebuild -project Storyboard.xcodeproj -scheme Storyboard -configuration Release \
   -derivedDataPath "$BUILD_ROOT" -onlyUsePackageVersionsFromResolvedFile \
   -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO \
   "OTHER_CFLAGS=\$(inherited) $PATH_MAPS" "OTHER_CPLUSPLUSFLAGS=\$(inherited) $PATH_MAPS" build
 APP_PATH="$BUILD_ROOT/Build/Products/Release/SceneSketch.app"
+EXPECTED_VERSION="$(sed -n "s/.*CFBundleShortVersionString: '\\([0-9.]*\\)'.*/\\1/p" project.yml)"
+BUILT_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -z "$EXPECTED_VERSION" || "$BUILT_VERSION" != "$EXPECTED_VERSION" ]]; then
+  echo "Built app version '$BUILT_VERSION' does not match project.yml '$EXPECTED_VERSION'" >&2
+  exit 1
+fi
 SIGN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/storyboard-sign.XXXXXX")"
 trap 'rm -rf "$SIGN_ROOT"' EXIT
 STAGED_APP="$SIGN_ROOT/SceneSketch.app"
