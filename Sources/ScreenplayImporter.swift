@@ -9,6 +9,7 @@ struct ScreenplayDraft: Identifiable, Sendable {
     var scenes: [StoryScene]
     var frames: [StoryboardFrame]
     var warnings: [String]
+    var precedingSpeakers: [UUID: String] = [:]
 
     func applying(to original: StoryboardDocument) -> StoryboardDocument {
         var result = original
@@ -190,26 +191,18 @@ enum ScreenplayImporter {
         for (index, paragraph) in paragraphs.enumerated() where paragraph.kind == "Character" {
             if let firstHeading, index < firstHeading { continue }
             let name = cleanCue(paragraph.text).capitalized
-            if !name.isEmpty && !entities.contains(where: { $0.kind == .character && $0.name.normalizedName == name.normalizedName }) { entities.append(.init(kind: .character, name: name)) }
+            if !name.isEmpty, !ScreenplayBible.isNoiseCharacterCue(name),
+               !entities.contains(where: { $0.kind == .character && $0.name.normalizedName == name.normalizedName }) {
+                entities.append(.init(kind: .character, name: name))
+            }
         }
-        // Preserve explicit introductions instead of inventing missing appearance details.
-        let intro = try! NSRegularExpression(pattern: #"\b([A-Z][A-Z' -]{1,28})(?:,|\s*\()\s*(\d{1,2}(?:s)?)[,)]\s*([^.!?\n]*)"#)
-        for paragraph in paragraphs where paragraph.kind == "Action" {
-            let value = paragraph.text as NSString
-            for match in intro.matches(in: paragraph.text, range: NSRange(location: 0, length: value.length)) {
-                let introduction = value.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces).capitalized
-                // An introduction such as "A NEWS ANCHORWOMAN" can refer to the existing ANCHORWOMAN cue.
-                let existingName = entities.filter { $0.kind == .character &&
-                    (introduction.normalizedName == $0.name.normalizedName || introduction.normalizedName.hasSuffix(" " + $0.name.normalizedName))
-                }.max { $0.name.count < $1.name.count }?.name
-                let name = existingName ?? introduction.replacingOccurrences(of: #"^(?:A|An|The)\s+"#, with: "", options: .regularExpression)
-                let age = value.substring(with: match.range(at: 2))
-                let rawDetails = value.substring(with: match.range(at: 3))
-                let end = rawDetails.range(of: #"\b(?:opens?|walks?|runs?|looks?|enters?|sits?|stands?|says?|wears?|wearing|carries?|carrying|peers?|interviewed)\b"#, options: [.regularExpression, .caseInsensitive])?.lowerBound ?? rawDetails.endIndex
-                let details = String(rawDetails[..<end])
-                let description = (age + ", " + details).trimmingCharacters(in: CharacterSet(charactersIn: ", "))
-                if let i = entities.firstIndex(where: { $0.kind == .character && $0.name.normalizedName == name.normalizedName }) { if entities[i].description.isEmpty { entities[i].description = description } }
-                else { entities.append(StoryEntity(kind: .character, name: name, description: description)) }
+        for candidate in ScreenplayBible.discoverExtraCharacters(in: paragraphs, existing: entities) {
+            let existingName = entities.filter {
+                $0.kind == .character && (candidate.normalizedName == $0.name.normalizedName || candidate.normalizedName.hasSuffix(" " + $0.name.normalizedName))
+            }.max { $0.name.count < $1.name.count }?.name
+            let name = existingName ?? candidate
+            if !entities.contains(where: { $0.kind == .character && $0.name.normalizedName == name.normalizedName }) {
+                entities.append(StoryEntity(kind: .character, name: name))
             }
         }
         let propMentions = ScreenplayProps.consolidated(paragraphs.enumerated().filter { index, paragraph in
@@ -226,6 +219,8 @@ enum ScreenplayImporter {
         }
         let propLinker = ScreenplayProps.Linker(mentions: propMentions, entities: entities)
         var scenes: [StoryScene] = []; var frames: [StoryboardFrame] = []; var speaker = ""
+        var precedingSpeakers: [UUID: String] = [:]
+        var lastDialogueSpeaker = ""
         for (index, paragraph) in paragraphs.enumerated() {
             let text = paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
@@ -236,31 +231,28 @@ enum ScreenplayImporter {
                 let location: StoryEntity
                 if let existing = entities.first(where: { $0.kind == .location && $0.name.normalizedName == name.normalizedName }) { location = existing }
                 else { location = StoryEntity(kind: .location, name: name); entities.append(location) }
-                scenes.append(StoryScene(title: heading, locationID: location.id, sourceText: text)); speaker = ""
+                scenes.append(StoryScene(title: heading, locationID: location.id, sourceText: text)); speaker = ""; lastDialogueSpeaker = ""
             } else if paragraph.kind == "Character" { speaker = cleanCue(text).capitalized }
             else {
                 if scenes.isEmpty { scenes.append(StoryScene(title: L("Scene 1"))) }
                 let sceneIndex = scenes.count - 1
                 scenes[sceneIndex].sourceText += "\n\n" + (paragraph.kind == "Dialogue" ? speaker + ": " : "") + text
                 if paragraph.kind == "Action" {
-                    if let locationID = scenes[sceneIndex].locationID, let locationIndex = entities.firstIndex(where: { $0.id == locationID }), entities[locationIndex].description.isEmpty {
-                        let sentences = text.components(separatedBy: ". ").filter { sentence in
-                            sentence.range(of: #"\b(walls?|floor|ceiling|room|road|street|building|ridge|field|forest|river|mountain|door|window|house|hall|cave)\b"#, options: [.regularExpression,.caseInsensitive]) != nil &&
-                            !entities.filter { $0.kind == .character }.contains { sentence.localizedCaseInsensitiveContains($0.name) }
-                        }
-                        entities[locationIndex].description = String(sentences.joined(separator: ". ").prefix(280))
-                    }
                     var description = propLinker.link(text)
                     for (id, regex) in characterMatchers {
                         description = regex.stringByReplacingMatches(in: description, range: NSRange(location: 0, length: (description as NSString).length), withTemplate: EntityTokens.token(id))
                     }
                     var frame = StoryboardFrame(title: L("Shot %@", String(frames.filter { $0.sceneID == scenes[sceneIndex].id }.count + 1)), description: description, sceneID: scenes[sceneIndex].id)
                     frame.sourceText = text; frames.append(frame)
+                    if !lastDialogueSpeaker.isEmpty { precedingSpeakers[frame.id] = lastDialogueSpeaker }
+                    lastDialogueSpeaker = ""
                 } else if paragraph.kind == "Dialogue" {
+                    lastDialogueSpeaker = speaker
                     if let i = frames.indices.last, frames[i].sceneID == scenes[sceneIndex].id { frames[i].sourceText += "\n" + speaker + ": " + text }
                 }
             }
         }
+        ScreenplayBible.populateBible(entities: &entities, scenes: scenes, frames: frames)
         for scene in scenes where !frames.contains(where: { $0.sceneID == scene.id }) {
             var frame = StoryboardFrame(title: L("Shot %@", "1"), description: "Establishing view of \(entities.first { $0.id == scene.locationID }?.name ?? scene.title).", sceneID: scene.id)
             frame.sourceText = scene.sourceText
@@ -272,9 +264,9 @@ enum ScreenplayImporter {
             let right = $1.element.sceneID.flatMap { sceneOrder[$0] } ?? 0
             return left == right ? $0.offset < $1.offset : left < right
         }.map(\.element)
-        var warnings = [L("Shot breaks are proposed from action paragraphs.  Review staging before rendering.")]
+        var warnings: [String] = []
         if firstHeading == nil { warnings.append(L("No standard scene headings were found.  The text was placed in one scene.")) }
-        return ScreenplayDraft(title: title, entities: entities, scenes: scenes, frames: frames, warnings: warnings)
+        return ScreenplayDraft(title: title, entities: entities, scenes: scenes, frames: frames, warnings: warnings, precedingSpeakers: precedingSpeakers)
     }
 }
 

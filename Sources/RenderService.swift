@@ -143,6 +143,40 @@ actor RenderService {
         }.value
     }
 
+    func enrich(
+        draft: ScreenplayDraft,
+        forceFallback: Bool = false,
+        skipFrameIDs: Set<UUID> = [],
+        progress: @escaping @MainActor @Sendable (Int, Int) -> Void,
+        onShot: @escaping @MainActor @Sendable (UUID, String) -> Void
+    ) async throws -> EnrichmentSummary {
+        guard !busy else { throw RenderError.busy }
+        busy = true
+        defer { busy = false }
+        let started = await MainActor.run {
+            guard !ModelManager.shared.isWorking, !RuntimeActivity.shared.isBusy else { return false }
+            RuntimeActivity.shared.isRendering = true
+            return true
+        }
+        guard started else { throw RenderError.busy }
+
+        let result: Result<EnrichmentSummary, Error>
+        do {
+            result = .success(try await ShotEnricher.enrich(
+                draft: draft,
+                modelRoot: Self.modelDirectory(),
+                forceFallback: forceFallback,
+                skipFrameIDs: skipFrameIDs,
+                progress: progress,
+                onShot: onShot
+            ))
+        } catch {
+            result = .failure(error)
+        }
+        await MainActor.run { RuntimeActivity.shared.isRendering = false }
+        return try result.get()
+    }
+
     nonisolated static func modelDirectory() throws -> URL {
         let directory = try ModelPaths.root()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -88,6 +88,78 @@ enum ParsingChecks {
         let fdxDraft = try ScreenplayImporter.read(url) { _ in }
         precondition(fdxDraft.frames.count == 1 && fdxDraft.frames[0].sourceText.contains("ON THE TV SCREEN:"))
         precondition(fdxDraft.frames[0].sourceText.contains("Announcer: A storm is coming."))
-        print("PASS: shot labels, transitions, Fountain forcing, PDF continuation, dialogue margins, scene boundaries, and FDX Shot paragraphs")
+
+        // Bible extraction checks (character intros, ages, no leaks, first-action locations).
+        let bibleScript = """
+        INT. SMALL KITCHEN - DAY
+
+        A cramped wooden kitchen with a cast-iron stove and curtained window.
+
+        SARAH (8), freckled, missing a front tooth, peers out at the yard.
+
+        WALTER (70s), gray beard, leans on his cane.
+
+        SARAH
+        Someone is at the gate.
+
+        She drops a teacup on the floor near the door.
+
+        EXT. BATTLEFIELD - NIGHT
+
+        Across a muddy battlefield, the powerfully built CORIN rallies his fellow CIMMERIANS, until he spots ISLENE, a wild-maned Cimmerian beauty, many months pregnant, now clutching her stomach.
+
+        At the center of the pit URAN, an elder Cimmerian warrior speaks.
+
+        EXT. PORCH - DAY
+
+        THOMAS HOVINGTON, a wiry, youngish man in 1920’S-PERIOD CLOTHES, stands with his family.  NATHAN WINER, SR., 30 and ropy from hard work, shouts up at the house.
+
+        WILLIAM TELL OLIVER (late 60’s) hikes through the thick brush, picking his way across.
+
+        GODFREY BASELY (50, dressed in a pin-stripe double-breasted suit, clean-shaven) steps up to a microphone.
+        """
+        let bibleDraft = ScreenplayImporter.parseText(bibleScript, title: "Bible")
+        let charsByName = Dictionary(uniqueKeysWithValues: bibleDraft.entities.filter { $0.kind == .character }.map { ($0.name.normalizedName, $0.description) })
+        precondition(charsByName["sarah"]?.contains("8-year-old") == true, "Sarah age: \(charsByName["sarah"] ?? "")")
+        precondition(charsByName["sarah"]?.contains("freckled") == true && charsByName["sarah"]?.contains("missing a front tooth") == true)
+        precondition(charsByName["sarah"]?.contains(")") == false && charsByName["sarah"]?.contains("peers") == false)
+        precondition(charsByName["walter"]?.contains("in his 70s") == true, "Walter age: \(charsByName["walter"] ?? "")")
+        precondition(charsByName["corin"]?.contains("powerfully built") == true, "Corin: \(charsByName["corin"] ?? "")")
+        precondition(charsByName["islene"]?.contains("wild-maned") == true && charsByName["islene"]?.contains("pregnant") == true)
+        precondition(charsByName["uran"]?.contains("elder") == true, "Uran: \(charsByName["uran"] ?? "")")
+        precondition(charsByName["thomas hovington"]?.contains("wiry") == true, "Hovington: \(charsByName["thomas hovington"] ?? "")")
+        precondition(charsByName["nathan winer sr"]?.contains("30-year-old") == true && charsByName["nathan winer sr"]?.contains("ropy") == true)
+        precondition(charsByName["sr"] == nil, "Must not create standalone Sr character")
+        precondition(charsByName["william tell oliver"]?.contains("in his late 60s") == true, "Oliver: \(charsByName["william tell oliver"] ?? "")")
+        precondition(charsByName["godfrey basely"]?.contains("50-year-old") == true && charsByName["godfrey basely"]?.contains(")") == false && charsByName["godfrey basely"]?.contains("steps") == false)
+
+        let kitchenLoc = bibleDraft.entities.first { $0.kind == .location && $0.name.normalizedName == "small kitchen" }
+        precondition(kitchenLoc?.description.contains("cast-iron stove") == true && kitchenLoc?.description.contains("teacup") == false)
+
+        // Shot enrichment policy checks (no model needed).
+        let parsedHeading = ShotEnrichmentPolicy.parseSceneHeading("EXT. BRIDGE TO NOWHERE - NIGHT")
+        precondition(parsedHeading.intExt == "EXT" && parsedHeading.place == "BRIDGE TO NOWHERE" && parsedHeading.timeOfDay == "NIGHT")
+        let validJSON = #"""
+        ```json
+        {"in_frame":["Sarah"],"visual_description":"Sarah, an 8-year-old middle-aged girl with blonde hair and blue eyes wearing glasses and light skin, waits beside the wooden door.","inferred":["dim hallway"]}
+        ```
+        """#
+        let decoded = ShotEnrichmentPolicy.parseJSONObject(from: validJSON)
+        precondition(decoded?.inFrame == ["Sarah"])
+        precondition(ShotEnrichmentPolicy.parseJSONObject(from: "not json") == nil)
+        let scrubbed = ShotEnrichmentPolicy.scrubTraitLeaks(decoded!.visualDescription)
+        for leak in ["8-year-old", "middle-aged", "blonde", "blue eyes", "glasses", "light skin"] {
+            precondition(!scrubbed.lowercased().contains(leak), "Trait leak remained: \(leak) in \(scrubbed)")
+        }
+        let adjusted = ShotEnrichmentPolicy.scrubTraitLeaks("Nathan Winer, a tall and strapping teen, adjusts their glasses.")
+        precondition(adjusted == "Nathan Winer raises a hand.", "Unclean trait removal: \(adjusted)")
+        let longText = (1...75).map { "word\($0)" }.joined(separator: " ")
+        precondition(ShotEnrichmentPolicy.enforceWordLimit(longText, maxWords: 60).split(whereSeparator: \.isWhitespace).count <= 60)
+        let sarahID = bibleDraft.entities.first { $0.kind == .character && $0.name.normalizedName == "sarah" }!.id
+        let relinked = ShotEnrichmentPolicy.relinkEntities(in: "Sarah waits by the door.", inFrame: ["Sarah"], entities: bibleDraft.entities)
+        precondition(relinked.text == EntityTokens.token(sarahID) + " waits by the door.")
+        precondition(relinked.inFrameTokens == [EntityTokens.token(sarahID)])
+
+        print("PASS: shot labels, transitions, Fountain forcing, PDF continuation, dialogue margins, scene boundaries, bible extraction, enrichment policy, and FDX Shot paragraphs")
     }
 }

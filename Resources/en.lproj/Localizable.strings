@@ -308,3 +308,14 @@
 "%@ shots selected" = "%@ shots selected";
 "Merge combines descriptions, source text, references, and shot details.  The first shot’s title and camera are kept, and every rendered image stays in history." = "Merge combines descriptions, source text, references, and shot details.  The first shot’s title and camera are kept, and every rendered image stays in history.";
 "Select shots in one scene to merge." = "Select shots in one scene to merge.";
+
+"Shot enrichment" = "Shot enrichment";
+"Qwen3.5 9B (optional)" = "Qwen3.5 9B (optional)";
+"Describe shots for drawing" = "Describe shots for drawing";
+"Describing shot %@ of %@…" = "Describing shot %@ of %@…";
+"Uses a local language model to expand sparse action lines into drawable shot descriptions." = "Uses a local language model to expand sparse action lines into drawable shot descriptions.";
+"Install the drawing or shot enrichment model in SceneSketch Settings to describe shots automatically." = "Install the drawing or shot enrichment model in SceneSketch Settings to describe shots automatically.";
+
+"Cancel description" = "Cancel description";
+"Couldn’t describe the shots.  The imported script is still available." = "Couldn’t describe the shots.  The imported script is still available.";
+"Review section" = "Review section";

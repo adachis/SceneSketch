@@ -44,6 +44,21 @@ struct StoryboardCheck {
             try PropChecks.run()
         } else if mode == "parser" {
             try ParsingChecks.run()
+        } else if mode == "enrich-check" {
+            guard args.count == 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            try await EnrichmentChecks.runConan4BCheck(scriptURL: URL(fileURLWithPath: args[1]), modelRoot: root)
+        } else if mode == "enrich-selected" {
+            guard args.count >= 4 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            let bibleIndex = args.firstIndex(of: "--bible")
+            let bibleURL = bibleIndex.flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil }
+            try await EnrichmentChecks.runSelectedShotsBenchmark(
+                selectedURL: URL(fileURLWithPath: args[1]),
+                shotsJSONLURL: URL(fileURLWithPath: args[2]),
+                outputURL: URL(fileURLWithPath: args[3]),
+                modelRoot: root,
+                forceFallback: args.contains("--fallback"),
+                bibleURL: bibleURL
+            )
         } else if mode == "merge" {
             try MergeChecks.run()
         } else if mode == "selection-check" {
@@ -74,7 +89,7 @@ struct StoryboardCheck {
             try StoryChecks.ocr()
         } else if mode == "parse" {
             let value = try ScreenplayImporter.read(URL(fileURLWithPath: args[1])) { _ in }
-            let data = try JSONSerialization.data(withJSONObject: ["title":value.title,"scenes":value.scenes.map { scene in ["title":scene.title,"shots":value.frames.filter { $0.sceneID == scene.id }.count] },"characters":value.entities.filter { $0.kind == .character }.map { ["name":$0.name,"description":$0.description] },"locations":value.entities.filter { $0.kind == .location }.map(\.name),"props":value.entities.filter { $0.kind == .prop }.map { ["name":$0.name,"description":$0.description] },"shotCount":value.frames.count,"warnings":value.warnings], options: [.prettyPrinted,.sortedKeys])
+            let data = try JSONSerialization.data(withJSONObject: ["title":value.title,"scenes":value.scenes.map { scene in ["title":scene.title,"shots":value.frames.filter { $0.sceneID == scene.id }.count] },"characters":value.entities.filter { $0.kind == .character }.map { ["name":$0.name,"description":$0.description] },"locations":value.entities.filter { $0.kind == .location }.map(\.name),"locationDescriptions":value.entities.filter { $0.kind == .location && !$0.description.isEmpty }.count,"props":value.entities.filter { $0.kind == .prop }.map { ["name":$0.name,"description":$0.description] },"shotCount":value.frames.count,"warnings":value.warnings], options: [.prettyPrinted,.sortedKeys])
             if args.count > 2 { try data.write(to: URL(fileURLWithPath: args[2])) } else { print(String(decoding:data,as:UTF8.self)) }
         } else if mode == "story" {
             try StoryChecks.run()

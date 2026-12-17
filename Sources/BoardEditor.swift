@@ -122,7 +122,7 @@ struct BoardEditor: View {
         }
         .onAppear {
             if selectedIDs.isEmpty { selectedID = document.frames.first?.id }; sceneID = document.scenes.first?.id
-            if !hasOfferedModelSetup && !models.allReady { hasOfferedModelSetup = true; showSetup = true }
+            if !hasOfferedModelSetup && !models.requiredReady { hasOfferedModelSetup = true; showSetup = true }
         }
         .focusedSceneValue(\.boardCommands, BoardCommandContext(available: availableCommands, perform: perform))
         .onChange(of: storedDocument) { _, snapshot in
