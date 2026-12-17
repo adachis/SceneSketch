@@ -40,7 +40,12 @@ struct DescribedShot: Sendable {
 protocol ShotEnrichmentSession: Sendable {
     var choice: EnrichmentModelChoice { get }
     func enrichShot(contextPack: String, entities: [StoryEntity]) async throws -> DescribedShot
+    func judgeLocation(name: String, description: String) async throws -> Bool
     func unload() async
+}
+
+extension ShotEnrichmentSession {
+    func judgeLocation(name: String, description: String) async throws -> Bool { false }
 }
 
 enum ShotEnricher {
@@ -139,6 +144,35 @@ enum ShotEnricher {
                 return DescribedShot(linkedDescription: linked.text, plainDescription: plain, inFrameTokens: linked.inFrameTokens, usedFallback: false)
             }
             return DescribedShot(linkedDescription: "", plainDescription: "", inFrameTokens: [], usedFallback: true)
+        }
+
+        /// Judges whether a candidate line describes physical features of the named location itself.
+        func judgeLocation(name: String, description: String) async throws -> Bool {
+            guard let container else { throw CancellationError() }
+            let prompt = """
+            Location: \(name)
+            Line: \(description)
+            Does this line describe physical features of "\(name)" itself (terrain, architecture, or structure), rather than mainly action, vehicles, a camera direction, or a different place?
+            Answer NO if it describes a different place or only objects/vehicles instead of "\(name)" itself.
+            If unsure, answer NO.  Reply with only YES or NO. /no_think
+            """
+            let raw = try await Task {
+                let chat = ChatSession(
+                    container,
+                    instructions: "Answer only YES or NO.",
+                    generateParameters: .init(maxTokens: 8, temperature: 0),
+                    additionalContext: ["enable_thinking": false]
+                )
+                do {
+                    let response = try await chat.respond(to: prompt)
+                    await chat.clear()
+                    return response
+                } catch {
+                    await chat.clear()
+                    throw error
+                }
+            }.value
+            return ScreenplayBible.isAffirmativeLocationJudgment(raw)
         }
     }
 

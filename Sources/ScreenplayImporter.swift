@@ -120,6 +120,26 @@ enum ScreenplayImporter {
         }
     }
 
+    /// Reads a screenplay and filters location descriptions using the enrichment model (or 4B fallback).
+    static func read(
+        _ url: URL,
+        modelRoot: URL,
+        forceFallback: Bool = false,
+        progress: @escaping @Sendable (String) -> Void
+    ) async throws -> ScreenplayDraft {
+        var draft = try read(url, progress: progress)
+        guard draft.entities.contains(where: { $0.kind == .location && !$0.description.isEmpty }) else {
+            return draft
+        }
+        progress(L("Checking location descriptions…"))
+        let session = try await ShotEnricher.Session.load(modelRoot: modelRoot, forceFallback: forceFallback)
+        await ScreenplayBible.filterLocations(entities: &draft.entities, scenes: draft.scenes, frames: draft.frames) { name, line in
+            try await session.judgeLocation(name: name, description: line)
+        }
+        await session.unload()
+        return draft
+    }
+
     struct PositionedScriptLine {
         var text: String
         var bounds: CGRect

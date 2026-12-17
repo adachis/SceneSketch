@@ -514,7 +514,23 @@ enum ScreenplayBible {
             || lower.range(of: #"\b(?:freckled|red-cheeked|cheeked|tooth|teeth|toothed|hair|haired|maned|blonde?|brunette|redhead|bald|glasses|bespectacled|beard|mustache|moustache|clean-shaven|tall|short|wiry|stocky|slender|slight|thin|heavy|massive|muscular|built|strapping|pudgy|ropy|scar|scars|pregnant|white|black|biracial|bi-racial|armored|silver-armored|gold-toothed|painted|blind|one-eyed|lookalike|dressed in|wearing|suited|3ft\d|foot-five|foot-six|(?:blue|green|brown|hazel|gray|amber)\s+eyes|handsome|beauty|elder|middle-aged|youngish|rheumy|little|fleshier|broken nose|side parting|period clothes|pounds of flesh)\b"#, options: .regularExpression) != nil
     }
 
-    private static func populateLocations(entities: inout [StoryEntity], scenes: [StoryScene], frames: [StoryboardFrame]) {
+    private static func headingMatchesLocation(_ heading: String, locationName: String) -> Bool {
+        let trimmed = heading.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let locNorm = locationName.normalizedName
+        guard !locNorm.isEmpty else { return true }
+        let importerPlace = trimmed
+            .replacingOccurrences(of: #"^\d+[A-Z]?\s+"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            .replacingOccurrences(of: #"\s*#[^#]+#\s*$|\s+\d+[A-Z]?$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:INT\.?/EXT\.?|EXT\.?/INT\.?|INT\.?|EXT\.?|I/E\.?)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s+[-–—]+\s+(?:DAY|NIGHT|DAWN|DUSK|MORNING|EVENING|AFTERNOON|CONTINUOUS|LATER|SAME).*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .normalizedName
+        let parsedPlace = ShotEnrichmentPolicy.parseSceneHeading(trimmed).place.normalizedName
+        return importerPlace == locNorm || parsedPlace == locNorm
+    }
+
+    private static func locationCandidates(for entities: [StoryEntity], scenes: [StoryScene], frames: [StoryboardFrame]) -> [UUID: [String]] {
         var firstActionByScene: [UUID: String] = [:]
         for frame in frames {
             guard let sceneID = frame.sceneID, firstActionByScene[sceneID] == nil else { continue }
@@ -524,21 +540,28 @@ enum ScreenplayBible {
             }
         }
         let characterNames = entities.filter { $0.kind == .character }.map(\.name)
-        for index in entities.indices where entities[index].kind == .location {
-            guard entities[index].description.isEmpty else { continue }
-            let locID = entities[index].id
-            let locNorm = entities[index].name.normalizedName
-            var candidates: [String] = []
-            for scene in scenes where scene.locationID == locID {
-                guard let fa = firstActionByScene[scene.id], !candidates.contains(fa) else { continue }
-                candidates.append(fa)
-                if candidates.count >= 2 { break }
+        var byLocation: [UUID: [String]] = [:]
+        for entity in entities where entity.kind == .location {
+            let locID = entity.id
+            let locNorm = entity.name.normalizedName
+            var rawCandidates: [String] = []
+            for scene in scenes where scene.locationID == locID && headingMatchesLocation(scene.title, locationName: entity.name) {
+                guard let fa = firstActionByScene[scene.id], !rawCandidates.contains(fa) else { continue }
+                rawCandidates.append(fa)
+                if rawCandidates.count >= 2 { break }
             }
-            for fa in candidates {
+            var filtered: [String] = []
+            for fa in rawCandidates {
                 let faRange = NSRange(location: 0, length: (fa as NSString).length)
                 guard locationHint.firstMatch(in: fa, range: faRange) != nil else { continue }
                 let sentences = splitSentences(fa).compactMap { sentence -> String? in
                     var s = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if s.range(of: #"^(?:FROM ABOVE|ON THE |CLOSE ON|ANGLE ON|POV|P\.O\.V\.|BY [A-Z]{2,}|INSERT|PULL BACK|PAN|TILT|CRANE|TRACK)\b"#, options: .regularExpression) != nil {
+                        return nil
+                    }
+                    if s.range(of: #"(?i)^(?:You['’]?re|You\s+are)\s+(?:gliding|flying|moving|floating|soaring|panning|tracking|looking)\b|^(?:HIS|HER|THEIR)\s+P\.?O\.?V\.?\b|\b(?:DISSOLVES?|CUTS?)\s+TO[:.]?$"#, options: .regularExpression) != nil || s.hasSuffix(":") {
+                        return nil
+                    }
                     if let colon = s.range(of: #"^(?:PULL BACK|PAN|TILT|CRANE|TRACK)[^:]{0,60}:\s*"#, options: [.regularExpression, .caseInsensitive]) {
                         s = String(s[colon.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                     }
@@ -558,10 +581,57 @@ enum ScreenplayBible {
                 }
                 let joined = String(sentences.joined(separator: " ").prefix(280)).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !joined.isEmpty && joined.normalizedName != locNorm {
-                    entities[index].description = joined
+                    filtered.append(joined)
+                }
+            }
+            if !filtered.isEmpty {
+                byLocation[locID] = filtered
+            }
+        }
+        return byLocation
+    }
+
+    private static func populateLocations(entities: inout [StoryEntity], scenes: [StoryScene], frames: [StoryboardFrame]) {
+        let candidates = locationCandidates(for: entities, scenes: scenes, frames: frames)
+        for index in entities.indices where entities[index].kind == .location && entities[index].description.isEmpty {
+            if let first = candidates[entities[index].id]?.first {
+                entities[index].description = first
+            }
+        }
+    }
+
+    /// Parses a yes/no model reply conservatively so uncertain responses leave the description blank.
+    static func isAffirmativeLocationJudgment(_ raw: String) -> Bool {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let thinkEnd = text.range(of: "</think>") {
+            text = String(text[thinkEnd.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let token = text.lowercased()
+            .trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            .split(whereSeparator: { $0.isWhitespace || $0.isPunctuation })
+            .first
+        return token == "yes"
+    }
+
+    /// Filters candidate location descriptions using the supplied judge, leaving non-place lines blank.
+    static func filterLocations(
+        entities: inout [StoryEntity],
+        scenes: [StoryScene],
+        frames: [StoryboardFrame],
+        judge: (String, String) async throws -> Bool
+    ) async {
+        let candidates = locationCandidates(for: entities, scenes: scenes, frames: frames)
+        for index in entities.indices where entities[index].kind == .location {
+            let name = entities[index].name
+            let list = candidates[entities[index].id] ?? (entities[index].description.isEmpty ? [] : [entities[index].description])
+            var accepted = ""
+            for candidate in list {
+                if (try? await judge(name, candidate)) == true {
+                    accepted = candidate
                     break
                 }
             }
+            entities[index].description = accepted
         }
     }
 
