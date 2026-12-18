@@ -67,6 +67,75 @@ try {
   await page.goto(`http://127.0.0.1:${port}/renderer/renderer.html`, { waitUntil: 'networkidle0' });
   await page.evaluate((u) => window.SceneSketchRenderer.loadCatalog(u), baseCatalogUrl);
 
+  const mountRaces = await page.evaluate(async (catalogURL) => {
+    const renderer = window.SceneSketchRenderer;
+    const bedroom = { set: { id: 'set.bedroom_small' } };
+    const livingRoom = { set: { id: 'set.living_room' } };
+    const options = { width: 160, height: 90 };
+    const first = document.body.appendChild(document.createElement('div'));
+    const second = document.body.appendChild(document.createElement('div'));
+    const originalFetch = window.fetch;
+    let entered, release;
+    const enteredFetch = new Promise((resolve) => { entered = resolve; });
+    const releaseFetch = new Promise((resolve) => { release = resolve; });
+    let gated = false;
+    try {
+      window.fetch = async (url, init) => {
+        const address = typeof url === 'string' ? url : url.url;
+        if (!gated && address.includes('/sets/') && address.endsWith('.glb')) {
+          gated = true;
+          entered();
+          await releaseFetch;
+        }
+        return originalFetch(url, init);
+      };
+      const older = renderer.mountEditor(first, bedroom, options);
+      await enteredFetch;
+      const newer = await renderer.mountEditor(second, livingRoom, options);
+      release();
+      const superseded = await older;
+      const mountOwnership = superseded.cancelled === true && first.querySelectorAll('canvas').length === 0 &&
+        second.querySelectorAll('canvas').length === 1 && !newer.cancelled;
+      newer.dispose();
+      superseded.dispose?.();
+      window.fetch = originalFetch;
+
+      await renderer.loadCatalog(catalogURL);
+      const mounting = renderer.mountEditor(first, bedroom, options);
+      await renderer.unload();
+      const oldMount = await mounting;
+      const cancelledMount = oldMount.cancelled === true && first.querySelectorAll('canvas').length === 0;
+      oldMount.dispose?.();
+
+      await renderer.loadCatalog(catalogURL);
+      const rendering = renderer.render(bedroom, options);
+      await renderer.unload();
+      const oldRender = await rendering;
+      const cancelledRender = oldRender.cancelled === true && !oldRender.png;
+
+      await renderer.unload();
+      const [afterRender, afterMount] = await Promise.all([
+        renderer.render(bedroom, options),
+        renderer.mountEditor(second, livingRoom, options),
+      ]);
+      const reloadedRender = !afterRender.cancelled && afterRender.png.length > 1000;
+      const reloadedMount = !afterMount.cancelled && second.querySelectorAll('canvas').length === 1;
+      afterMount.dispose?.();
+      return { mountOwnership, cancelledMount, cancelledRender, reloadedRender, reloadedMount };
+    } finally {
+      window.fetch = originalFetch;
+      release();
+      await renderer.unload();
+      first.remove();
+      second.remove();
+    }
+  }, baseCatalogUrl);
+  assert.deepStrictEqual(mountRaces, {
+    mountOwnership: true, cancelledMount: true, cancelledRender: true, reloadedRender: true, reloadedMount: true,
+  });
+  console.log('PASS: superseded mounts own their canvas; same-turn unload cancels mount and render; both reload');
+  await page.evaluate((u) => window.SceneSketchRenderer.loadCatalog(u), baseCatalogUrl);
+
   const { convertAll9b, loadV1AndMockCatalogs } = await import(path.join(TESTS_V1_1_DIR, 'convert_9b.mjs'));
   const { sets } = loadV1AndMockCatalogs();
   const scenes51 = [

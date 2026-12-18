@@ -247,6 +247,7 @@ function updateCastWorldTelemetry(entry) {
 }
 
 export async function render(sceneInput, options = {}) {
+  const renderGen = store.generation;
   const t0 = performance.now();
   const width = options.width || 1024;
   const height = options.height || 576;
@@ -254,15 +255,6 @@ export async function render(sceneInput, options = {}) {
 
   const substitutions = [];
   const warnings = [];
-
-  await store.ensureLoaded();
-  if (!store.sets.length) {
-    throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
-  }
-  const renderGen = store.generation;
-
-  const propCatalogIds = new Map();
-  const sceneJson = normalizeScene(sceneInput, warnings, propCatalogIds);
 
   const cancelledReturn = (sceneToDispose) => {
     disposeTempScene(sceneToDispose);
@@ -282,6 +274,14 @@ export async function render(sceneInput, options = {}) {
     return out;
   };
 
+  const loaded = await store.ensureLoaded(renderGen);
+  if (loaded?.cancelled || renderGen !== store.generation) return cancelledReturn();
+  if (!store.sets.length) {
+    throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
+  }
+
+  const propCatalogIds = new Map();
+  const sceneJson = normalizeScene(sceneInput, warnings, propCatalogIds);
   const scene = new THREE.Scene();
   const setCfg = sceneJson.set || {};
   let setSpec = resolveCatalogEntry(store.setsById, store.sets, setCfg.id || 'set.bedroom_small', substitutions, 'set');
@@ -692,8 +692,9 @@ export function pick(x, y) {
 }
 
 export async function mountEditor(container, scene, options = {}) {
-  const ensureRes = await store.ensureLoaded();
-  if (ensureRes?.cancelled || !store.gltfLoader || !store.sets.length) {
+  const mountGen = store.generation;
+  const ensureRes = await store.ensureLoaded(mountGen);
+  if (ensureRes?.cancelled || mountGen !== store.generation || !store.gltfLoader || !store.sets.length) {
     return { cancelled: true };
   }
   return mountEditorImpl(store, container, scene, options);

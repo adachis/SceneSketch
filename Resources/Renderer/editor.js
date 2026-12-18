@@ -28,7 +28,7 @@ import {
   resolveCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
-import { isTransparentOrGlassMesh, normalizeScene, resolvePropCatalogId } from './normalize.js';
+import { isTransparentOrGlassMesh, normalizeScene, resolvePropCatalogId, sceneObjectList } from './normalize.js';
 import { settleLayout } from './settle.js';
 import { resolveCameraAndHideOccluders, hideOccludersForView } from './occluders.js';
 import { setupSceneLighting } from './lighting.js';
@@ -40,12 +40,10 @@ const SNAP_DISTANCE_M = 0.25;
 const NUDGE_STEP_M = 0.05;
 const TURN_KEY_STEP_DEG = 15;
 
-let activeEditor = null;
+let disposeEditor = null;
 
 export function disposeActiveEditor() {
-  if (activeEditor) {
-    activeEditor.dispose();
-  }
+  disposeEditor?.();
 }
 
 /**
@@ -65,11 +63,8 @@ export function removeCastMember(scene, id) {
   }
 
   const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-  const rawCast = Array.isArray(next.cast) ? next.cast : [];
-  next.cast = rawCast.filter((m) => isPlainObj(m) && m.id !== id);
-  if (next.props !== undefined) {
-    next.props = Array.isArray(next.props) ? next.props.filter(isPlainObj) : [];
-  }
+  next.cast = sceneObjectList(next.cast).filter((member) => member.id !== id);
+  if (next.props !== undefined) next.props = sceneObjectList(next.props);
 
   const isRefToDeleted = (val) =>
     typeof val === 'string' && !val.startsWith('spot:') && (val === id || val.startsWith(`${id}.`));
@@ -364,22 +359,18 @@ export async function mountEditor(store, container, initialScene, options = {}) 
 
   const mountGen = store.generation;
 
-  if (activeEditor) {
-    activeEditor.dispose();
-  }
+  disposeActiveEditor();
 
   const onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
   const onSelect = typeof options.onSelect === 'function' ? options.onSelect : () => {};
   let accentColor = new THREE.Color(options.accentColor || '#007aff');
 
-  container.innerHTML = '';
   const canvas = document.createElement('canvas');
   canvas.style.width = '100%';
   canvas.style.height = '100%';
   canvas.style.display = 'block';
   canvas.style.outline = 'none';
   canvas.tabIndex = 0;
-  container.appendChild(canvas);
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -388,6 +379,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     alpha: true,
     powerPreference: 'high-performance',
   });
+  container.appendChild(canvas);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.shadowMap.enabled = true;
@@ -1840,12 +1832,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   });
   resizeObserver.observe(container);
 
-  let api = null;
   function cleanupResources() {
     if (disposed) return;
     disposed = true;
     dragState = null;
-    if (api && activeEditor === api) activeEditor = null;
+    if (disposeEditor === cleanupResources) disposeEditor = null;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -1875,13 +1866,19 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     }
   }
 
-  const mountRes = await applySceneInternal(initialScene, mountGen);
-  if (disposed || mountRes?.cancelled || store.generation !== mountGen) {
+  disposeEditor = cleanupResources;
+  try {
+    const result = await applySceneInternal(initialScene, mountGen);
+    if (disposed || result?.cancelled || store.generation !== mountGen) {
+      cleanupResources();
+      return { cancelled: true };
+    }
+  } catch (error) {
     cleanupResources();
-    return { cancelled: true };
+    throw error;
   }
 
-  api = {
+  return {
     async setScene(scene) {
       syncQueue = syncQueue.then(() => applySceneInternal(scene, mountGen));
       return syncQueue;
@@ -2075,10 +2072,4 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       cleanupResources();
     },
   };
-
-  if (activeEditor) {
-    activeEditor.dispose();
-  }
-  activeEditor = api;
-  return api;
 }

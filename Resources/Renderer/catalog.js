@@ -151,36 +151,37 @@ export class CatalogStore {
     });
   }
 
-  async ensureLoaded() {
+  async ensureLoaded(generation = this.generation) {
     await this._pendingUnload;
-    if (this.gltfLoader && this.sets.length) {
-      return;
-    }
+    if (generation !== this.generation) return { cancelled: true };
+    if (this.gltfLoader && this.sets.length) return;
     if (!this._lastBaseURL) {
       throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
     }
-    if (!this._reloadPromise) {
-      this._reloadPromise = this.load(this._lastBaseURL).finally(() => {
-        this._reloadPromise = null;
-      });
-    }
-    return this._reloadPromise;
+    return this._reloadPromise || this._startLoad(this._lastBaseURL, generation);
   }
 
-  async load(baseURL) {
+  load(baseURL) {
     const normalizedBase = baseURL.endsWith('/') ? baseURL : `${baseURL}/`;
     this._lastBaseURL = normalizedBase;
-    const unloadPromise = this.unload();
-    const gen = this.generation;
-    await unloadPromise;
+    this.unload();
+    return this._startLoad(normalizedBase, this.generation);
+  }
 
+  _startLoad(baseURL, generation) {
+    const request = this._pendingUnload.then(() => this._load(baseURL, generation)).finally(() => {
+      if (this._reloadPromise === request) this._reloadPromise = null;
+    });
+    this._reloadPromise = request;
+    return request;
+  }
+
+  _load(normalizedBase, gen) {
     const cancelledResult = () => ({
       cancelled: true,
       version: this.version || 'v1',
       counts: { sets: 0, props: 0, poses: 0, bodies: 0 },
     });
-
-    if (gen !== this.generation) return cancelledResult();
 
     const loadTask = (async () => {
       if (gen !== this.generation) return cancelledResult();

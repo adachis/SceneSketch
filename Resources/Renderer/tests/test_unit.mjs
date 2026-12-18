@@ -256,6 +256,11 @@ const { SceneSketchRenderer } = await import('../renderer.js');
     { width: 1024, height: 576 }
   );
   assert.deepStrictEqual(pinnedMediumTwo.target.toArray(), [0, 1, 0]);
+  const pinnedPOV = resolveCamera(
+    { shot: 'pov', pinned: true, from: { front: 'a' }, look_at: [0, 1, 0] },
+    throughCastMap, windowSetSpec
+  );
+  assert.deepStrictEqual(pinnedPOV.target.toArray(), [0, 1, 0], 'Pinned POV must preserve the explicit target');
   console.log('PASS Fix 6 / F10: pinned cameras keep exact lens and target');
 }
 
@@ -437,6 +442,13 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   checkCleanObj(cleaned.camera, 'camera');
   checkCleanObj(cleaned.camera.from, 'camera.from');
   assert.strictEqual(`${cleaned.set.lights || ''}`, '');
+  const lone = normalizeScene({ cast: { id: 'a' }, props: { id: 'prop.crate' } });
+  assert.deepStrictEqual(lone.cast.map(({ id }) => id), ['a']);
+  assert.deepStrictEqual(lone.props.map(({ id }) => id), ['prop.crate']);
+  for (const value of [null, false, 5, 'invalid']) {
+    const normalized = normalizeScene({ cast: value, props: value });
+    assert.deepStrictEqual([normalized.cast, normalized.props], [[], []]);
+  }
   console.log('PASS Fix 2 & 3 (unit): normalizeScene + M2 + F7 + malformed direct calls');
 }
 
@@ -497,6 +509,10 @@ const { SceneSketchRenderer } = await import('../renderer.js');
 
   const malformed3 = removeCastMember({ cast: 'bad', props: 'bad' }, 'a');
   assert.deepStrictEqual(malformed3, { cast: [], props: [] });
+  assert.deepStrictEqual(removeCastMember({ cast: [{ id: 'a' }], props: { id: 'prop.crate' } }, 'a'),
+    { cast: [], props: [{ id: 'prop.crate' }] });
+  assert.deepStrictEqual(removeCastMember({ cast: { id: 'b' }, props: null }, 'a'),
+    { cast: [{ id: 'b' }], props: [] });
   console.log('PASS Fix 8 & F12: removeCastMember pure logic and malformed cleanup');
 }
 

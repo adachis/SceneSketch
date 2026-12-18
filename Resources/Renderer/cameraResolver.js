@@ -1320,7 +1320,8 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     applyFramingFixes,
   });
 
-  const target = resolveLookAtPoint(spec.look_at, safeCastMap, setSpec);
+  const lookAt = spec.look_at ?? spec.target;
+  const target = resolveLookAtPoint(lookAt, safeCastMap, setSpec);
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
 
   const openingInfo = isThrough ? resolveOpeningInfo(anchorSubject, setSpec) : null;
@@ -1378,7 +1379,9 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
 
     if (shotLower === 'pov') {
       position = target.clone().addScaledVector(forward, 0.15);
-      target.copy(position).addScaledVector(forward, 4.0).add(new THREE.Vector3(0, -1.2, 0));
+      if (!isPinned || lookAt == null) {
+        target.copy(position).addScaledVector(forward, 4.0).add(new THREE.Vector3(0, -1.2, 0));
+      }
     } else {
       const isTight =
         shotLower === 'close-up' || shotLower === 'extreme close-up' || shotLower === 'medium close-up';

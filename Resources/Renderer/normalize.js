@@ -4,6 +4,15 @@ function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v) && Object.prototype.toString.call(v) === '[object Object]';
 }
 
+function asList(value) {
+  if (Array.isArray(value)) return value;
+  return isPlainObject(value) ? [value] : [];
+}
+
+export function sceneObjectList(value) {
+  return asList(value).filter(isPlainObject);
+}
+
 function ownProp(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
@@ -195,7 +204,7 @@ function normalizeCamera(rawCam, warnings) {
   if (pinned !== undefined) {
     out.pinned = Boolean(pinned);
   }
-  const rawLookAt = ownProp(rawCam, 'look_at');
+  const rawLookAt = ownProp(rawCam, 'look_at') ?? ownProp(rawCam, 'target');
   if (rawLookAt !== undefined) {
     if (typeof rawLookAt === 'string') {
       out.look_at = rawLookAt;
@@ -296,12 +305,10 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
   }
 
   // Normalize cast
-  let rawCast = ownProp(rawRoot, 'cast');
-  if (!Array.isArray(rawCast)) {
-    if (rawCast !== undefined && rawCast !== null) {
-      warnings.push('Coerced non-array cast to []');
-    }
-    rawCast = [];
+  const castValue = ownProp(rawRoot, 'cast');
+  const rawCast = asList(castValue);
+  if (castValue != null && !Array.isArray(castValue) && !rawCast.length) {
+    warnings.push('Coerced non-object cast to []');
   }
   const reservedCastIds = new Set();
   for (let i = 0; i < rawCast.length; i++) {
@@ -377,12 +384,10 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
   }
 
   // Normalize props
-  let rawProps = ownProp(rawRoot, 'props');
-  if (!Array.isArray(rawProps)) {
-    if (rawProps !== undefined && rawProps !== null) {
-      warnings.push('Coerced non-array props to []');
-    }
-    rawProps = [];
+  const propsValue = ownProp(rawRoot, 'props');
+  const rawProps = asList(propsValue);
+  if (propsValue != null && !Array.isArray(propsValue) && !rawProps.length) {
+    warnings.push('Coerced non-object props to []');
   }
   const reservedPropIds = new Set();
   for (let i = 0; i < rawProps.length; i++) {
