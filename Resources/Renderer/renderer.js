@@ -18,10 +18,11 @@ import {
 import {
   cameraSide,
   computeYawToward,
+  gridPos,
   normalizeFacingAndAt,
   resolveAtPlacement,
   resolveCamera as resolveCameraGeometry,
-  resolveCameraSpec,
+  sceneCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
 import { settleCastPositions, settleLayout } from './settle.js';
@@ -203,17 +204,7 @@ export function resolveCamera(scene, options = {}) {
   const sceneCopy = normalizeScene(scene, []);
   const setSpec = resolveCatalogEntry(store.setsById, store.sets, sceneCopy.set?.id || 'set.bedroom_small', [], 'set');
   normalizeFacingAndAt(sceneCopy, setSpec);
-  const rawCam = sceneCopy.camera;
-  const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
-  const camSpec = hasCamPlacement
-    ? rawCam
-    : {
-        ...resolveCameraSpec(sceneCopy, store.sets, rawCam?.shot || sceneCopy.shot_type, sceneCopy.focus),
-        ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
-        ...(rawCam?.pinned ? { pinned: true } : {}),
-        ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
-        ...(rawCam?.frame_action ? { frame_action: true } : {}),
-      };
+  const camSpec = sceneCameraSpec(sceneCopy, store.sets);
   const castMap = buildSyncCastMap(sceneCopy, setSpec, []);
   const castArr = Array.from(castMap.values());
   settleCastPositions(castArr, setSpec, {});
@@ -468,17 +459,7 @@ export async function render(sceneInput, options = {}) {
     }
   }
 
-  const rawCam = sceneJson.camera;
-  const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
-  const camSpec = hasCamPlacement
-    ? rawCam
-    : {
-        ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
-        ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
-        ...(rawCam?.pinned ? { pinned: true } : {}),
-        ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
-        ...(rawCam?.frame_action ? { frame_action: true } : {}),
-      };
+  const camSpec = sceneCameraSpec(sceneJson, store.sets);
   const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
 
   // Apply final facing, poses, toon outlines, and held props.
@@ -567,7 +548,7 @@ export async function render(sceneInput, options = {}) {
   // Final camera resolution using settled, posed character coordinates and bounds.
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
   const faceCamera = (from, to) => {
-    if (from.distanceTo(to) <= 0.25) return;
+    if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
     for (const entry of castList) {
       if (['camera', 'away_from_camera'].includes(entry.spec.facing?.toward)) {
         entry.yaw = computeYawToward(entry.position, to) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);

@@ -503,6 +503,7 @@ export function resolveCameraAndHideOccluders({
   for (const c of candidates) c.node.visible = true;
 
   const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
+  const isPOV = shotLower === 'pov' || camSpec?.side_intent === 'pov';
   const isCar = setSpec?.id === 'set.car_interior';
   const foreground = camSpec?.side_intent === 'over_shoulder'
     ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
@@ -520,10 +521,9 @@ export function resolveCameraAndHideOccluders({
     }
     obstacles = cameraObstacles(setGroup, props);
     const insideVehicle = isCar && camSpec.inside_vehicle;
-    const closeToEye = shotLower === 'pov' || camSpec.side_intent === 'pov';
     const requestedPosition = camera.position.clone();
     const accepts = (point) =>
-      (!closeToEye || gridPos(requestedPosition.distanceTo(point)) <= gridPos(0.5)) &&
+      (!isPOV || gridPos(requestedPosition.distanceTo(point)) <= gridPos(0.5)) &&
       (!insideVehicle || gridPos(clampInsideRoom(point, setSpec, 0.12, true).distanceTo(point)) === 0);
     const clear = clearCameraPosition(camera.position, target, camera, obstacles, accepts);
     if (clear) {
@@ -554,7 +554,7 @@ export function resolveCameraAndHideOccluders({
   };
 
   // If hiding would remove a held/sat-on/leaned-on object (or key room landmark furniture), move camera along its arc.
-  if (!camSpec?.pinned && (hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && shotLower !== 'pov') {
+  if (!camSpec?.pinned && (hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && !isPOV) {
     const needStrict = hasProtectedFlagged(evalRes.flagged);
     const pivot = target.clone();
     const offset = origPos.clone().sub(pivot);
@@ -652,7 +652,7 @@ export function resolveCameraAndHideOccluders({
     }
     return hidden;
   };
-  if (camSpec?.frame_action && !camSpec.pinned && !camSpec.outside_opening && shotLower !== 'pov' && castList.length) {
+  if (camSpec?.frame_action && !camSpec.pinned && !camSpec.outside_opening && !isPOV && castList.length) {
     const recovered = recoverActionVisibility({
       camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden, obstacles,
     });

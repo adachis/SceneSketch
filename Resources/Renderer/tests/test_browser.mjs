@@ -67,6 +67,39 @@ try {
   await page.goto(`http://127.0.0.1:${port}/renderer/renderer.html`, { waitUntil: 'networkidle0' });
   await page.evaluate((u) => window.SceneSketchRenderer.loadCatalog(u), baseCatalogUrl);
 
+  const actionFrame = await page.evaluate(async () => {
+    const renderer = window.SceneSketchRenderer;
+    const scene = {
+      format: 'scenesketch.scene/1',
+      set: { id: 'set.living_room' },
+      cast: [
+        { id: 'a', at: { position: [-1.3, 0, 0.4] }, pose: 'pose.stand_neutral', layout_lock: true },
+        { id: 'b', at: { position: [1.3, 0, 0.6] }, pose: 'pose.stand_neutral', layout_lock: true },
+      ],
+      focus: 'a',
+      props: [],
+      camera: { shot: 'close-up', frame_action: true },
+    };
+    const options = { width: 640, height: 360, diagnosticsOnly: true };
+    const { resolveCameraSpec } = await import('/renderer/cameraResolver.js');
+    const explicit = { ...scene, camera: { ...resolveCameraSpec(scene, [], 'close-up', 'a'), frame_action: true } };
+    const host = document.body.appendChild(document.createElement('div'));
+    async function cameraFor(input) {
+      const editor = await renderer.mountEditor(host, input, options);
+      const camera = editor.diagnostics().camera;
+      editor.dispose();
+      return camera;
+    }
+    const derived = await cameraFor(scene);
+    const action = await cameraFor(explicit);
+    host.remove();
+    return { derived, action };
+  });
+  for (const key of ['position', 'target', 'fovDeg']) {
+    assert.deepEqual(actionFrame.derived[key], actionFrame.action[key], 'Shot-only editor camera must retain action framing');
+  }
+  console.log('PASS: shot-only action camera agrees between renderer and editor');
+
   const mountRaces = await page.evaluate(async (catalogURL) => {
     const renderer = window.SceneSketchRenderer;
     const bedroom = { set: { id: 'set.bedroom_small' } };

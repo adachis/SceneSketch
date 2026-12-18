@@ -289,6 +289,17 @@ function computeEmptyCastPosition(targetSpotId, setSpec, shotType) {
 /**
  * Port of `camera_resolver.py:resolve_camera_spec`.
  */
+export function sceneCameraSpec(scene, sets) {
+  const camera = scene.camera;
+  if (camera && (camera.from || camera.look_at !== undefined)) return camera;
+  const spec = resolveCameraSpec(scene, sets, camera?.shot || scene.shot_type, scene.focus);
+  if (typeof camera?.lens_mm === 'number') spec.lens_mm = camera.lens_mm;
+  for (const flag of ['pinned', 'geometry_clearance', 'frame_action']) {
+    if (camera?.[flag]) spec[flag] = true;
+  }
+  return spec;
+}
+
 export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, focus = null) {
   const safeScene = scene && typeof scene === 'object' ? scene : {};
   const setId = (safeScene.set && typeof safeScene.set === 'object' && typeof safeScene.set.id === 'string')

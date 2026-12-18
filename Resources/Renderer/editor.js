@@ -20,13 +20,14 @@ import {
 import {
   cameraSide,
   computeYawToward,
+  gridPos,
   findSpot,
   fovDegToLensMm,
   normalizeFacingAndAt,
   resolveAtPlacement,
   resolveCamera as resolveCameraGeometry,
   resolveCameraFovDeg,
-  resolveCameraSpec,
+  sceneCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
 import { isTransparentOrGlassMesh, normalizeScene, resolvePropCatalogId, sceneObjectList } from './normalize.js';
@@ -1048,17 +1049,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       }
     }
 
-    const rawCam = sceneJson.camera;
-    const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
-    const camSpec = hasCamPlacement
-      ? rawCam
-      : {
-          ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
-          ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
-          ...(rawCam?.pinned ? { pinned: true } : {}),
-          ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
-          ...(rawCam?.frame_action ? { frame_action: true } : {}),
-        };
+    const camSpec = sceneCameraSpec(sceneJson, store.sets);
     const hasExplicitPos = Array.isArray(camSpec?.from?.position) || Boolean(camSpec?.pinned);
     const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
       width: viewWidth,
@@ -1109,10 +1100,12 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       height: viewHeight,
       applyFramingFixes: !hasExplicitPos,
     });
-    if (initCam.position.distanceTo(finalCam.position) > 0.25) {
+    const faceCamera = (from, to) => {
+      if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
       for (const entry of castEntries) {
-        if (entry.spec.facing?.toward === 'camera') {
-          entry.yaw = computeYawToward(entry.position, finalCam.position);
+        const toward = entry.spec.facing?.toward;
+        if (toward === 'camera' || toward === 'away_from_camera') {
+          entry.yaw = computeYawToward(entry.position, to) + (toward === 'away_from_camera' ? 180 : 0);
           entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
           const { usedBinocIK } = applyPose(entry.charRoot, entry.poseDef, {
             seatY: entry.seatY,
@@ -1129,7 +1122,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           updateCastTransforms(entry);
         }
       }
-    }
+    };
+    faceCamera(initCam.position, finalCam.position);
     if (!camSpec?.pinned && castEntries.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
       const spotId = camSpec.look_at.slice(5);
       const nearProps = propEntries.filter((p) => p.atSpot === spotId);
@@ -1155,6 +1149,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     camera.lookAt(cameraTarget);
     camera.updateMatrixWorld(true);
 
+    const beforeOcclusionRecovery = camera.position.clone();
     const occRes = resolveCameraAndHideOccluders({
       camera,
       finalCam,
@@ -1165,6 +1160,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       walls,
       setSpec,
     });
+    faceCamera(beforeOcclusionRecovery, camera.position);
     hiddenWalls = occRes.hiddenWalls;
     hiddenObjects = occRes.hiddenObjects;
     if (occRes.target) {
@@ -1750,15 +1746,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           }
         }
         if (JSON.stringify(currentScene.camera || null) !== prevCamJson) {
-          const rawCam = currentScene.camera;
-          const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
-          const camSpec = hasCamPlacement
-            ? rawCam
-            : {
-                ...resolveCameraSpec(currentScene, store.sets, rawCam?.shot || currentScene.shot_type, currentScene.focus),
-                ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
-                ...(rawCam?.pinned ? { pinned: true } : {}),
-              };
+          const camSpec = sceneCameraSpec(currentScene, store.sets);
           const hasExplicitPos = Array.isArray(camSpec?.from?.position) || Boolean(camSpec?.pinned);
           const nextCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
             width: viewWidth,

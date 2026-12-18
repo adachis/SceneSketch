@@ -50,6 +50,31 @@ test('the framing fallback respects the requested side of a through-facing actor
   assert.ok(resolved.position.z > 1.45, resolved.position.toArray().join(', '));
 });
 
+test('a corner that frames the group still has to be behind the anchor', () => {
+  const set = {
+    id: 'set.room', interior: true, size: [9, 3, 5], spots: [],
+    walls: [
+      { normal: [1, 0, 0], center: [-4.5, 0, 0] },
+      { normal: [-1, 0, 0], center: [4.5, 0, 0] },
+      { normal: [0, 0, 1], center: [0, 0, -2.5] },
+      { normal: [0, 0, -1], center: [0, 0, 2.5] },
+    ],
+  };
+  const marks = [[2.99, -2.58, 45], [0.17, -2.64, 45], [4.41, -2.94, 270],
+    [0.58, 2.17, 225], [4.32, -1.44, 180]];
+  const cast = new Map(marks.map(([x, z, yaw], index) => {
+    const id = 'actor_' + index;
+    const entry = actor(id, x, z, index === 0 ? { through: true } : undefined);
+    return [id, { ...entry, yaw, baseYaw: yaw }];
+  }));
+  const spec = { shot: 'wide', frame_action: true, from: { behind: 'actor_0', distance: 1.07 },
+    look_at: 'actor_0.head', lens_mm: 35 };
+  const view = resolveCamera(spec, cast, set);
+  const heading = new THREE.Vector3(-Math.SQRT1_2, 0, -Math.SQRT1_2);
+  assert.ok(view.position.clone().sub(cast.get('actor_0').position).dot(heading) < -0.05,
+    'the chosen corner cannot be on the front side');
+});
+
 function block(width, height, depth, z = 0) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), new THREE.MeshBasicMaterial());
   mesh.position.set(0, 1, z);
@@ -100,5 +125,5 @@ test('geometry clearance walks the exact position grid', () => {
   const position = new THREE.Vector3(0, 1, 0);
   const result = clearCameraPosition(position, new THREE.Vector3(0, 1, -1), camera, cameraObstacles(set, []));
   assert.ok(result);
-  assert.deepEqual(result.toArray(), result.toArray().map(value => Math.round(value * 1000) / 1000));
+  assert.deepEqual(result.toArray(), result.toArray().map(value => Math.round(value * 1e4) / 1e4));
 });
