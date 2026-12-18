@@ -14,14 +14,12 @@ const TESTS_V1_1_DIR = '/mnt/logira-nas1/fleet/work/scenesketch/v2/renderer-v1.1
 // Minimal browser/worker shims for running renderer & GLTFLoader in pure Node
 const blobMap = new Map();
 let blobSeq = 1;
-if (!URL.createObjectURL) {
-  URL.createObjectURL = (blob) => {
-    const id = `blob:node/${blobSeq++}`;
-    blobMap.set(id, blob);
-    return id;
-  };
-  URL.revokeObjectURL = (id) => blobMap.delete(id);
-}
+URL.createObjectURL = (blob) => {
+  const id = `blob:node/${blobSeq++}`;
+  blobMap.set(id, blob);
+  return id;
+};
+URL.revokeObjectURL = (id) => blobMap.delete(id);
 const origFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : input.url;
@@ -628,6 +626,37 @@ const baseUrl = `http://127.0.0.1:${port}/catalog/`;
 
 try {
   await SceneSketchRenderer.loadCatalog(baseUrl);
+
+  const clearanceStore = new CatalogStore();
+  await clearanceStore.load(baseUrl);
+  const { buildSet } = await import('../setBuilder.js');
+  const { cameraObstacles, clearCameraPosition, isCameraClear } = await import('../cameraClearance.js');
+  const view = new THREE.PerspectiveCamera(60, 16 / 9, 0.05, 60);
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const spec of clearanceStore.sets) {
+    const { setGroup } = await buildSet(spec, (kind, file) => clearanceStore.loadModel(kind, file));
+    const obstacles = cameraObstacles(setGroup, []);
+    const mesh = setGroup.getObjectByProperty('isMesh', true);
+    assert.ok(mesh && obstacles.length, spec.id);
+    const embedded = mesh.geometry.boundingBox.getCenter(new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
+    assert.ok(!isCameraClear(embedded, view, obstacles), spec.id);
+    const cleared = clearCameraPosition(embedded, embedded.clone().add(up), view, obstacles);
+    assert.ok(cleared && isCameraClear(cleared, view, obstacles), spec.id);
+    assert.equal(clearCameraPosition(cleared, embedded, view, obstacles), cleared, spec.id);
+  }
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.01),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.25 }));
+  glass.position.z = 0.04;
+  const glassObstacles = cameraObstacles(null, [glass]);
+  const eye = new THREE.Vector3(0, 0, 0);
+  const target = new THREE.Vector3(0, 0, -1);
+  assert.equal(isCameraClear(eye, view, glassObstacles), false);
+  const escaped = clearCameraPosition(eye, target, view, glassObstacles);
+  assert.ok(escaped.z < 0 && isCameraClear(escaped, view, glassObstacles));
+  const opposite = clearCameraPosition(eye, target, view, glassObstacles, (p) => p.z < -1);
+  assert.ok(opposite.z < -1 && isCameraClear(opposite, view, glassObstacles));
+  console.log(`PASS: near-plane clearance on ${clearanceStore.sets.length} catalog sets and glass props`);
+  await clearanceStore.unload();
 
   // Collect 51 scenes
   const { convertAll9b, loadV1AndMockCatalogs } = await import(path.join(TESTS_V1_1_DIR, 'convert_9b.mjs'));

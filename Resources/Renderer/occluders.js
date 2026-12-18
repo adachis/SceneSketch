@@ -1,6 +1,7 @@
 import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { clampInsideRoom, isBehindForeground, fovDegToLensMm, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
+import { cameraObstacles, clearCameraPosition, isCameraClear } from './cameraClearance.js';
 import { isTransparentOrGlassMesh } from './normalize.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -386,7 +387,7 @@ function inActionFrame(entry, camera, tight) {
 }
 
 function recoverActionVisibility({
-  camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden,
+  camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden, obstacles,
 }) {
   const initial = { position: camera.position.clone(), target, fov: camera.fov };
   const shot = String(camSpec.shot).toLowerCase();
@@ -462,6 +463,7 @@ function recoverActionVisibility({
           camera.updateProjectionMatrix();
           camera.lookAt(aim);
           camera.updateMatrixWorld(true);
+          if (obstacles && !isCameraClear(position, camera, obstacles)) continue;
           if (!inActionFrame(primary, camera, false)) continue;
           if (castList.filter((entry) => inActionFrame(entry, camera, tight && entry !== primary)).length < Math.floor(bestScore)) continue;
           const candidateResult = apply(candidate);
@@ -506,8 +508,23 @@ export function resolveCameraAndHideOccluders({
     ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
   const background = foreground && typeof camSpec.look_at === 'string'
     ? castList.find((entry) => entry.id === camSpec.look_at.split('.')[0]) : null;
-  const origPos = finalCam.position.clone();
   const target = finalCam.target.clone();
+  const obstacles = camSpec?.geometry_clearance && !camSpec?.pinned
+    ? cameraObstacles(setGroup, staticPropGroups || []) : null;
+  if (obstacles) {
+    const insideVehicle = isCar && camSpec.inside_vehicle;
+    const inCabinBounds = (point) => !insideVehicle ||
+      clampInsideRoom(point, setSpec, 0.12, true).distanceToSquared(point) < 1e-10;
+    const clear = clearCameraPosition(camera.position, target, camera, obstacles, inCabinBounds)
+      || clearCameraPosition(camera.position, target, camera, obstacles);
+    if (clear) {
+      camera.position.copy(clear);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      finalCam.position.copy(clear);
+    }
+  }
+  const origPos = finalCam.position.clone();
 
   let hiddenWalls = hideOccludingWalls(camera, castList, walls);
   let evalRes = evaluateOccluders(camera, castList, candidates, setSpec, target);
@@ -565,6 +582,7 @@ export function resolveCameraAndHideOccluders({
           camera.lookAt(target);
           camera.updateMatrixWorld(true);
 
+          if (obstacles && !isCameraClear(candPos, camera, obstacles)) continue;
           if (castList.length > 0 && !isCastInViewAndClear(camera, castList, shotLower)) {
             continue;
           }
@@ -627,7 +645,7 @@ export function resolveCameraAndHideOccluders({
   };
   if (camSpec?.frame_action && !camSpec.pinned && !camSpec.outside_opening && shotLower !== 'pov' && castList.length) {
     const recovered = recoverActionVisibility({
-      camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden,
+      camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden, obstacles,
     });
     finalCam.position.copy(camera.position);
     finalCam.target.copy(recovered.target);
@@ -635,6 +653,7 @@ export function resolveCameraAndHideOccluders({
     finalCam.lens_mm = Math.round(100 * fovDegToLensMm(camera.fov)) / 100;
     return recovered;
   }
+  if (obstacles) finalCam.position.copy(camera.position);
   const hiddenObjects = applyHidden(evalRes.flagged);
   const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
   return { hiddenWalls, hiddenObjects, subjectCoverage };
