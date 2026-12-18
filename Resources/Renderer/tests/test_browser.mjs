@@ -47,11 +47,12 @@ const baseCatalogUrl = `http://127.0.0.1:${port}/catalog/`;
 const browser = await puppeteer.launch({
   executablePath: CHROMIUM_PATH,
   headless: true,
+  protocolTimeout: 600000,
   args: [
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--use-gl=angle',
-    '--use-angle=swiftshader',
+    `--use-angle=${process.env.WEBGL_ANGLE || 'swiftshader'}`,
     '--enable-webgl',
     '--ignore-gpu-blocklist',
   ],
