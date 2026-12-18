@@ -1324,7 +1324,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
 
   const openingInfo = isThrough ? resolveOpeningInfo(anchorSubject, setSpec) : null;
-  if (isThrough && ['wide', 'medium', 'over the shoulder'].includes(shotLower)) {
+  if (!isPinned && isThrough && ['wide', 'medium', 'over the shoulder'].includes(shotLower)) {
     if (openingInfo) {
       target.lerp(openingInfo.center, applyFramingFixes ? 0.42 : 0.28);
     }

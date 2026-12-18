@@ -170,14 +170,17 @@ export class CatalogStore {
   async load(baseURL) {
     const normalizedBase = baseURL.endsWith('/') ? baseURL : `${baseURL}/`;
     this._lastBaseURL = normalizedBase;
-    await this.unload();
+    const unloadPromise = this.unload();
     const gen = this.generation;
+    await unloadPromise;
 
     const cancelledResult = () => ({
       cancelled: true,
       version: this.version || 'v1',
       counts: { sets: 0, props: 0, poses: 0, bodies: 0 },
     });
+
+    if (gen !== this.generation) return cancelledResult();
 
     const loadTask = (async () => {
       if (gen !== this.generation) return cancelledResult();

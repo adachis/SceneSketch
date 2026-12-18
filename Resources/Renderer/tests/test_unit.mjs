@@ -181,7 +181,82 @@ const { SceneSketchRenderer } = await import('../renderer.js');
     { width: 1024, height: 576 }
   );
   assert.strictEqual(pinnedWideBehind.lens_mm, 31);
-  console.log('PASS Fix 6: pinned cameras');
+
+  // Finding 10: Pinned behind-subject through-window camera must keep explicit look_at / target exact
+  const windowSetSpec = {
+    id: 'set.bedroom_small',
+    interior: true,
+    size: [4, 2.8, 4],
+    spots: [
+      {
+        id: 'window_1',
+        kind: 'window',
+        position: [0, 0, -2],
+        yaw: 0,
+        sides: ['inside', 'outside'],
+        inside: { position: [0, 0, -1.52], yaw: 0 },
+        outside: { position: [0, -0.15, -2.65], yaw: 180 },
+      },
+    ],
+    openings: [
+      { id: 'window_1', kind: 'window', position: [0, 0, -2], through_dir: [0, 0, -1] },
+    ],
+    walls: [
+      { id: 'north', normal: [0, 0, 1], center: [0, 1.4, -2] },
+    ],
+  };
+  const throughCastMap = new Map([
+    [
+      'a',
+      {
+        id: 'a',
+        position: new THREE.Vector3(0, 0, -1.52),
+        headWorld: new THREE.Vector3(0, 1.5, -1.52),
+        yaw: 0,
+        baseYaw: 0,
+        spec: { id: 'a', at: { spot: 'window_1', side: 'inside' }, facing: { toward: 'spot:window_1', through: true } },
+      },
+    ],
+    [
+      'b',
+      {
+        id: 'b',
+        position: new THREE.Vector3(1.0, 0, 0),
+        headWorld: new THREE.Vector3(1.0, 1.5, 0),
+        yaw: 0,
+        baseYaw: 0,
+        spec: { id: 'b', at: { position: [1.0, 0, 0] } },
+      },
+    ],
+  ]);
+  const pinnedThrough = resolveCamera(
+    {
+      shot: 'wide',
+      from: { behind: 'a', distance: 2.6, height: 'eye' },
+      look_at: [0, 1, 0],
+      lens_mm: 28,
+      pinned: true,
+    },
+    throughCastMap,
+    windowSetSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.deepStrictEqual(pinnedThrough.target.toArray(), [0, 1, 0], `Pinned through-window camera modified target: ${pinnedThrough.target.toArray()}`);
+
+  const pinnedMediumTwo = resolveCamera(
+    {
+      shot: 'medium',
+      from: { behind: 'a', distance: 2.2, height: 'eye' },
+      look_at: [0, 1, 0],
+      lens_mm: 35,
+      pinned: true,
+    },
+    throughCastMap,
+    windowSetSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.deepStrictEqual(pinnedMediumTwo.target.toArray(), [0, 1, 0]);
+  console.log('PASS Fix 6 / F10: pinned cameras keep exact lens and target');
 }
 
 // --- Fix 2 & 3: normalizeScene + direct malformed calls ---
@@ -235,7 +310,134 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   const propsById = new Map(propsManifest.map((p) => [p.id, p]));
   assert.strictEqual(resolvePropCatalogId('prop.crate-2', propsById, propMap), 'prop.crate');
   assert.strictEqual(resolvePropCatalogId('prop.crate-2', propsById, null), 'prop.crate');
-  console.log('PASS Fix 2 & 3 (unit): normalizeScene + malformed direct calls');
+
+  // M2: Duplicate renaming must not steal explicit IDs anywhere in the scene
+  const m2Warnings = [];
+  const m2Scene = normalizeScene(
+    {
+      set: { id: 'set.bedroom_small' },
+      cast: [
+        { id: 'a', look: { age: 20 }, at: { position: [-1, 0, 0] }, facing: { toward: 'a' } },
+        { id: 'a', look: { age: 30 }, at: { position: [0, 0, 0] }, facing: { toward: 'a' } },
+        { id: 'a-2', look: { age: 40 }, at: { position: [1, 0, 0] } },
+      ],
+      props: [
+        { id: 'prop.crate', at: { position: [0, 0, 0] } },
+        { id: 'prop.crate', at: { position: [1, 0, 0] } },
+        { id: 'prop.crate-2', at: { position: [2, 0, 0] } },
+      ],
+      camera: { from: { behind: 'a-2', distance: 2, height: 'eye' }, look_at: 'a.head', shot: 'medium' },
+    },
+    m2Warnings
+  );
+  assert.deepStrictEqual(m2Scene.cast.map((c) => c.id), ['a', 'a-3', 'a-2']);
+  assert.deepStrictEqual(m2Scene.props.map((p) => p.id), ['prop.crate', 'prop.crate-3', 'prop.crate-2']);
+  assert.strictEqual(m2Scene.camera.from.behind, 'a-2');
+  assert.strictEqual(m2Scene.camera.look_at, 'a.head');
+  assert.strictEqual(m2Scene.cast[1].facing.toward, 'a');
+
+  // M2: 3-deep chains
+  const chain1 = normalizeScene({
+    cast: [
+      { id: 'a' },
+      { id: 'a' },
+      { id: 'a-2' },
+      { id: 'a-2' },
+      { id: 'a-2-2' },
+    ],
+  });
+  assert.deepStrictEqual(chain1.cast.map((c) => c.id), ['a', 'a-3', 'a-2', 'a-2-3', 'a-2-2']);
+
+  const chain2 = normalizeScene({
+    cast: [
+      { id: 'a' },
+      { id: 'a' },
+      { id: 'a-2' },
+      { id: 'a-3' },
+      { id: 'a-4' },
+    ],
+  });
+  assert.deepStrictEqual(chain2.cast.map((c) => c.id), ['a', 'a-5', 'a-2', 'a-3', 'a-4']);
+
+  const chain3 = normalizeScene({
+    cast: [
+      { id: 'a' },
+      { id: 'a' },
+      { id: 'a' },
+      { id: 'a-2' },
+      { id: 'a-2' },
+      { id: 'a-2-2' },
+      { id: 'a-2-2' },
+    ],
+  });
+  assert.deepStrictEqual(chain3.cast.map((c) => c.id), ['a', 'a-3', 'a-4', 'a-2', 'a-2-3', 'a-2-2', 'a-2-2-2']);
+
+  // Finding 7: Rebuild every nested object from known fields, stripping unknown and prototype-like keys
+  const protoKeys = ['toString', 'valueOf', 'constructor', '__proto__', 'hasOwnProperty'];
+  const injectProto = (obj) => {
+    for (const k of protoKeys) {
+      Object.defineProperty(obj, k, { value: null, enumerable: true, configurable: true, writable: true });
+    }
+    obj.unknownExtra = { nested: 1 };
+    return obj;
+  };
+  const pollutedScene = injectProto({
+    format: 'scenesketch.scene/1',
+    set: injectProto({
+      id: 'set.bedroom_small',
+      time: 'night',
+      lights: injectProto({}),
+    }),
+    cast: [
+      injectProto({
+        id: 'a',
+        look: injectProto({
+          age: 25,
+          hair: injectProto({ style: 'short_textured', color: 'brown' }),
+        }),
+        at: injectProto({ spot: 'room_center' }),
+        facing: injectProto({ toward: 'camera' }),
+        hold: injectProto({ right: 'prop.flashlight' }),
+      }),
+    ],
+    props: [
+      injectProto({
+        id: 'prop.crate',
+        at: injectProto({ spot: 'yard_center' }),
+        facing: injectProto({ yaw: 45 }),
+      }),
+    ],
+    camera: injectProto({
+      shot: 'wide',
+      lens_mm: 28,
+      look_at: 'a.head',
+      from: injectProto({ behind: 'a', distance: 2.6, height: 'eye' }),
+    }),
+  });
+  const cleaned = normalizeScene(pollutedScene);
+  const checkCleanObj = (obj, label) => {
+    assert.ok(obj && typeof obj === 'object' && !Array.isArray(obj), `${label} should be plain object`);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(obj, 'unknownExtra'), false, `${label} kept unknownExtra`);
+    for (const k of protoKeys) {
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(obj, k), false, `${label} kept prototype key ${k}`);
+    }
+  };
+  checkCleanObj(cleaned, 'root');
+  checkCleanObj(cleaned.set, 'set');
+  assert.strictEqual(cleaned.set.lights, undefined, 'Non-string set.lights must be dropped');
+  checkCleanObj(cleaned.cast[0], 'cast[0]');
+  checkCleanObj(cleaned.cast[0].look, 'cast[0].look');
+  checkCleanObj(cleaned.cast[0].look.hair, 'cast[0].look.hair');
+  checkCleanObj(cleaned.cast[0].at, 'cast[0].at');
+  checkCleanObj(cleaned.cast[0].facing, 'cast[0].facing');
+  checkCleanObj(cleaned.cast[0].hold, 'cast[0].hold');
+  checkCleanObj(cleaned.props[0], 'props[0]');
+  checkCleanObj(cleaned.props[0].at, 'props[0].at');
+  checkCleanObj(cleaned.props[0].facing, 'props[0].facing');
+  checkCleanObj(cleaned.camera, 'camera');
+  checkCleanObj(cleaned.camera.from, 'camera.from');
+  assert.strictEqual(`${cleaned.set.lights || ''}`, '');
+  console.log('PASS Fix 2 & 3 (unit): normalizeScene + M2 + F7 + malformed direct calls');
 }
 
 // --- Fix 8: removeCastMember pure function ---
@@ -275,7 +477,27 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   const afterC = removeCastMember(afterB, 'c');
   assert.strictEqual(afterC.cast.length, 0);
   assert.deepStrictEqual(afterC.camera, { shot: 'wide', lens_mm: 28 });
-  console.log('PASS Fix 8: removeCastMember pure logic');
+
+  // Finding 12: Drop non-object entries in cast and props before removing cast member
+  const malformed1 = removeCastMember({ cast: [{ id: 'a' }, [], null] }, 'a');
+  assert.deepStrictEqual(malformed1.cast, []);
+
+  const malformed2 = removeCastMember(
+    {
+      cast: [{ id: 'a' }, [], null, 42, 'bad', { id: 'b' }],
+      props: [null, [], 'bad', 7, { id: 'prop.crate' }],
+      camera: { from: { front: 'a' }, look_at: 'a.head' },
+    },
+    'a'
+  );
+  assert.deepStrictEqual(malformed2.cast, [{ id: 'b' }]);
+  assert.deepStrictEqual(malformed2.props, [{ id: 'prop.crate' }]);
+  assert.strictEqual(malformed2.camera.from.front, 'b');
+  assert.strictEqual(malformed2.camera.look_at, 'b.head');
+
+  const malformed3 = removeCastMember({ cast: 'bad', props: 'bad' }, 'a');
+  assert.deepStrictEqual(malformed3, { cast: [], props: [] });
+  console.log('PASS Fix 8 & F12: removeCastMember pure logic and malformed cleanup');
 }
 
 // --- Fix 9 (CatalogStore unit): interrupted load resolves cancelled & leaves gltfLoader === null ---
@@ -292,7 +514,15 @@ const { SceneSketchRenderer } = await import('../renderer.js');
     const res = await loading;
     assert.strictEqual(res.cancelled, true);
     assert.strictEqual(testStore.gltfLoader, null);
-    console.log('PASS Fix 9 (CatalogStore): interrupted load cancelled cleanly');
+
+    // H4: Synchronous same-turn unload right after store.load() must cancel load and leave gltfLoader === null
+    const testStore2 = new CatalogStore();
+    const p = testStore2.load('sscatalog://v1');
+    await testStore2.unload();
+    const res2 = await p;
+    assert.strictEqual(res2.cancelled, true);
+    assert.strictEqual(testStore2.gltfLoader, null);
+    console.log('PASS Fix 9 & H4 (CatalogStore): interrupted and same-turn unload cancelled cleanly');
   } finally {
     globalThis.fetch = savedFetch;
   }
@@ -403,7 +633,8 @@ try {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 0x100000000;
   };
-  const garbageValues = [null, undefined, 0, -1e30, 1e30, Infinity, -Infinity, NaN, 'NaN', 'bad', '', {}, [], [NaN, 'x', Infinity], true, false];
+  const garbageValues = [null, undefined, 0, -1e30, 1e30, Infinity, -Infinity, NaN, 'NaN', 'bad', '', {}, [], [NaN, 'x', Infinity], true, false, { toString: null }];
+  const protoInjectionKeys = ['toString', 'valueOf', 'constructor', '__proto__', 'hasOwnProperty'];
   const pickGarbage = () => garbageValues[Math.floor(rand() * garbageValues.length)];
   const mutateVal = (val, depth = 0) => {
     if (depth > 4) return val;
@@ -419,6 +650,10 @@ try {
         out[k] = mutateVal(val[k], depth + 1);
       }
       if (rand() < 0.1) out.extra = pickGarbage();
+      if (rand() < 0.25) {
+        const pk = protoInjectionKeys[Math.floor(rand() * protoInjectionKeys.length)];
+        Object.defineProperty(out, pk, { value: pickGarbage(), enumerable: true, configurable: true, writable: true });
+      }
       return out;
     }
     return val;

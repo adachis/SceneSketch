@@ -572,7 +572,7 @@ export async function render(sceneInput, options = {}) {
       }
     }
   }
-  if (castList.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
+  if (!camSpec?.pinned && castList.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
     const spotId = camSpec.look_at.slice(5);
     const nearProps = propEntries.filter((p) => p.atSpot === spotId);
     if (nearProps.length > 0) {
@@ -692,7 +692,10 @@ export function pick(x, y) {
 }
 
 export async function mountEditor(container, scene, options = {}) {
-  await store.ensureLoaded();
+  const ensureRes = await store.ensureLoaded();
+  if (ensureRes?.cancelled || !store.gltfLoader || !store.sets.length) {
+    return { cancelled: true };
+  }
   return mountEditorImpl(store, container, scene, options);
 }
 

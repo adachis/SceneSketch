@@ -1,7 +1,11 @@
 const MAX_COORD = 1e4;
 
 function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v) && Object.prototype.toString.call(v) === '[object Object]';
+}
+
+function ownProp(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 function toFiniteNumber(v, clampAbs = null) {
@@ -28,21 +32,52 @@ function toVec3(v, clampAbs = MAX_COORD) {
   return [x ?? 0, y ?? 0, z ?? 0];
 }
 
+function normalizeSet(rawSet, warnings) {
+  if (!isPlainObject(rawSet)) {
+    if (rawSet !== undefined && rawSet !== null) {
+      warnings.push('Invalid set block; using default set');
+    }
+    return {};
+  }
+  const out = {};
+  const id = ownProp(rawSet, 'id');
+  if (id !== undefined) {
+    if (typeof id === 'string' && id.trim()) {
+      out.id = id;
+    } else {
+      warnings.push('Invalid set.id; using default set');
+    }
+  }
+  const time = ownProp(rawSet, 'time');
+  if (typeof time === 'string') {
+    out.time = time;
+  }
+  const lights = ownProp(rawSet, 'lights');
+  if (typeof lights === 'string') {
+    out.lights = lights;
+  }
+  return out;
+}
+
 function normalizeAt(rawAt) {
   if (!isPlainObject(rawAt)) return {};
   const out = {};
-  if (typeof rawAt.spot === 'string' && rawAt.spot.trim()) {
-    out.spot = rawAt.spot;
+  const spot = ownProp(rawAt, 'spot');
+  if (typeof spot === 'string' && spot.trim()) {
+    out.spot = spot;
   }
-  if (typeof rawAt.side === 'string' && rawAt.side.trim()) {
-    out.side = rawAt.side;
+  const side = ownProp(rawAt, 'side');
+  if (typeof side === 'string' && side.trim()) {
+    out.side = side;
   }
-  if (rawAt.position !== undefined) {
-    const pos = toVec3(rawAt.position, MAX_COORD);
+  const rawPos = ownProp(rawAt, 'position');
+  if (rawPos !== undefined) {
+    const pos = toVec3(rawPos, MAX_COORD);
     if (pos) out.position = pos;
   }
-  if (rawAt.offset !== undefined) {
-    const off = toVec3(rawAt.offset, MAX_COORD);
+  const rawOff = ownProp(rawAt, 'offset');
+  if (rawOff !== undefined) {
+    const off = toVec3(rawOff, MAX_COORD);
     if (off) out.offset = off;
   }
   return out;
@@ -51,15 +86,18 @@ function normalizeAt(rawAt) {
 function normalizeFacing(rawFacing) {
   if (!isPlainObject(rawFacing)) return {};
   const out = {};
-  if (typeof rawFacing.toward === 'string' && rawFacing.toward.trim()) {
-    out.toward = rawFacing.toward;
+  const toward = ownProp(rawFacing, 'toward');
+  if (typeof toward === 'string' && toward.trim()) {
+    out.toward = toward;
   }
-  if (rawFacing.yaw !== undefined) {
-    const yaw = toFiniteNumber(rawFacing.yaw, 1e6);
+  const rawYaw = ownProp(rawFacing, 'yaw');
+  if (rawYaw !== undefined) {
+    const yaw = toFiniteNumber(rawYaw, 1e6);
     if (yaw !== null) out.yaw = yaw;
   }
-  if (rawFacing.through !== undefined) {
-    out.through = Boolean(rawFacing.through);
+  const through = ownProp(rawFacing, 'through');
+  if (through !== undefined) {
+    out.through = Boolean(through);
   }
   return out;
 }
@@ -68,8 +106,9 @@ function normalizeHold(rawHold) {
   if (!isPlainObject(rawHold)) return {};
   const out = {};
   for (const key of ['both', 'right', 'left']) {
-    if (typeof rawHold[key] === 'string' && rawHold[key].trim()) {
-      out[key] = rawHold[key];
+    const val = ownProp(rawHold, key);
+    if (typeof val === 'string' && val.trim()) {
+      out[key] = val;
     }
   }
   return out;
@@ -82,46 +121,51 @@ function normalizeLook(rawLook, warnings, memberId) {
     }
     return {};
   }
-  const out = { ...rawLook };
-  if (out.age !== undefined) {
-    const age = toFiniteNumber(out.age, 1e6);
+  const out = {};
+  const rawAge = ownProp(rawLook, 'age');
+  if (rawAge !== undefined) {
+    const age = toFiniteNumber(rawAge, 1e6);
     if (age === null) {
-      delete out.age;
       warnings.push(`Cast "${memberId}" had non-finite age; using default`);
     } else {
       out.age = age;
     }
   }
-  if (out.lines !== undefined) {
-    const lines = toFiniteNumber(out.lines, 1e6);
-    if (lines === null) {
-      delete out.lines;
-    } else {
+  const rawLines = ownProp(rawLook, 'lines');
+  if (rawLines !== undefined) {
+    const lines = toFiniteNumber(rawLines, 1e6);
+    if (lines !== null) {
       out.lines = lines;
     }
   }
   for (const key of ['sex', 'build', 'skin', 'gray', 'outfit']) {
-    if (out[key] !== undefined && typeof out[key] !== 'string') {
-      delete out[key];
+    const val = ownProp(rawLook, key);
+    if (typeof val === 'string') {
+      out[key] = val;
     }
   }
-  if (out.hair !== undefined && out.hair !== null) {
-    if (typeof out.hair === 'string') {
-      // valid shorthand
-    } else if (isPlainObject(out.hair)) {
+  const rawHair = ownProp(rawLook, 'hair');
+  if (rawHair !== undefined) {
+    if (rawHair === null) {
+      out.hair = null;
+    } else if (typeof rawHair === 'string') {
+      out.hair = rawHair;
+    } else if (isPlainObject(rawHair)) {
       const hairObj = {};
-      if (typeof out.hair.style === 'string') hairObj.style = out.hair.style;
-      if (typeof out.hair.color === 'string') hairObj.color = out.hair.color;
+      const style = ownProp(rawHair, 'style');
+      const color = ownProp(rawHair, 'color');
+      if (typeof style === 'string') hairObj.style = style;
+      if (typeof color === 'string') hairObj.color = color;
       out.hair = hairObj;
-    } else {
-      delete out.hair;
     }
   }
-  if (out.glasses !== undefined && out.glasses !== null && typeof out.glasses !== 'boolean' && typeof out.glasses !== 'string') {
-    delete out.glasses;
+  const glasses = ownProp(rawLook, 'glasses');
+  if (glasses === null || typeof glasses === 'boolean' || typeof glasses === 'string') {
+    out.glasses = glasses;
   }
-  if (out.beard !== undefined && out.beard !== null && typeof out.beard !== 'string') {
-    delete out.beard;
+  const beard = ownProp(rawLook, 'beard');
+  if (beard === null || typeof beard === 'string') {
+    out.beard = beard;
   }
   return out;
 }
@@ -133,74 +177,72 @@ function normalizeCamera(rawCam, warnings) {
     }
     return undefined;
   }
-  const out = { ...rawCam };
-  if (out.shot !== undefined && typeof out.shot !== 'string') {
-    delete out.shot;
+  const out = {};
+  const shot = ownProp(rawCam, 'shot');
+  if (typeof shot === 'string') {
+    out.shot = shot;
   }
-  if (out.lens_mm !== undefined) {
-    const lens = toFiniteNumber(out.lens_mm, 1e4);
+  const rawLens = ownProp(rawCam, 'lens_mm');
+  if (rawLens !== undefined) {
+    const lens = toFiniteNumber(rawLens, 1e4);
     if (lens === null || lens <= 0) {
-      delete out.lens_mm;
       warnings.push('Invalid camera.lens_mm; using default');
     } else {
       out.lens_mm = lens;
     }
   }
-  if (out.pinned !== undefined) {
-    out.pinned = Boolean(out.pinned);
+  const pinned = ownProp(rawCam, 'pinned');
+  if (pinned !== undefined) {
+    out.pinned = Boolean(pinned);
   }
-  if (out.look_at !== undefined) {
-    if (typeof out.look_at === 'string') {
-      // valid
+  const rawLookAt = ownProp(rawCam, 'look_at');
+  if (rawLookAt !== undefined) {
+    if (typeof rawLookAt === 'string') {
+      out.look_at = rawLookAt;
     } else {
-      const vec = toVec3(out.look_at, MAX_COORD);
+      const vec = toVec3(rawLookAt, MAX_COORD);
       if (vec) {
         out.look_at = vec;
-      } else {
-        delete out.look_at;
       }
     }
   }
-  if (out.from !== undefined) {
-    if (!isPlainObject(out.from)) {
-      delete out.from;
-    } else {
-      const from = {};
-      for (const dirKey of ['behind', 'front', 'left', 'right']) {
-        if (typeof out.from[dirKey] === 'string' && out.from[dirKey].trim()) {
-          from[dirKey] = out.from[dirKey];
-        }
+  const rawFrom = ownProp(rawCam, 'from');
+  if (isPlainObject(rawFrom)) {
+    const from = {};
+    for (const dirKey of ['behind', 'front', 'left', 'right']) {
+      const val = ownProp(rawFrom, dirKey);
+      if (typeof val === 'string' && val.trim()) {
+        from[dirKey] = val;
       }
-      if (typeof out.from.height === 'string' && out.from.height.trim()) {
-        from.height = out.from.height;
-      }
-      if (out.from.distance !== undefined) {
-        const dist = toFiniteNumber(out.from.distance, MAX_COORD);
-        if (dist !== null && dist >= 0) {
-          from.distance = dist;
-        }
-      }
-      if (out.from.position !== undefined) {
-        const pos = toVec3(out.from.position, MAX_COORD);
-        if (pos) from.position = pos;
-      }
-      out.from = from;
     }
+    const height = ownProp(rawFrom, 'height');
+    if (typeof height === 'string' && height.trim()) {
+      from.height = height;
+    }
+    const rawDist = ownProp(rawFrom, 'distance');
+    if (rawDist !== undefined) {
+      const dist = toFiniteNumber(rawDist, MAX_COORD);
+      if (dist !== null && dist >= 0) {
+        from.distance = dist;
+      }
+    }
+    const rawPos = ownProp(rawFrom, 'position');
+    if (rawPos !== undefined) {
+      const pos = toVec3(rawPos, MAX_COORD);
+      if (pos) from.position = pos;
+    }
+    out.from = from;
   }
   return out;
 }
 
-function makeUniqueId(baseId, usedIds) {
-  if (!usedIds.has(baseId)) {
-    usedIds.add(baseId);
-    return baseId;
-  }
+function nextAvailableId(baseId, reservedIds) {
   let suffix = 2;
-  while (usedIds.has(`${baseId}-${suffix}`)) {
+  while (reservedIds.has(`${baseId}-${suffix}`)) {
     suffix++;
   }
   const nextId = `${baseId}-${suffix}`;
-  usedIds.add(nextId);
+  reservedIds.add(nextId);
   return nextId;
 }
 
@@ -243,56 +285,36 @@ export function resolvePropCatalogId(propId, propsById, propCatalogIds = null) {
  * Validate, coerce, and deduplicate a scene object so downstream rendering and editing never throw.
  */
 export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null) {
-  let cloned;
+  let rawRoot;
   if (!isPlainObject(sceneInput)) {
     if (sceneInput !== undefined && sceneInput !== null) {
       warnings.push('Invalid scene input; using empty scene');
     }
-    cloned = {};
+    rawRoot = {};
   } else {
-    try {
-      cloned = structuredClone(sceneInput);
-    } catch {
-      try {
-        cloned = JSON.parse(JSON.stringify(sceneInput));
-      } catch {
-        cloned = {};
-        warnings.push('Invalid scene input; using empty scene');
-      }
-    }
-    if (!isPlainObject(cloned)) {
-      cloned = {};
-    }
-  }
-
-  // Normalize set
-  if (!isPlainObject(cloned.set)) {
-    if (cloned.set !== undefined && cloned.set !== null) {
-      warnings.push('Invalid set block; using default set');
-    }
-    cloned.set = {};
-  } else {
-    if (cloned.set.id !== undefined && (typeof cloned.set.id !== 'string' || !cloned.set.id.trim())) {
-      warnings.push('Invalid set.id; using default set');
-      delete cloned.set.id;
-    }
-    if (cloned.set.time !== undefined && typeof cloned.set.time !== 'string') {
-      delete cloned.set.time;
-    }
-    if (cloned.set.lights !== undefined && typeof cloned.set.lights !== 'string' && !isPlainObject(cloned.set.lights)) {
-      delete cloned.set.lights;
-    }
+    rawRoot = sceneInput;
   }
 
   // Normalize cast
-  let rawCast = cloned.cast;
+  let rawCast = ownProp(rawRoot, 'cast');
   if (!Array.isArray(rawCast)) {
     if (rawCast !== undefined && rawCast !== null) {
       warnings.push('Coerced non-array cast to []');
     }
     rawCast = [];
   }
-  const usedCastIds = new Set();
+  const reservedCastIds = new Set();
+  for (let i = 0; i < rawCast.length; i++) {
+    const rawMember = rawCast[i];
+    if (!isPlainObject(rawMember)) continue;
+    const rawId = ownProp(rawMember, 'id');
+    if (typeof rawId === 'string' && rawId.trim()) {
+      reservedCastIds.add(rawId);
+    } else if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+      reservedCastIds.add(String(rawId));
+    }
+  }
+  const seenCastIds = new Set();
   const normalizedCast = [];
   for (let i = 0; i < rawCast.length; i++) {
     const rawMember = rawCast[i];
@@ -300,48 +322,78 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
       warnings.push(`Dropped non-object cast entry at index ${i}`);
       continue;
     }
-    const member = { ...rawMember };
+    const rawId = ownProp(rawMember, 'id');
     let baseId;
-    if (typeof member.id === 'string' && member.id.trim()) {
-      baseId = member.id;
-    } else if (typeof member.id === 'number' && Number.isFinite(member.id)) {
-      baseId = String(member.id);
+    let hasExplicitId = true;
+    if (typeof rawId === 'string' && rawId.trim()) {
+      baseId = rawId;
+    } else if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+      baseId = String(rawId);
     } else {
+      hasExplicitId = false;
       baseId = `cast-${i + 1}`;
       warnings.push(`Cast entry at index ${i} missing id; assigned "${baseId}"`);
     }
-    const uniqueId = makeUniqueId(baseId, usedCastIds);
-    if (uniqueId !== baseId) {
-      warnings.push(`Duplicate cast id "${baseId}" renamed to "${uniqueId}"`);
+    let uniqueId;
+    if (hasExplicitId) {
+      if (!seenCastIds.has(baseId)) {
+        seenCastIds.add(baseId);
+        reservedCastIds.add(baseId);
+        uniqueId = baseId;
+      } else {
+        uniqueId = nextAvailableId(baseId, reservedCastIds);
+        warnings.push(`Duplicate cast id "${baseId}" renamed to "${uniqueId}"`);
+      }
+    } else if (!reservedCastIds.has(baseId)) {
+      reservedCastIds.add(baseId);
+      seenCastIds.add(baseId);
+      uniqueId = baseId;
+    } else {
+      uniqueId = nextAvailableId(baseId, reservedCastIds);
     }
-    member.id = uniqueId;
-    member.look = normalizeLook(member.look, warnings, uniqueId);
-    member.at = normalizeAt(member.at);
-    if (member.facing !== undefined) {
-      member.facing = normalizeFacing(member.facing);
+
+    const member = {
+      id: uniqueId,
+      look: normalizeLook(ownProp(rawMember, 'look'), warnings, uniqueId),
+      at: normalizeAt(ownProp(rawMember, 'at')),
+    };
+    const rawFacing = ownProp(rawMember, 'facing');
+    if (rawFacing !== undefined) {
+      member.facing = normalizeFacing(rawFacing);
     }
-    if (member.hold !== undefined) {
-      member.hold = normalizeHold(member.hold);
+    const rawHold = ownProp(rawMember, 'hold');
+    if (rawHold !== undefined) {
+      member.hold = normalizeHold(rawHold);
     }
-    if (member.pose !== undefined && typeof member.pose !== 'string') {
-      delete member.pose;
+    const rawPose = ownProp(rawMember, 'pose');
+    if (typeof rawPose === 'string') {
+      member.pose = rawPose;
     }
-    if (member.pinned !== undefined) {
-      member.pinned = Boolean(member.pinned);
+    const rawPinned = ownProp(rawMember, 'pinned');
+    if (rawPinned !== undefined) {
+      member.pinned = Boolean(rawPinned);
     }
     normalizedCast.push(member);
   }
-  cloned.cast = normalizedCast;
 
   // Normalize props
-  let rawProps = cloned.props;
+  let rawProps = ownProp(rawRoot, 'props');
   if (!Array.isArray(rawProps)) {
     if (rawProps !== undefined && rawProps !== null) {
       warnings.push('Coerced non-array props to []');
     }
     rawProps = [];
   }
-  const usedPropIds = new Set();
+  const reservedPropIds = new Set();
+  for (let i = 0; i < rawProps.length; i++) {
+    const rawProp = rawProps[i];
+    if (!isPlainObject(rawProp)) continue;
+    const rawId = ownProp(rawProp, 'id');
+    if (typeof rawId === 'string' && rawId.trim()) {
+      reservedPropIds.add(rawId);
+    }
+  }
+  const seenPropIds = new Set();
   const normalizedProps = [];
   for (let i = 0; i < rawProps.length; i++) {
     const rawProp = rawProps[i];
@@ -349,48 +401,63 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
       warnings.push(`Dropped non-object prop entry at index ${i}`);
       continue;
     }
-    if (typeof rawProp.id !== 'string' || !rawProp.id.trim()) {
+    const origId = ownProp(rawProp, 'id');
+    if (typeof origId !== 'string' || !origId.trim()) {
       warnings.push(`Dropped prop entry at index ${i} missing valid id`);
       continue;
     }
-    const prop = { ...rawProp };
-    const origId = prop.id;
-    const uniqueId = makeUniqueId(origId, usedPropIds);
-    if (uniqueId !== origId) {
+    let uniqueId;
+    if (!seenPropIds.has(origId)) {
+      seenPropIds.add(origId);
+      reservedPropIds.add(origId);
+      uniqueId = origId;
+    } else {
+      uniqueId = nextAvailableId(origId, reservedPropIds);
       warnings.push(`Duplicate prop id "${origId}" renamed to "${uniqueId}"`);
       if (propCatalogIds) {
         propCatalogIds.set(uniqueId, origId);
       }
     }
-    prop.id = uniqueId;
-    prop.at = normalizeAt(prop.at);
-    if (prop.facing !== undefined) {
-      prop.facing = normalizeFacing(prop.facing);
+    const prop = {
+      id: uniqueId,
+      at: normalizeAt(ownProp(rawProp, 'at')),
+    };
+    const rawFacing = ownProp(rawProp, 'facing');
+    if (rawFacing !== undefined) {
+      prop.facing = normalizeFacing(rawFacing);
     }
-    if (prop.yaw !== undefined) {
-      const y = toFiniteNumber(prop.yaw, 1e6);
-      if (y === null) delete prop.yaw;
-      else prop.yaw = y;
+    const rawYaw = ownProp(rawProp, 'yaw');
+    if (rawYaw !== undefined) {
+      const y = toFiniteNumber(rawYaw, 1e6);
+      if (y !== null) prop.yaw = y;
     }
-    if (prop.pinned !== undefined) {
-      prop.pinned = Boolean(prop.pinned);
+    const rawPinned = ownProp(rawProp, 'pinned');
+    if (rawPinned !== undefined) {
+      prop.pinned = Boolean(rawPinned);
     }
     normalizedProps.push(prop);
   }
-  cloned.props = normalizedProps;
 
-  // Normalize camera & top-level framing hints
-  if (cloned.camera !== undefined) {
-    const cam = normalizeCamera(cloned.camera, warnings);
-    if (cam) cloned.camera = cam;
-    else delete cloned.camera;
+  const out = {};
+  const format = ownProp(rawRoot, 'format');
+  if (typeof format === 'string') {
+    out.format = format;
   }
-  if (cloned.shot_type !== undefined && typeof cloned.shot_type !== 'string') {
-    delete cloned.shot_type;
+  out.set = normalizeSet(ownProp(rawRoot, 'set'), warnings);
+  out.cast = normalizedCast;
+  out.props = normalizedProps;
+  const rawCam = ownProp(rawRoot, 'camera');
+  if (rawCam !== undefined) {
+    const cam = normalizeCamera(rawCam, warnings);
+    if (cam) out.camera = cam;
   }
-  if (cloned.focus !== undefined && typeof cloned.focus !== 'string') {
-    delete cloned.focus;
+  const shotType = ownProp(rawRoot, 'shot_type');
+  if (typeof shotType === 'string') {
+    out.shot_type = shotType;
   }
-
-  return cloned;
+  const focus = ownProp(rawRoot, 'focus');
+  if (typeof focus === 'string') {
+    out.focus = focus;
+  }
+  return out;
 }

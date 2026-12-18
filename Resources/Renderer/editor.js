@@ -64,14 +64,18 @@ export function removeCastMember(scene, id) {
     next = {};
   }
 
+  const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const rawCast = Array.isArray(next.cast) ? next.cast : [];
-  next.cast = rawCast.filter((m) => m && typeof m === 'object' && m.id !== id);
+  next.cast = rawCast.filter((m) => isPlainObj(m) && m.id !== id);
+  if (next.props !== undefined) {
+    next.props = Array.isArray(next.props) ? next.props.filter(isPlainObj) : [];
+  }
 
   const isRefToDeleted = (val) =>
     typeof val === 'string' && !val.startsWith('spot:') && (val === id || val.startsWith(`${id}.`));
 
   for (const m of next.cast) {
-    if (m.facing && typeof m.facing === 'object' && isRefToDeleted(m.facing.toward)) {
+    if (isPlainObj(m.facing) && isRefToDeleted(m.facing.toward)) {
       m.facing = { ...m.facing, toward: 'camera' };
       delete m.facing.through;
     }
@@ -357,6 +361,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   if (!container) {
     throw new Error('Editor container is required');
   }
+
+  const mountGen = store.generation;
 
   if (activeEditor) {
     activeEditor.dispose();
@@ -662,10 +668,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     }
   }
 
-  async function applySceneInternal(sceneInput) {
-    if (disposed) return;
+  async function applySceneInternal(sceneInput, expectedGen = mountGen) {
+    const isCancelled = () => disposed || (expectedGen !== null && store.generation !== expectedGen);
+    if (isCancelled()) return { cancelled: true };
     await store.ensureLoaded();
-    if (disposed) return;
+    if (isCancelled()) return { cancelled: true };
 
     substitutions = [];
     warnings = [];
@@ -695,6 +702,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       try {
         built = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
       } catch (err) {
+        if (isCancelled()) return { cancelled: true };
         warnings.push(`Failed set "${setSpec.id}": ${err.message}`);
         const fallbackSet = store.sets[0];
         if (fallbackSet && fallbackSet.id !== setSpec.id) {
@@ -703,14 +711,14 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             built = await buildSet(fallbackSet, (k, f) => store.loadModel(k, f));
             setSpec = fallbackSet;
           } catch (err2) {
+            if (isCancelled()) return { cancelled: true };
             warnings.push(`Failed fallback set "${fallbackSet.id}": ${err2.message}`);
           }
         }
       }
-      if (built?.cancelled) return;
-      if (disposed) {
+      if (isCancelled() || built?.cancelled) {
         if (built?.setGroup) disposeObjectMaterials(built.setGroup);
-        return;
+        return { cancelled: true };
       }
       if (built && built.setGroup) {
         setGroup = built.setGroup;
@@ -732,6 +740,13 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     // Build or reuse static props
     const nextPropEntries = [];
     const nextPropCache = new Map();
+    const disposePendingProps = () => {
+      for (const p of nextPropCache.values()) {
+        threeScene.remove(p.propObj);
+        disposeObjectMaterials(p.propObj);
+      }
+      nextPropCache.clear();
+    };
     const rawProps = sceneJson.props || [];
     for (let idx = 0; idx < rawProps.length; idx++) {
       const propItem = rawProps[idx];
@@ -753,13 +768,17 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           propSpec = resolveCatalogEntry(store.propsById, store.props, catalogPropId, substitutions, 'prop');
           propObj = await store.loadModel('props', propSpec.file);
         } catch (err) {
+          if (isCancelled()) {
+            disposePendingProps();
+            return { cancelled: true };
+          }
           warnings.push(`Failed prop "${propItem.id}": ${err.message}`);
           continue;
         }
-        if (propObj?.cancelled) return;
-        if (disposed) {
-          disposeObjectMaterials(propObj);
-          return;
+        if (isCancelled() || propObj?.cancelled) {
+          if (propObj && !propObj.cancelled) disposeObjectMaterials(propObj);
+          disposePendingProps();
+          return { cancelled: true };
         }
         propObj.name = propItem.id;
         propObj.userData.pickInfo = { kind: 'prop', id: propItem.id, propIndex: idx };
@@ -816,6 +835,13 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     const nextCastList = [];
     const nextCastMap = new Map();
     const nextCastCache = new Map();
+    const disposePendingCast = () => {
+      for (const c of nextCastCache.values()) {
+        threeScene.remove(c.charRoot);
+        disposeObjectMaterials(c.charRoot);
+      }
+      nextCastCache.clear();
+    };
     for (const member of sceneJson.cast || []) {
       if (!member || !member.id) continue;
       const sig = JSON.stringify({
@@ -846,16 +872,23 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             'pose'
           );
           poseDef = await store.getPoseData(poseEntry);
-          if (poseDef?.cancelled) return;
+          if (isCancelled() || poseDef?.cancelled) {
+            disposePendingCast();
+            return { cancelled: true };
+          }
           charRoot = await composeCastMember(selection, (k, f) => store.loadModel(k, f));
         } catch (err) {
+          if (isCancelled()) {
+            disposePendingCast();
+            return { cancelled: true };
+          }
           warnings.push(`Failed cast "${member.id}": ${err.message}`);
           continue;
         }
-        if (charRoot?.cancelled) return;
-        if (disposed) {
-          disposeObjectMaterials(charRoot);
-          return;
+        if (isCancelled() || charRoot?.cancelled) {
+          if (charRoot && !charRoot.cancelled) disposeObjectMaterials(charRoot);
+          disposePendingCast();
+          return { cancelled: true };
         }
         charRoot.name = `cast_${member.id}`;
         charRoot.userData.pickInfo = { kind: 'cast', id: member.id };
@@ -901,10 +934,12 @@ export async function mountEditor(store, container, initialScene, options = {}) 
               { filter: (p) => p.holdable && p.holdable !== 'none' }
             );
             const heldObj = await store.loadModel('props', propSpec.file);
-            if (heldObj?.cancelled) return;
-            if (disposed) {
-              disposeObjectMaterials(heldObj);
-              return;
+            if (isCancelled() || heldObj?.cancelled) {
+              if (heldObj && !heldObj.cancelled) disposeObjectMaterials(heldObj);
+              disposeObjectMaterials(charRoot);
+              for (const hp of heldProps) disposeObjectMaterials(hp.propObj);
+              disposePendingCast();
+              return { cancelled: true };
             }
             heldObj.name = `held_${propId}_${handKey}`;
             heldObj.userData.pickInfo = { kind: 'cast', id: member.id, heldPropId: propId };
@@ -923,6 +958,12 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             });
             heldProps.push({ propObj: heldObj, propSpec, handKey });
           } catch (err) {
+            if (isCancelled()) {
+              disposeObjectMaterials(charRoot);
+              for (const hp of heldProps) disposeObjectMaterials(hp.propObj);
+              disposePendingCast();
+              return { cancelled: true };
+            }
             warnings.push(`Failed held prop "${propId}" on "${member.id}": ${err.message}`);
           }
         }
@@ -1094,7 +1135,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         }
       }
     }
-    if (castEntries.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
+    if (!camSpec?.pinned && castEntries.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
       const spotId = camSpec.look_at.slice(5);
       const nearProps = propEntries.filter((p) => p.atSpot === spotId);
       if (nearProps.length > 0) {
@@ -1643,25 +1684,26 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       item.entry.position.add(step);
       let customAt = null;
       if (item.kind === 'cast') {
-        const seatSpot = findNearestSeatSpot(item.entry.position.x, item.entry.position.z, setSpec);
-        if (seatSpot) {
-          item.entry.seatY = seatSpot.seatY;
-          item.entry.position.y = seatSpot.y;
-          item.entry.baseYaw = seatSpot.yaw;
-          const worldDelta = new THREE.Vector3(
-            item.entry.position.x - seatSpot.x,
-            0,
-            item.entry.position.z - seatSpot.z
-          );
-          worldDelta.applyAxisAngle(WORLD_UP, -seatSpot.yaw * DEG2RAD);
-          customAt = {
-            spot: seatSpot.spot,
-            ...(seatSpot.side ? { side: seatSpot.side } : {}),
-            offset: [round3(worldDelta.x), 0, round3(worldDelta.z)],
-          };
-        } else {
-          item.entry.seatY = null;
-          item.entry.position.y = 0;
+        const wasSeated = typeof item.entry.seatY === 'number';
+        if (wasSeated) {
+          const seatSpot = findNearestSeatSpot(item.entry.position.x, item.entry.position.z, setSpec);
+          if (seatSpot) {
+            item.entry.seatY = seatSpot.seatY;
+            item.entry.baseYaw = seatSpot.yaw;
+            const worldDelta = new THREE.Vector3(
+              item.entry.position.x - seatSpot.x,
+              0,
+              item.entry.position.z - seatSpot.z
+            );
+            worldDelta.applyAxisAngle(WORLD_UP, -seatSpot.yaw * DEG2RAD);
+            customAt = {
+              spot: seatSpot.spot,
+              ...(seatSpot.side ? { side: seatSpot.side } : {}),
+              offset: [round3(worldDelta.x), round3(item.entry.position.y - seatSpot.y), round3(worldDelta.z)],
+            };
+          } else {
+            item.entry.seatY = null;
+          }
         }
         item.root.position.copy(item.entry.position);
         refreshTowardFacing();
@@ -1798,11 +1840,50 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   });
   resizeObserver.observe(container);
 
-  await applySceneInternal(initialScene);
+  let api = null;
+  function cleanupResources() {
+    if (disposed) return;
+    disposed = true;
+    dragState = null;
+    if (api && activeEditor === api) activeEditor = null;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (wheelTimer !== null) {
+      clearTimeout(wheelTimer);
+      wheelTimer = null;
+    }
+    resizeObserver.disconnect();
+    canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('pointermove', onPointerMove);
+    canvas.removeEventListener('pointerup', onPointerUp);
+    canvas.removeEventListener('pointercancel', onPointerCancel);
+    canvas.removeEventListener('lostpointercapture', onPointerCancel);
+    canvas.removeEventListener('wheel', onWheel);
+    canvas.removeEventListener('keydown', onKeyDown);
 
-  const api = {
+    if (setGroup) disposeObjectMaterials(setGroup);
+    for (const c of castCache.values()) disposeObjectMaterials(c.charRoot);
+    for (const p of propCache.values()) disposeObjectMaterials(p.propObj);
+    disposeObjectMaterials(ringGroup);
+    ringMat.dispose();
+    hitMat.dispose();
+    renderer.dispose();
+    if (canvas.parentNode === container) {
+      container.removeChild(canvas);
+    }
+  }
+
+  const mountRes = await applySceneInternal(initialScene, mountGen);
+  if (disposed || mountRes?.cancelled || store.generation !== mountGen) {
+    cleanupResources();
+    return { cancelled: true };
+  }
+
+  api = {
     async setScene(scene) {
-      syncQueue = syncQueue.then(() => applySceneInternal(scene));
+      syncQueue = syncQueue.then(() => applySceneInternal(scene, mountGen));
       return syncQueue;
     },
     select(id) {
@@ -1991,40 +2072,13 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       renderNow();
     },
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      dragState = null;
-      if (activeEditor === api) activeEditor = null;
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      if (wheelTimer !== null) {
-        clearTimeout(wheelTimer);
-        wheelTimer = null;
-      }
-      resizeObserver.disconnect();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointercancel', onPointerCancel);
-      canvas.removeEventListener('lostpointercapture', onPointerCancel);
-      canvas.removeEventListener('wheel', onWheel);
-      canvas.removeEventListener('keydown', onKeyDown);
-
-      if (setGroup) disposeObjectMaterials(setGroup);
-      for (const c of castCache.values()) disposeObjectMaterials(c.charRoot);
-      for (const p of propCache.values()) disposeObjectMaterials(p.propObj);
-      disposeObjectMaterials(ringGroup);
-      ringMat.dispose();
-      hitMat.dispose();
-      renderer.dispose();
-      if (canvas.parentNode === container) {
-        container.removeChild(canvas);
-      }
+      cleanupResources();
     },
   };
 
+  if (activeEditor) {
+    activeEditor.dispose();
+  }
   activeEditor = api;
   return api;
 }
