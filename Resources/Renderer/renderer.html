@@ -8,6 +8,7 @@
 <body style="margin:0;overflow:hidden;background:transparent;">
   <script type="module">
     try {
+      await import('./detmath.js');
       const mod = await import('./renderer.js');
       window.SceneSketchRenderer = mod.SceneSketchRenderer;
       window.__ss2Ready = true;

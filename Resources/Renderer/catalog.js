@@ -1,3 +1,4 @@
+import './detmath.js';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './vendor/three/addons/loaders/DRACOLoader.js';
 import { clone as cloneSkeletonScene } from './vendor/three/addons/utils/SkeletonUtils.js';

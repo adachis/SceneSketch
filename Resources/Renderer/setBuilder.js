@@ -1,3 +1,4 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { applyPencilToonAndOutlines } from './toon.js';
 

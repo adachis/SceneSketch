@@ -1,3 +1,4 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 
 const WARM_LAMP_MODES = new Set([

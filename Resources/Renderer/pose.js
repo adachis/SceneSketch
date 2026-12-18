@@ -1,3 +1,4 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
