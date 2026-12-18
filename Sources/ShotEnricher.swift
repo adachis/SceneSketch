@@ -114,6 +114,11 @@ enum ShotEnricher {
             return try await SceneLayoutModel.choose(with: container, context: context, slots: slots, scratchpad: scratchpad)
         }
 
+        func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]] {
+            guard let container else { throw CancellationError() }
+            return try await SceneLayoutModel.chooseForCast(with: container, scene: scene, groups: groups)
+        }
+
         func enrichShot(
             contextPack: String,
             entities: [StoryEntity]

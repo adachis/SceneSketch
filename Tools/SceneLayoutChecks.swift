@@ -211,7 +211,7 @@ enum SceneLayoutChecks {
                     preferred = "pose.fight_sword_ready"
                 } else if slot.name.hasPrefix("Whom or what does Ash") {
                     preferred = "person_1"
-                } else if slot.name.contains("holding or using") {
+                } else if slot.name.contains("holding, carrying, or using") {
                     preferred = "none"
                 } else if slot.name.contains(" spot") {
                     preferred = options.contains("keep") ? "keep" : "window_1"
@@ -245,6 +245,17 @@ enum SceneLayoutChecks {
                    "Candidate retrieval supplies both objects without assigning ownership")
         let ledger = SceneLayoutRules.propCandidates(in: "He holds two account books.", catalog: catalog.props)
         try expect(ledger.first?.missing == "ledger" && ledger.first?.id == "prop.journal_closed", "Missing prop substitute")
+        let smokeData = Data(#"{"id":"pose.smoke","needs_prop":"cigarette","posture":"standing"}"#.utf8)
+        let smoking = try JSONDecoder().decode(CatalogPoseInfo.self, from: smokeData)
+        try expect(smoking.requiredProp == "cigarette" &&
+                   SceneLayoutRules.requiredProp("cigarette", catalog: catalog.props, preferred: [])?.id == "prop.cigarette",
+                   "Explicit pose metadata resolves to a holdable prop")
+        let knife = catalog.props.filter { $0.id == "prop.knife" }
+        try expect(SceneLayoutRules.requiredProp("prop.sword_a", catalog: knife, preferred: [])?.id == "prop.knife",
+                   "A missing required blade uses a compatible substitute")
+        try expect(SceneLayoutRules.propCandidates(in: "She picks up her iPhone.", catalog: catalog.props)
+            .contains { $0.id == "prop.smartphone" }, "Compound words can match a catalog prop")
+
         let viewpoint = SceneLayoutRules.cameraCue(in: "Through Rivera's binoculars toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
         let shoulder = SceneLayoutRules.cameraCue(in: "Reverse over Kim’s shoulder.",
@@ -283,10 +294,12 @@ enum SceneLayoutChecks {
         try expect(sampler.sample(logits: logits).item(Int.self) == 2 &&
                    sampler.sample(logits: logits).item(Int.self) == 3, "Disallowed tokens outrank all allowed tokens")
 
-        let conditional = LayoutChoiceSampler(allowedTokens: [[0, 2], []],
-                                              conditional: [1: .init(selector: 0, tokensByChoice: [[0, 1], [1, 3]])])
-        try expect(conditional.sample(logits: logits).item(Int.self) == 2 &&
-                   conditional.sample(logits: logits).item(Int.self) == 3, "Pose choices follow the same character's posture")
+        let postureSlot = LayoutSlot("posture", ["standing", "sitting"])
+        let dependentPose = LayoutSlot("pose", selector: postureSlot,
+                                       optionsByAnswer: ["standing": ["pose.stand_neutral"], "sitting": ["pose.sit_read"]])
+        try expect(dependentPose.options(after: ["posture": "sitting"]) == ["pose.sit_read"] &&
+                   dependentPose.options(after: ["posture": "standing"]) == ["pose.stand_neutral"],
+                   "Pose options follow the same character's posture")
         let rae = StoryEntity(kind: .character, name: "Rae", description: "")
         let ash = StoryEntity(kind: .character, name: "Ash", description: "")
         let forge = StoryEntity(kind: .location, name: "Workshop", description: "An interior with a sofa.")
@@ -394,7 +407,7 @@ enum SceneLayoutChecks {
         }
         _ = DocumentEditing.applyLayout(result, from: document, to: binding, undoManager: nil)
         try expect(box.value.frames[0].scene3D == edited.frames[0].scene3D, "Edits made during layout are preserved")
-        print("PASS: traits, period, ten sets, constrained decoding, adversarial input, keep, cancellation, edit guard, persistence, undo, and redo")
+        print("PASS: set substitution, per-character choices, prop coupling and hand placement, constraints, continuity, cancellation, pins, and board persistence")
     }
 
     static func screenshots(args: [String]) async throws {

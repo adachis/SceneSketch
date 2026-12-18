@@ -31,17 +31,25 @@ enum SceneLayoutRules {
     }
 
     static func setCandidates(heading: String, location: String, catalog: Scene3DCatalog) -> (exact: CatalogSetInfo?, options: [CatalogSetInfo]) {
-        let prefix = #"^\s*(?:int\.?\s*/\s*ext\.?|ext\.?\s*/\s*int\.?|int\.?|ext\.?)\s+"#
-        let interior: Bool? = if matches(#"^\s*int\.?\s+(?!/)"#, heading.lowercased()) { true }
-            else if matches(#"^\s*ext\.?\s+(?!/)"#, heading.lowercased()) { false }
+        let mixed = #"^\s*(?:int\.?\s*/\s*ext\.?|ext\.?\s*/\s*int\.?)\s+"#
+        let prefix = #"^\s*(?:int\.?|ext\.?)\s+"#
+        let headingText = heading.lowercased()
+        let interior: Bool? = if matches(mixed, headingText) { nil }
+            else if matches(#"^\s*int\.?\s+"#, headingText) { true }
+            else if matches(#"^\s*ext\.?\s+"#, headingText) { false }
             else { nil }
-        let matching = catalog.sets.filter { interior == nil || $0.interior == interior }
-        let options = matching.isEmpty ? catalog.sets : matching
+        let options = catalog.sets.filter { interior == nil || $0.interior == interior }
         func key(_ name: String) -> String {
-            name.lowercased().replacingOccurrences(of: prefix, with: "", options: .regularExpression)
-                .split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+            name.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ").lowercased()
         }
-        let names = [key(location), key(heading)]
+        let names = [location, heading].flatMap { title in
+            let text = title.lowercased().replacingOccurrences(of: mixed, with: "", options: .regularExpression)
+                .replacingOccurrences(of: prefix, with: "", options: .regularExpression)
+                .replacingOccurrences(of: " - ", with: "/")
+            return text.split(separator: "/").flatMap { part in
+                [key(String(part)), key(part.replacingOccurrences(of: #"^.*?['’]s\s+"#, with: "", options: .regularExpression))]
+            }
+        }
         let exact = options.first { set in
             names.contains(key(set.name)) || names.contains(key(String(set.id.dropFirst("set.".count))))
         }
@@ -139,7 +147,9 @@ enum SceneLayoutRules {
             (#"silver coins?|coins?"#, "prop.coin_stack_small"),
             (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
             (#"suitcases?|valises?"#, "prop.suitcase"),
-            (#"cell phones?|smartphones?"#, "prop.smartphone"),
+            (#"(?:cell |smart )?phones?|smartphones?"#, "prop.smartphone"),
+            (#"keys?|keychains?"#, "prop.keyring_hanging"),
+            (#"books?|novels?"#, "prop.book_single"),
             (#"flashlights?"#, "prop.flashlight"),
             (#"cigarettes?"#, "prop.cigarette"),
             (#"skulls?"#, "prop.skull"),
@@ -153,7 +163,7 @@ enum SceneLayoutRules {
         let substitutions: [(String, String, String)] = [
             (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
         ]
-        let lower = action.lowercased()
+        let lower = splitCompoundWords(action).lowercased()
         let available = Set(catalog.filter(\.isHoldable).map(\.id))
         // Keep longer catalog names ahead of their generic aliases.
         var candidates: [(range: NSRange, mention: PropMention)] = []
@@ -191,14 +201,21 @@ enum SceneLayoutRules {
         let available = catalog.filter(\.isHoldable)
         if let exact = available.first(where: { $0.id == requirement }) { return exact }
         let key = requirement.lowercased()
-        let matching = available.filter { prop in
-            let name = prop.id.dropFirst("prop.".count).split(separator: "_")
-            return name.contains(Substring(key)) || (prop.tags ?? []).contains(key) || (prop.aliases ?? []).contains(key)
+        let family = key.hasPrefix("prop.") ? String(key.dropFirst(5).split(separator: "_").first ?? "") : key
+        let substitutes: [String: [String]] = [
+            "sword": ["blade", "knife"], "book": ["journal", "notebook"],
+            "box": ["crate", "package", "carton"], "cigarette": ["tobacco"],
+        ]
+        for term in [family] + (substitutes[family] ?? []) {
+            let matching = available.filter { prop in
+                let name = prop.id.dropFirst("prop.".count).split(separator: "_")
+                return name.contains(Substring(term)) || (prop.tags ?? []).contains(term) || (prop.aliases ?? []).contains(term)
+            }
+            if let prop = preferred.lazy.compactMap({ id in matching.first { $0.id == id } }).first ?? matching.first {
+                return prop
+            }
         }
-        for id in preferred {
-            if let prop = matching.first(where: { $0.id == id }) { return prop }
-        }
-        return matching.first
+        return nil
     }
 
     static func namePattern(_ name: String, among names: [String]) -> String {
@@ -317,8 +334,12 @@ enum SceneLayoutRules {
         text.range(of: pattern, options: .regularExpression) != nil
     }
 
+    private static func splitCompoundWords(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<=[a-z])(?=[A-Z])"#, with: " ", options: .regularExpression)
+    }
+
     private static func vocabulary(_ text: String) -> Set<String> {
-        let compounds = text.replacingOccurrences(of: #"(?<=[a-z])(?=[A-Z])"#, with: " ", options: .regularExpression)
+        let compounds = splitCompoundWords(text)
         let words = Set((text + " " + compounds).lowercased().split { !$0.isLetter }.map(String.init))
             .subtracting(["a", "an", "the", "and", "to", "in", "on", "at", "is", "of", "as", "by", "with", "he", "her", "his", "she", "it", "for"])
         var expanded = words

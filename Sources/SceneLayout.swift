@@ -25,8 +25,44 @@ struct LayoutSlot: Sendable {
     }
 }
 
+struct LayoutQuestionGroup: Sendable {
+    let context: String
+    let slots: [LayoutSlot]
+
+    var activeSlots: [LayoutSlot] {
+        let selectors = Set(slots.compactMap(\.selector))
+        return slots.filter { $0.selector != nil || selectors.contains($0.name) || $0.options.count > 1 }
+    }
+
+    func resolving(_ values: [String]) throws -> [String] {
+        guard values.count == activeSlots.count else { throw SceneLayoutError.invalidChoices }
+        let activeNames = Set(activeSlots.map(\.name))
+        var selected = values.makeIterator()
+        var answers: [String: String] = [:]
+        return try slots.map { slot in
+            let options = slot.options(after: answers)
+            guard let value = activeNames.contains(slot.name) ? selected.next() : options.first,
+                  options.contains(value) else { throw SceneLayoutError.invalidChoices }
+            answers[slot.name] = value
+            return value
+        }
+    }
+}
+
 protocol SceneLayoutChoosing: Sendable {
     func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String]
+    func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]]
+}
+
+extension SceneLayoutChoosing {
+    func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]] {
+        var values: [[String]] = []
+        for group in groups {
+            let choices = try await choose(context: scene + "\n" + group.context, slots: group.activeSlots, scratchpad: false)
+            values.append(choices)
+        }
+        return values
+    }
 }
 
 enum SceneLayoutError: Error {
@@ -127,15 +163,28 @@ struct SceneLayout: Sendable {
             else {
                 let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
                 let task = """
-                Select the available set closest to the screenplay location.  Use the location's main function, physical features, and surroundings.
+                Choose the best available physical stand-in for the screenplay location.  Match the kind of space, the scale, and the furniture.  When the exact location is unavailable, use a general-purpose room or outdoor space that could stage the action.  A bed, a medical corridor, and a vehicle are specialized settings.
+                Period: \(period.rawValue)
                 Heading: \(heading)
                 Location: \(locationName)
                 Description: \(location?.description ?? "")
                 First shot: \(String(firstAction.prefix(900)))
                 """
-                var slot = LayoutSlot("set", candidates.options.map(\.id))
-                slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map {
-                    ($0.id, "\($0.name) (\(($0.tags ?? []).prefix(8).joined(separator: ", ")))")
+                // Put catalog matches first and leave the final choice to the model.
+                let ranked = SceneLayoutRules.rank(candidates.options.map { ($0.id, $0.tags ?? []) },
+                                                   action: locationName + " " + (location?.description ?? heading),
+                                                   limit: candidates.options.count)
+                let bySize = candidates.options.sorted { left, right in
+                    let leftArea = (left.size?.first ?? 0) * (left.size?.last ?? 0)
+                    let rightArea = (right.size?.first ?? 0) * (right.size?.last ?? 0)
+                    return leftArea == rightArea ? left.id < right.id : leftArea > rightArea
+                }
+                var slot = LayoutSlot("set", ranked + bySize.map(\.id))
+                slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
+                    let marks = (set.spots ?? []).prefix(5).map {
+                        Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
+                    }
+                    return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
                 })
                 let selected = try await choices(context: task, slots: [slot], scratchpad: false)[0]
                 guard let chosen = candidates.options.first(where: { $0.id == selected }) else {
@@ -177,21 +226,10 @@ struct SceneLayout: Sendable {
     }
 
     func choices(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
-        let selectorNames = Set(slots.compactMap(\.selector))
-        let active = slots.filter { $0.selector != nil || selectorNames.contains($0.name) || $0.options.count > 1 }
+        let group = LayoutQuestionGroup(context: context, slots: slots)
+        let active = group.activeSlots
         let values = active.isEmpty ? [] : try await model.choose(context: context, slots: active, scratchpad: scratchpad)
-        guard values.count == active.count else { throw SceneLayoutError.invalidChoices }
-        var selected = values.makeIterator()
-        var answers: [String: String] = [:]
-        return try slots.map { slot in
-            let options = slot.options(after: answers)
-            let automatic = slot.selector == nil && !selectorNames.contains(slot.name) && options.count == 1
-            guard let value = automatic ? options.first : selected.next(), options.contains(value) else {
-                throw SceneLayoutError.invalidChoices
-            }
-            answers[slot.name] = value
-            return value
-        }
+        return try group.resolving(values)
     }
 
     private func layoutShot(
@@ -229,10 +267,14 @@ struct SceneLayout: Sendable {
             decisions.characters[index].facing.hasPrefix("window:")
                 && SceneLayoutRules.matches(lookOutPattern, actorActions[index].lowercased())
         }
-        let isMoving = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.movement, $0.lowercased()) }
+        let locomotion = decisions.characters.indices.filter { decisions.characters[$0].pose.group == "locomotion" }
+        let motionActions = actorActions.enumerated().map { index, local in
+            local.isEmpty && locomotion == [index] ? lowerAction : local.lowercased()
+        }
+        let isMoving = motionActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.movement, $0) }
         let isLeading = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.leads, $0.lowercased()) }
         let isFollowing = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.follows, $0.lowercased()) }
-        let isFleeing = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.flees, $0.lowercased()) }
+        let isFleeing = motionActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.flees, $0) }
         var locked = Set<String>()
         var slots: [LayoutSlot] = []
         var castContext: [String] = []
@@ -248,7 +290,7 @@ struct SceneLayout: Sendable {
             let decision = decisions.characters[index]
             let window = decision.facing.hasPrefix("window:") ? String(decision.facing.dropFirst("window:".count)) : nil
             let windowMark = spots.first { $0.id == (window ?? windows.first) && $0.sides?.contains("inside") == true }?.id
-            let seated = decision.posture == .sitting
+            let seated = decision.posture == .sitting && decision.pose.id != "pose.sit_floor"
             let specificSpot = (seated ? SceneLayoutRules.specificSpot(localAction: localAction, in: spots) : nil)
                 ?? (actorOutside || lookingOut[index] || (outsideView && names.count == 1) ? windowMark : nil)
             let canStay = canKeep && !isMoving[index] && (specificSpot == nil || specificSpot == previousSpot?.id)
@@ -267,7 +309,7 @@ struct SceneLayout: Sendable {
 
             let otherIndices = names.indices.filter { $0 != index }
             let facesPeer = otherIndices.contains { codes[$0] == decision.facing }
-            let destination = isMoving[index] ? SceneLayoutBlocking.destination(in: lowerAction, spots: spots) : nil
+            let destination = isMoving[index] ? SceneLayoutBlocking.destination(in: motionActions[index], spots: spots) : nil
             let motionOptions = facesPeer && !isFollowing[index] && !isLeading[index] && !isFleeing[index]
                 ? ["none"] : destination.map { [$0] } ?? (isMoving[index] ? ["none"] + spotIDs : ["none"])
             let followingTargets = otherIndices.filter { isLeading[$0] }
@@ -359,7 +401,7 @@ struct SceneLayout: Sendable {
             let values = Array(all[(index * 3)..<(index * 3 + 3)])
             let decision = decisions.characters[index]
             let selectedSpot = spots.first { $0.id == values[0] }
-            let needsSeat = decision.posture == .sitting
+            let needsSeat = decision.posture == .sitting && decision.pose.id != "pose.sit_floor"
             let preferred = needsSeat ? SceneLayoutBlocking.seatSpots(in: spots, for: actorActions[index].lowercased())
                 : spots.filter { $0.kind != "seat" && $0.kind != "bed" }
             let fallback = preferred.first { !occupied.contains($0.id) }
@@ -450,6 +492,7 @@ struct SceneLayout: Sendable {
             if let targetSpot { subject = "spot:" + targetSpot }
             else if let target = cue?.target { subject = codes[target] }
             else if gaze.hasPrefix("spot:") { subject = gaze }
+            else if let target = codes.first(where: { $0 != codes[anchor] && id(for: $0) == gaze }) { subject = target }
             if var actor = cast[anchor].objectValue {
                 if !locked.contains(actor["id"]?.stringValue ?? "") {
                     if lowered.contains("driver"), let seat = spots.first(where: { $0.id == "driver_seat" }) {

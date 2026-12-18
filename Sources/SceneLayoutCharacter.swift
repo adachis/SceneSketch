@@ -31,7 +31,7 @@ extension SceneLayout {
         let byPosture = Dictionary(grouping: poses, by: \.layoutPosture)
         let postures = LayoutPosture.allCases.filter { byPosture[$0] != nil }
         let rankedProps = SceneLayoutRules.rank(props.filter(\.isHoldable).map { ($0.id, ($0.aliases ?? []) + ($0.tags ?? [])) },
-                                                action: action, limit: 8, threshold: 2)
+                                                action: action, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseOptions = Dictionary(uniqueKeysWithValues: postures.map { posture in
             let compatible = byPosture[posture, default: []]
             let ranked = SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) }, action: action, limit: 6, threshold: 2)
@@ -42,7 +42,13 @@ extension SceneLayout {
             return (posture.rawValue, options)
         })
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
-        var decisions: [SceneLayoutCharacter] = []
+        let context = """
+        Storyboard a single visible moment.  Attribute actions, pronouns, and relative clauses to the person performing them.  Keep each person's previous posture when their posture is unstated.  Use standing for walking and running.  Report objects currently carried, worn as a portable bag, used, or passed during the action.  Choose empty hands for objects nearby, assigned to somebody else, or already set down.  Choose a specific target when someone looks at, addresses, or approaches it.
+        Set: \(set.name)
+        People: \(characters.map(\.name).joined(separator: ", "))
+        Shot: \(String(action.prefix(1600)))
+        """
+        var groups: [LayoutQuestionGroup] = []
         for (index, character) in characters.enumerated() {
             let label = "\(character.name) [\(codes[index])]"
             let prior = priorCast[character.id.uuidString.lowercased()]
@@ -51,18 +57,14 @@ extension SceneLayout {
                 .filter { id in props.contains { $0.id == id && $0.isHoldable } }
             let holding = previousProps.map { Scene3DHelper.humanLabel($0, droppingPrefix: "prop.") }
                 .joined(separator: ", ")
-            let context = """
-            Storyboard a single moment.  Answer only about \(character.name).  Use the visible actions and resolve pronouns and relative clauses.  If posture is unstated, keep their previous posture or use standing.  Walking and running are standing.  Use the object they actively use, carry, or give in this shot.  If they put it down, select none.  Select a specific target when they look at, address, or approach it.
-            Set: \(set.name)
-            People: \(characters.map(\.name).joined(separator: ", "))
-            Previous for \(character.name): \(previousPose?.layoutPosture.rawValue ?? "unknown"), holding \(holding.isEmpty ? "nothing" : holding).
-            Shot: \(String(action.prefix(1600)))
-            """
+            let priorContext = "Only answer about \(character.name).  Previous posture: \(previousPose?.layoutPosture.rawValue ?? "unknown").  Previous prop: \(holding.isEmpty ? "nothing" : holding)."
             let posture = LayoutSlot("How is \(label) positioned?", postures.map(\.rawValue))
             let candidateProps = mentions.map(\.id) + previousProps + rankedProps
-            var held = LayoutSlot("What is \(label) holding or using?", Array(candidateProps.prefix(12)) + ["none"])
+            var held = LayoutSlot("What prop is \(label) holding, carrying, or using during this shot?",
+                                  Array(candidateProps.prefix(8)) + ["none"])
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }
                 .map { ($0.id, $0.displayName) })
+            held.labels["none"] = "empty hands"
             var pose = LayoutSlot("What is \(label) doing in that posture?", selector: posture, optionsByAnswer: poseOptions)
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
@@ -73,7 +75,13 @@ extension SceneLayout {
             for (token, spot) in zip(facingMarks, facingSpots) {
                 facing.labels[token] = Scene3DHelper.humanLabel(spot.id, droppingPrefix: "")
             }
-            let selected = try await choices(context: context, slots: [posture, held, pose, facing], scratchpad: false)
+            groups.append(LayoutQuestionGroup(context: priorContext, slots: [posture, held, pose, facing]))
+        }
+
+        let selections = try await model.chooseForCast(scene: context, groups: groups)
+        guard selections.count == groups.count else { throw SceneLayoutError.invalidChoices }
+        let decisions = try zip(groups, selections).map { group, values in
+            let selected = try group.resolving(values)
             guard let posture = LayoutPosture(rawValue: selected[0]),
                   let pose = poses.first(where: { $0.id == selected[2] }) else {
                 throw SceneLayoutError.invalidChoices
@@ -82,7 +90,7 @@ extension SceneLayout {
             let implied = pose.requiredProp.flatMap {
                 SceneLayoutRules.requiredProp($0, catalog: props, preferred: mentions.map(\.id) + rankedProps)
             }
-            decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: chosen ?? implied, facing: selected[3]))
+            return SceneLayoutCharacter(posture: posture, pose: pose, prop: chosen ?? implied, facing: selected[3])
         }
         return (decisions, mentions)
     }

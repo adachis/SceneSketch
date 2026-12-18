@@ -4,7 +4,7 @@ enum SceneLayoutBlocking {
     static let movement = #"\b(?:walk\w*|runs?|running|follow\w*|approach\w*|step\w*|mov(?:es?|ed|ing)|enter\w*|exit\w*|rush\w*|sprint\w*|flee\w*|charge\w*|trudg\w*|leav\w*|pass(?:es|ing)|elbow\w*|march\w*|storm\w*|hik\w*|climb\w*|creep\w*|drag\w*|emerge\w*)\b"#
     static let follows = #"\b(?:follow\w*|chas\w*|trail(?:s|ing)|lags? behind|(?:runs?|walks?|sprints?|marches?) (?:close |right )?behind)\b"#
     static let leads = #"\b(?:into the lead|in the lead|elbows? past|(?:step|walk|run|march)\w* (?:\w+ )?ahead|leads?|leading the way)\b"#
-    static let flees = #"\b(?:flee\w*|(?:sprints?|runs?|walks?|moves?|storms?|steps?|running|walking|moving) away)\b"#
+    static let flees = #"\b(?:flee\w*|(?:sprints?|runs?|walks?|moves?|storms?|steps?|running|walking|moving)[, ]+away)\b"#
 
     static func destination(in action: String, spots: [CatalogSpotInfo], previous: JSONValue? = nil) -> String? {
         let lower = action.lowercased()
