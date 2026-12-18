@@ -267,7 +267,9 @@ struct SceneLayout: Sendable {
             decisions.characters[index].facing.hasPrefix("window:")
                 && SceneLayoutRules.matches(lookOutPattern, actorActions[index].lowercased())
         }
-        let locomotion = decisions.characters.indices.filter { decisions.characters[$0].pose.group == "locomotion" }
+        let locomotion = decisions.characters.indices.filter {
+            actorActions[$0].isEmpty && decisions.characters[$0].pose.group == "locomotion"
+        }
         let motionActions = actorActions.enumerated().map { index, local in
             local.isEmpty && locomotion == [index] ? lowerAction : local.lowercased()
         }
@@ -275,6 +277,14 @@ struct SceneLayout: Sendable {
         let isLeading = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.leads, $0.lowercased()) }
         let isFollowing = actorActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.follows, $0.lowercased()) }
         let isFleeing = motionActions.map { SceneLayoutRules.matches(SceneLayoutBlocking.flees, $0) }
+        let driverWindow = windows.first { $0.hasPrefix("driver_") }
+        let windowViewers = actorActions.map {
+            SceneLayoutRules.matches(#"\b(?:look\w*|gaz\w*|peer\w*) (?:out|through) (?:the )?driver(?:['’]s)? window\b"#,
+                                     $0.lowercased())
+        }
+        let outsideViewers = Set(windowViewers.indices.compactMap { index in
+            outsideView && driverWindow != nil && windowViewers[index] ? decisions.characters[index].facing : nil
+        })
         var locked = Set<String>()
         var slots: [LayoutSlot] = []
         var castContext: [String] = []
@@ -286,7 +296,7 @@ struct SceneLayout: Sendable {
             let priorAt = prior?["at"]
             let canKeep = priorAt?["spot"]?.stringValue.map(spotIDs.contains) ?? (priorAt?["position"]?.arrayValue?.count == 3)
             let previousSpot = spots.first { $0.id == priorAt?["spot"]?.stringValue }
-            let actorOutside = SceneLayoutRules.matches(actorOutsidePattern, lowerAction)
+            let actorOutside = outsideViewers.contains(code) || SceneLayoutRules.matches(actorOutsidePattern, lowerAction)
             let decision = decisions.characters[index]
             let window = decision.facing.hasPrefix("window:") ? String(decision.facing.dropFirst("window:".count)) : nil
             let windowMark = spots.first { $0.id == (window ?? windows.first) && $0.sides?.contains("inside") == true }?.id
@@ -414,7 +424,7 @@ struct SceneLayout: Sendable {
             else if let spot = chosenSpot {
                 occupied.insert(spot.id)
                 if spot.kind == "window", spot.sides?.contains("outside") == true,
-                   SceneLayoutRules.matches(actorOutsidePattern, actorActions[index].lowercased()) {
+                   (outsideViewers.contains(codes[index]) || SceneLayoutRules.matches(actorOutsidePattern, actorActions[index].lowercased())) {
                     placement = .object(["spot": .string(spot.id), "side": .string("outside")])
                 } else if spot.kind == "window", spot.sides?.contains("inside") == true, outsideView {
                     placement = .object(["spot": .string(spot.id), "side": .string("inside")])
@@ -429,6 +439,7 @@ struct SceneLayout: Sendable {
             let relation = values[2].split(separator: ":", maxSplits: 1)
             let peer = relation.count == 2 ? id(for: String(relation[1])) : nil
             var face = id(for: decision.facing) ?? decision.facing
+            if windowViewers[index], let driverWindow { face = "window:" + driverWindow }
             var through = false
             var openingYaw: JSONValue?
             if face.hasPrefix("window:") {
@@ -491,7 +502,11 @@ struct SceneLayout: Sendable {
         let side = all[all.count - 1]
         let requestedSize: CameraShot = side.hasPrefix("over_shoulder:") ? .shoulder : Scene3DHelper.cameraShot(from: all[all.count - 3])
         var subject = all[all.count - 2]
-        if cast.isEmpty, subject == "set", let mark = SceneLayoutBlocking.focusSpot(in: lowered, spots: spots) {
+        if cast.isEmpty, frame.layoutShotSize == nil, requestedSize != .pov,
+           let mark = props.first?["at"]?["spot"]?.stringValue {
+            subject = "spot:" + mark
+        } else if cast.isEmpty, subject == "set",
+                  let mark = SceneLayoutBlocking.focusSpot(in: lowered, spots: spots) {
             subject = "spot:" + mark
         }
         if side == "through_window", let window = cast.first(where: { $0["facing"]?["through"] == .bool(true) })?["at"]?["spot"]?.stringValue {
@@ -566,6 +581,18 @@ struct SceneLayout: Sendable {
             }
         }
         var camera = camera(size: requestedSize, subject: subject, side: side, cast: cast, id: id)
+        if !outsideView, frame.layoutShotSize == nil, requestedSize == .wide || requestedSize == .medium,
+           let index = codes.firstIndex(of: subject), let anchor = id(for: subject),
+           let position = SceneLayoutBlocking.position(cast[index]["at"], in: spots),
+           decisions.characters[index].facing.hasPrefix("opening:"),
+           let opening = set.openings?.first(where: {
+               $0.kind == "window" && "opening:" + $0.id == decisions.characters[index].facing
+           }), let point = opening.position, point.count == 3 {
+            // Keep the actor and the end of the eyeline within the same frame.
+            let center = (position + SIMD3(point[0], point[1], point[2])) / 2
+            camera["from"] = .object(["behind": .string(anchor), "distance": .double(2.6), "height": .string("eye")])
+            camera["look_at"] = .array([.double(center.x), .double(center.y + 1.15), .double(center.z)])
+        }
         camera["frame_action"] = .bool(true)
         if outsideView, let window = windows.first {
             camera["outside_opening"] = .string(window)

@@ -199,7 +199,14 @@ enum SceneLayoutModel {
                 input = [prepared.text.tokens, answerPrefix]
             }
             let tokens = concatenated(input)
-            let output = model.model(.init(tokens: tokens[.newAxis]), cache: cache, state: state)
+            // Score the answer-boundary token after caching the rest of the question.
+            if tokens.size > 1 {
+                let prefix = model.model(.init(tokens: tokens[.newAxis, ..<(tokens.size - 1)]), cache: cache, state: state)
+                state = prefix.state
+                asyncEval(cache)
+            }
+            let boundary = tokens[.newAxis, (tokens.size - 1)...]
+            let output = model.model(.init(tokens: boundary), cache: cache, state: state)
             state = output.state
             let allowed = MLXArray(letters.prefix(options.count).map(Int32.init))
             let scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)

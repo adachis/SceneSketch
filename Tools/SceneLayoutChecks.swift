@@ -291,7 +291,8 @@ enum SceneLayoutChecks {
 
         let exact = SceneLayoutRules.setCandidates(heading: "INT. LIVING ROOM", location: "", catalog: catalog)
         let unknown = SceneLayoutRules.setCandidates(heading: "EXT. UNKNOWN", location: "", catalog: catalog)
-        try expect(exact.exact?.id == "set.living_room" && unknown.exact == nil &&
+        let exteriorView = SceneLayoutRules.setCandidates(heading: "EXT. JUNE'S CAR", location: "", catalog: catalog)
+        try expect(exact.exact?.id == "set.living_room" && exteriorView.exact?.id == "set.car_interior" && unknown.exact == nil &&
                    unknown.options.count > 1 && unknown.options.allSatisfy { $0.interior == false },
                    "Exact set names and exterior options for unknown locations")
         let sampler = LayoutChoiceSampler(allowedTokens: [[0, 2], [1, 3]])

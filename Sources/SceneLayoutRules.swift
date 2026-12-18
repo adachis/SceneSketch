@@ -50,8 +50,11 @@ enum SceneLayoutRules {
                 [key(String(part)), key(part.replacingOccurrences(of: #"^.*?['’]s\s+"#, with: "", options: .regularExpression))]
             }
         }
-        let exact = options.first { set in
-            names.contains(key(set.name)) || names.contains(key(String(set.id.dropFirst("set.".count))))
+        let exact = catalog.sets.first { set in
+            let displayName = key(set.name)
+            let identifiers = [displayName, key(String(set.id.dropFirst("set.".count)))]
+            let canonical = displayName.hasSuffix(" interior") ? String(displayName.dropLast(" interior".count)) : displayName
+            return identifiers.contains(where: names.contains) || names.contains(canonical)
         }
         return (exact, options)
     }
