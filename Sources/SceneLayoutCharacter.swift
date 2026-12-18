@@ -86,7 +86,11 @@ extension SceneLayout {
                     NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
             }.map { facingMarks[$0.offset] }
             let facingHint = peerGaze ?? possibleAim
-            let gazeNote = facingHint.map { "Possible final gaze: \($0)." } ?? ""
+            let gazeNote = facingHint.map { target in
+                let label = codes.firstIndex(of: target).map { names[$0] }
+                    ?? Scene3DHelper.humanLabel(target, droppingPrefix: target.hasPrefix("window:") ? "window:" : "spot:")
+                return "Possible final gaze: \(label). Check whether the actor actually faces that target at the end."
+            } ?? ""
             let priorContext = """
             Actor: \(label).
             \(activity.isEmpty || activity == lowerAction ? "" : "Actor action: " + String(activity.prefix(420)) + "\n")Prior: \(previousStance), \(previousPose?.displayName ?? "unknown"), mark \(previousMark), holding \(holding.isEmpty ? "nothing" : holding).

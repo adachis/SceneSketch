@@ -495,23 +495,21 @@ struct SceneLayout: Sendable {
                 relation = ["none"]
             }
             let label = "\(code) (\(character.name))"
-            castContext.append("\(label): \(decision.posture.rawValue), \(movements[index].rawValue), faces \(decision.facing)" +
-                (canKeep ? "; prior " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
-                (localAction.isEmpty || localAction == action ? "" : "; " + String(localAction.prefix(140))))
-            var destinationSlot = LayoutSlot("\(code) destination" + (destination.map { " (stated: " + $0 + ")" } ?? ""), motionOptions)
-            destinationSlot.sharedMenu = "Marks"
-            var spotSlot = LayoutSlot("\(label) spot (keep when unchanged)", spotOptions)
-            spotSlot.sharedMenu = "Marks"
+            castContext.append("\(label): \(String(character.description.prefix(90))); \(decision.posture.rawValue), \(movements[index].rawValue), faces \(decision.facing)" +
+                (canKeep ? "; previous spot: " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
+                (localAction == action ? "" : "; relevant action: " + String(localAction.prefix(170))))
+            var destinationSlot = LayoutSlot("\(label) moving toward", motionOptions)
+            if let destination {
+                destinationSlot.labels[destination] = Scene3DHelper.humanLabel(destination) + " (matches a direction stated for this actor)"
+            }
             slots += [
-                spotSlot,
+                LayoutSlot("\(label) spot (keep when unchanged)", spotOptions),
                 destinationSlot,
                 LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation),
             ]
         }
         for propID in staticCandidates {
-            var propSlot = LayoutSlot("Place \(propID) (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs)
-            propSlot.sharedMenu = "Marks"
-            slots.append(propSlot)
+            slots.append(LayoutSlot("place \(propID) on set (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs))
         }
 
         let lowered = action.lowercased()
