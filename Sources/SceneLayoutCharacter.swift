@@ -40,7 +40,7 @@ extension SceneLayout {
                                                 action: shotText, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        \(LayoutPromptContext.castRules)
+        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  Someone who lowers or raises a prop still holds it.  A released object is absent from the hands after it has been put down or passed.  When depicting the decisive moment of a throw, include the object as it leaves the hands.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
         Set: \(set.name)
         People: \(zip(codes, characters).map { "\($0): \($1.name)" }.joined(separator: ", "))
         Shot: \(shotText)
@@ -86,26 +86,22 @@ extension SceneLayout {
                     NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
             }.map { facingMarks[$0.offset] }
             let facingHint = peerGaze ?? possibleAim
-            let gazeNote = facingHint.map { target in
-                let label = codes.firstIndex(of: target).map { names[$0] }
-                    ?? Scene3DHelper.humanLabel(target, droppingPrefix: target.hasPrefix("window:") ? "window:" : "spot:")
-                return "Possible final gaze: \(label)."
-            } ?? ""
+            let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
-            \(activity.isEmpty || activity == lowerAction ? "" : "Action: " + String(activity.prefix(420)) + "\n")\(prior == nil ? "" : "Prior: " + previousStance + ", " + (previousPose?.displayName ?? "unknown") + ", " + previousMark + ", holding " + (holding.isEmpty ? "nothing" : holding) + ".")
+            Actor's relevant action: \(String(activity.prefix(420))).
+            Previous posture: \(previousStance). Previous pose: \(previousPose?.displayName ?? "unknown"). Previous mark: \(previousMark). Previous prop: \(holding.isEmpty ? "nothing" : holding).
             \(postureNote) \(gazeNote)
             """
 
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?",
                 (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue))
-            posture.sharedMenu = "Posture"
             posture.labels = [
-                "standing": "upright on feet",
-                "sitting": "seated",
-                "lying": "lying down",
-                "kneeling": "on knees",
-                "crouching": "squatting",
+                "standing": "upright on feet, including walking and running",
+                "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
+                "lying": "reclined or lying down",
+                "kneeling": "one or both knees on the ground",
+                "crouching": "squatting low on feet",
             ]
             let localProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props).map(\.id)
             var seenProps = Set<String>()
@@ -114,7 +110,6 @@ extension SceneLayout {
                 .filter { seenProps.insert($0).inserted }
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
                 silent ? [previousProps.first ?? "none"] : ["none"] + Array(candidates.prefix(8)))
-            held.sharedMenu = "Held prop"
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }.map { ($0.id, $0.displayName) })
             held.labels["none"] = "empty hands"
             var optionsByPosture: [String: [String]] = [:]
@@ -140,7 +135,6 @@ extension SceneLayout {
                 optionsByPosture[stance.rawValue] = (silent ? earlier.map { [$0] } : nil) ?? Array(options.prefix(10))
             }
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
-            pose.sharedMenu = "Pose"
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
             var facingOptions = [facingHint].compactMap { $0 } + ["camera", "away_from_camera"] + others.map { codes[$0] } +
@@ -153,10 +147,9 @@ extension SceneLayout {
                 facingOptions = [facingOptions.contains(previous) ? previous : "camera"]
             }
             var facing = LayoutSlot("Whom or what does \(label) face?", facingOptions)
-            facing.sharedMenu = "Facing"
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
-            facing.labels["camera"] = "forward, no target"
-            facing.labels["away_from_camera"] = "away from viewer, no target"
+            facing.labels["camera"] = "forward with no specific target"
+            facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
             for opening in unmarkedOpenings {
                 facing.labels["opening:" + opening.id] = Scene3DHelper.humanLabel(opening.id)
             }
@@ -188,16 +181,15 @@ extension SceneLayout {
                 if escapes { possibleMovement.append(.fleeing) }
             }
             var movement = LayoutSlot("How does \(label) travel in this shot?", possibleMovement.map(\.rawValue))
-            movement.sharedMenu = "Travel"
             movement.labels = [
-                "staying": "same mark, including riding",
-                "arriving": "enters the location",
-                "leaving": "leaves the scene or sight",
-                "approaching": "moves toward person or place",
-                "withdrawing": "moves away within scene",
-                "following": "travels behind a person",
-                "passing": "travels ahead or leads",
-                "fleeing": "escapes danger or pursuit",
+                "staying": "same location, including sitting, standing up, gestures, turns, and riding or driving",
+                "arriving": "physically enters this location",
+                "leaving": "physically leaves the scene or is going out of sight",
+                "approaching": "physically walks or runs toward a place or another person in the scene",
+                "withdrawing": "physically moves away from someone while remaining in the scene",
+                "following": "keeps moving behind a person, including trailing or lagging behind them",
+                "passing": "moves ahead of another person or leads them in the same direction",
+                "fleeing": "runs away from danger or pursuit",
             ]
             let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
                 follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""

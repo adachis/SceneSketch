@@ -176,6 +176,55 @@ enum SceneLayoutChecks {
         print(String(format: "PASS: %d scenes, %.3f seconds per shot; model load %.3f seconds", timing.count, mean, loadSeconds))
     }
 
+    static func cancelCachedLayout() async throws {
+        var document = StoryboardDocument()
+        document.scenes[0].title = "INT. LIVING ROOM"
+        let casey = StoryEntity(kind: .character, name: "Casey", description: "An adult")
+        let rae = StoryEntity(kind: .character, name: "Rae", description: "An adult")
+        document.entities = [casey, rae]
+        let sceneID = document.scenes[0].id
+        document.frames = [
+            StoryboardFrame(description: "Casey sits as Rae approaches the door.", sceneID: sceneID),
+            StoryboardFrame(description: "Rae watches Casey get up and walk to the window.", sceneID: sceneID),
+        ]
+        let input = document
+        let ids = Set(input.frames.map(\.id))
+        let service = RenderService.shared
+        let progress = AsyncStream<Int>.makeStream()
+        let running = Task {
+            defer { progress.continuation.finish() }
+            return try await service.layoutScenes(in: input, ids: ids) { completed, _ in
+                progress.continuation.yield(completed)
+            }
+        }
+        var reachedSecondShot = false
+        for await next in progress.stream where next == 2 {
+            reachedSecondShot = true
+            break
+        }
+        guard reachedSecondShot else {
+            _ = try await running.value
+            throw CocoaError(.coderInvalidValue)
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        let start = ContinuousClock.now
+        running.cancel()
+        do {
+            _ = try await running.value
+            try expect(false, "Cached layout must stop when canceled")
+        } catch is CancellationError {}
+        let cancelSeconds = seconds(since: start)
+        var nextDocument = StoryboardDocument()
+        nextDocument.scenes[0].title = "INT. BEDROOM"
+        nextDocument.entities = [casey]
+        let nextFrame = StoryboardFrame(description: "Casey looks out the window.", sceneID: nextDocument.scenes[0].id)
+        nextDocument.frames = [nextFrame]
+        let next = try await service.layoutScenes(in: nextDocument, ids: [nextFrame.id])
+        try expect(next.shots[nextFrame.id]?.scene["set"]?["id"] == .string("set.bedroom_small"),
+                   "The next document must acquire the slot and use its own set")
+        print(String(format: "PASS: cached layout canceled and freed the slot in %.3f seconds", cancelSeconds))
+    }
+
     private static func replacingIDs(in value: JSONValue, ids: [String: String]) -> JSONValue {
         switch value {
         case .array(let values): return .array(values.map { replacingIDs(in: $0, ids: ids) })

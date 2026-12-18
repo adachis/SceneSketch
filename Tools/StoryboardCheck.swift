@@ -13,6 +13,9 @@ struct StoryboardCheck {
         if mode == "layout3d-cases" {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return
+        } else if mode == "layout3d-cancel" {
+            try await SceneLayoutChecks.cancelCachedLayout()
+            return
         } else if mode == "layout3d-screenshots" {
             try await SceneLayoutChecks.screenshots(args: Array(args.dropFirst()))
             return
