@@ -5,7 +5,7 @@ enum BoardAction: String, CaseIterable {
     case merge = "Merge selected shots"
     case importScript = "Import screenplay", export = "Export Storyboard…", production = "Production details…", setup = "Model setup…"
     case render = "Generate frame", renderScene = "Generate this scene", renderMissing = "Generate missing images", stop = "Stop after frame"
-    case previous = "Previous shot", next = "Next shot", approve = "Toggle approval", history = "Render history…", recover = "Recover storyboard…", delete = "Delete selected shot"
+    case previous = "Previous shot", next = "Next shot", approve = "Toggle approval", history = "Render history…", attachScene3D = "Attach 3D scene…", removeScene3D = "Remove 3D scene", recover = "Recover storyboard…", delete = "Delete selected shot"
     var shortcut: KeyEquivalent {
         switch self {
         case .library: "l"
@@ -22,13 +22,15 @@ enum BoardAction: String, CaseIterable {
         case .next: "]"
         case .approve: "a"
         case .history: "h"
+        case .attachScene3D, .removeScene3D: "3"
         case .recover: "r"
         case .delete: .delete
         }
     }
     var modifiers: EventModifiers {
         switch self {
-        case .addScene, .renderMissing, .setup, .recover: [.command, .option]
+        case .addScene, .renderMissing, .setup, .recover, .attachScene3D: [.command, .option]
+        case .removeScene3D: [.command, .option, .shift]
         case .render, .duplicate, .previous, .next, .stop: [.command]
         default: [.command, .shift]
         }
@@ -57,6 +59,8 @@ struct StoryboardCommands: Commands {
             command(.addShot); command(.addScene); command(.duplicate); command(.merge); command(.delete)
             Divider()
             command(.previous); command(.next); command(.approve); command(.history)
+            Divider()
+            command(.attachScene3D); command(.removeScene3D)
             Divider()
             command(.render); command(.renderScene); command(.renderMissing); command(.stop)
         }

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <title>SceneSketch Renderer</title>
+</head>
+<body>
+  <script type="module">
+    try {
+      const mod = await import('./renderer.js');
+      window.SceneSketchRenderer = mod.SceneSketchRenderer;
+      window.__ss2Ready = true;
+      window.webkit?.messageHandlers?.ss2Ready?.postMessage({ ok: true });
+    } catch (err) {
+      window.__ss2Error = String(err && err.stack ? err.stack : err);
+      window.webkit?.messageHandlers?.ss2Ready?.postMessage({
+        ok: false,
+        error: window.__ss2Error,
+      });
+    }
+  </script>
+</body>
+</html>

@@ -25,7 +25,7 @@ struct SceneSketchSettings: View {
                 }
             }.formStyle(.grouped).tabItem { Label(L("General"), systemImage: "gearshape") }
             ModelManagementView().padding(22).tabItem { Label(L("Models"), systemImage: "externaldrive") }
-        }.frame(width: 700, height: 590)
+        }.frame(width: 700, height: 640)
             .onChange(of: language) { _, value in
                 if value.isEmpty { UserDefaults.standard.removeObject(forKey: "AppleLanguages") }
                 else { UserDefaults.standard.set([value], forKey: "AppleLanguages") }
@@ -39,6 +39,7 @@ struct SceneSketchSettings: View {
 struct ModelManagementView: View {
     @State private var models = ModelManager.shared
     @State private var removing: ModelGroup?
+    @State private var removingCatalog3D = false
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
@@ -59,6 +60,21 @@ struct ModelManagementView: View {
                     if models.installed.contains(group) {
                         Button { removing = group } label: { Image(systemName: "trash") }.help(L("Remove models: %@", L(group.title)))
                     } else { Button(L("Download")) { models.install([group]) } }
+                }.disabled(!models.canManage)
+            }
+            if models.hasCatalog3D {
+                HStack(spacing: 14) {
+                    Image(systemName: models.catalog3DInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .foregroundStyle(models.catalog3DInstalled ? Color.green : Color.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("3D scenes")).font(.headline)
+                        Text(L("3D catalog v1 (optional)")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: models.catalog3DBytes, countStyle: .file)).font(.caption).monospacedDigit()
+                    if models.catalog3DInstalled {
+                        Button { removingCatalog3D = true } label: { Image(systemName: "trash") }.help(L("Remove 3D catalog"))
+                    } else { Button(L("Download")) { models.installCatalog3D() } }
                 }.disabled(!models.canManage)
             }
             Divider()
@@ -91,6 +107,9 @@ struct ModelManagementView: View {
         .confirmationDialog(L("Remove downloaded models: %@?", L(removing?.title ?? "")), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button(L("Remove models"), role: .destructive) { if let group = removing { models.remove(group) }; removing = nil }
         } message: { Text(L("Story files and reference images are kept.  You can download these models again.")) }
+        .confirmationDialog(L("Remove downloaded 3D catalog?"), isPresented: $removingCatalog3D, titleVisibility: .visible) {
+            Button(L("Remove 3D catalog"), role: .destructive) { models.removeCatalog3D(); removingCatalog3D = false }
+        } message: { Text(L("Story files and rendered images are kept.  You can download the 3D catalog again.")) }
     }
     private func chooseFolder() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
@@ -114,6 +133,6 @@ struct ModelSetupView: View {
             }
             ModelManagementView()
             HStack { Text(L("Your stories and images stay on this Mac.")).font(.caption).foregroundStyle(.secondary); Spacer(); Button(models.drawingReady ? L("Done") : L("Later")) { dismiss() }.keyboardShortcut(.defaultAction) }
-        }.padding(24).frame(width: 700, height: 620)
+        }.padding(24).frame(width: 700, height: 670)
     }
 }

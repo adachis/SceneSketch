@@ -58,6 +58,82 @@ struct StoryScene: Identifiable, Codable, Equatable, Sendable {
     var sourceText = ""
 }
 
+enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let boolValue = try? container.decode(Bool.self) {
+            self = .bool(boolValue)
+        } else if let intValue = try? container.decode(Int64.self) {
+            self = .int(intValue)
+        } else if let doubleValue = try? container.decode(Double.self) {
+            self = .double(doubleValue)
+        } else if let stringValue = try? container.decode(String.self) {
+            self = .string(stringValue)
+        } else if let arrayValue = try? container.decode([JSONValue].self) {
+            self = .array(arrayValue)
+        } else if let objectValue = try? container.decode([String: JSONValue].self) {
+            self = .object(objectValue)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case .bool(let value):
+            try container.encode(value)
+        case .int(let value):
+            try container.encode(value)
+        case .double(let value):
+            try container.encode(value)
+        case .string(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        }
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let dict) = self { return dict }
+        return nil
+    }
+
+    func encodedData(sortedKeys: Bool = false) throws -> Data {
+        let encoder = JSONEncoder()
+        if sortedKeys {
+            encoder.outputFormatting = [.sortedKeys]
+        }
+        return try encoder.encode(self)
+    }
+
+    static func decodeObject(from data: Data) throws -> JSONValue {
+        let value = try JSONDecoder().decode(JSONValue.self, from: data)
+        guard case .object = value else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return value
+    }
+}
+
+enum RenderKind: String, Codable, Equatable, Sendable {
+    case scene3D = "3d"
+}
+
 struct RenderVersion: Identifiable, Codable, Equatable, Sendable {
     var id: UUID
     var createdAt: Date
@@ -67,6 +143,7 @@ struct RenderVersion: Identifiable, Codable, Equatable, Sendable {
     var description: String
     var shot: CameraShot
     var referenceIDs: [UUID]
+    var renderKind: RenderKind?
 }
 
 enum ShotFilter: String, CaseIterable, Identifiable {
@@ -97,16 +174,18 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var renderedDescription: String?
     var renderedShot: CameraShot?
     var renderedReferenceIDs: [UUID] = []
+    var renderedKind: RenderKind?
+    var scene3D: JSONValue?
 
     var currentVersion: RenderVersion? {
         image.map { RenderVersion(id: imageRevision, createdAt: renderedAt, image: $0, prompt: renderedPrompt ?? "", seed: seed,
-            description: renderedDescription ?? description, shot: renderedShot ?? shot, referenceIDs: renderedReferenceIDs) }
+            description: renderedDescription ?? description, shot: renderedShot ?? shot, referenceIDs: renderedReferenceIDs, renderKind: renderedKind) }
     }
     var versions: [RenderVersion] { (history + (currentVersion.map { [$0] } ?? [])).sorted { $0.createdAt > $1.createdAt } }
-    mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID]) {
+    mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID], renderKind: RenderKind? = nil) {
         if let currentVersion { history.append(currentVersion) }
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
-        renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; approved = false
+        renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
     }
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
@@ -114,16 +193,16 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         if let currentVersion { history.append(currentVersion) }
         image = selected.image; renderedPrompt = selected.prompt; seed = selected.seed; imageRevision = selected.id
         renderedAt = selected.createdAt; renderedDescription = selected.description; renderedShot = selected.shot
-        renderedReferenceIDs = selected.referenceIDs; approved = false
+        renderedReferenceIDs = selected.referenceIDs; renderedKind = selected.renderKind; approved = false
     }
     func duplicated() -> Self {
         var copy = self; copy.id = UUID(); copy.title = L("%@ copy", title); copy.seed = UInt64.random(in: 1...UInt64(UInt32.max))
         copy.image = nil; copy.history = []; copy.renderedPrompt = nil; copy.renderedDescription = nil
-        copy.renderedShot = nil; copy.renderedReferenceIDs = []; copy.imageRevision = UUID(); copy.approved = false
+        copy.renderedShot = nil; copy.renderedReferenceIDs = []; copy.renderedKind = nil; copy.imageRevision = UUID(); copy.approved = false
         return copy
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs }
+    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, scene3D }
     init(title: String = L("Untitled frame"), description: String = "", shot: CameraShot = .wide, image: Data? = nil, sceneID: UUID? = nil) {
         self.title = title; self.description = description; self.shot = shot; self.image = image; self.sceneID = sceneID
     }
@@ -148,6 +227,8 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         renderedDescription = try c.decodeIfPresent(String.self, forKey: .renderedDescription)
         renderedShot = try c.decodeIfPresent(CameraShot.self, forKey: .renderedShot)
         renderedReferenceIDs = try c.decodeIfPresent([UUID].self, forKey: .renderedReferenceIDs) ?? []
+        renderedKind = try c.decodeIfPresent(RenderKind.self, forKey: .renderedKind)
+        scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D)
         guard Set(history.map(\.id)).count == history.count, !history.contains(where: { $0.id == imageRevision }) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }

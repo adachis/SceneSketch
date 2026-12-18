@@ -32,6 +32,12 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        excludes:
+          - Renderer
+          - Renderer/**
+        buildPhase: resources
+      - path: Resources/Renderer
+        type: folder
         buildPhase: resources
     dependencies:
       - package: Flux2Swift

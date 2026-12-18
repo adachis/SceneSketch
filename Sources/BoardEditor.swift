@@ -39,6 +39,7 @@ struct BoardEditor: View {
     @State private var deleteScene = false
     @State private var showLibrary = false
     @State private var importingScript = false
+    @State private var importingScene3D = false
     @State private var draft: ScreenplayDraft?
     @State private var importDescription: ImportDescription
     @State private var showExport = false
@@ -90,6 +91,9 @@ struct BoardEditor: View {
                     Button(L("Generate missing images")) { generate(ids: document.frames.filter { $0.sceneID == currentSceneID && $0.image == nil }.map(\.id)) }
                     Button(L("Render history…")) { showHistory = true }.disabled(selectedIndex.flatMap { document.frames[$0].image } == nil)
                     Button(L("Export selected image…"), action: exportImage).disabled(selectedIndex.flatMap { document.frames[$0].image } == nil)
+                    Divider()
+                    Button(L("Attach 3D scene…")) { importingScene3D = true }.disabled(selectedIndex == nil)
+                    Button(L("Remove 3D scene"), role: .destructive, action: removeScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
                     Divider()
                     Button(L("Delete selected shot"), role: .destructive) { showDelete = true }.disabled(selectedIndex == nil)
                     Button(L("Delete this scene…"), role: .destructive) { deleteScene = true }.disabled(currentSceneID == nil)
@@ -151,6 +155,9 @@ struct BoardEditor: View {
         }
         .fileImporter(isPresented: $importingScript, allowedContentTypes: [.pdf, .plainText, .xml, UTType(filenameExtension: "fountain") ?? .plainText, UTType(filenameExtension: "fdx") ?? .xml]) { result in
             do { importScript(try result.get()) } catch { errorMessage = L("The screenplay couldn’t be opened.") }
+        }
+        .fileImporter(isPresented: $importingScene3D, allowedContentTypes: [.json]) { result in
+            do { try attachScene3D(try result.get()) } catch { errorMessage = L("The 3D scene file couldn’t be opened.") }
         }
         .alert(L("Couldn’t complete the action"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) { Button(L("OK")) { errorMessage = nil } } message: { Text(errorMessage ?? L("Please try again.")) }
         .confirmationDialog(L("Delete this shot and its image?"), isPresented: $showDelete, titleVisibility: .visible) {
@@ -291,16 +298,21 @@ struct BoardEditor: View {
         var iterator = local.makeIterator()
         for i in document.frames.indices where document.frames[i].sceneID == sceneID { if let next = iterator.next() { document.frames[i] = next } }
     }
+    private func canRender(_ frame: StoryboardFrame) -> Bool {
+        !frame.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (frame.scene3D != nil && models.catalog3DInstalled)
+    }
+
     private var availableCommands: Set<BoardAction> {
         if busy { return stopRequested ? [] : [.stop] }
-        if showLibrary || showExport || showProduction || showSetup || showRecovery || showHistory || importingScript || showDelete || deleteScene || draft != nil { return [] }
+        if showLibrary || showExport || showProduction || showSetup || showRecovery || showHistory || importingScript || importingScene3D || showDelete || deleteScene || draft != nil { return [] }
         var result: Set<BoardAction> = [.library, .addShot, .addScene, .importScript, .export, .production, .setup, .recover]
         if currentSceneID != nil { result.formUnion([.renderScene, .renderMissing]) }
         if document.canMergeShots(selectedIDs) { result.insert(.merge) }
         if !document.frames.isEmpty { result.formUnion([.previous, .next]) }
         if selectedIndex != nil {
-            result.formUnion([.duplicate, .delete])
-            if let i = selectedIndex, !document.frames[i].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.insert(.render) }
+            result.formUnion([.duplicate, .delete, .attachScene3D])
+            if let i = selectedIndex, document.frames[i].scene3D != nil { result.insert(.removeScene3D) }
+            if let i = selectedIndex, canRender(document.frames[i]) { result.insert(.render) }
             if let i = selectedIndex, document.frames[i].image != nil { result.formUnion([.approve, .history]) }
         }
         return result
@@ -326,6 +338,8 @@ struct BoardEditor: View {
         case .next: navigate(1)
         case .approve: if let i = selectedIndex { document.frames[i].approved.toggle() }
         case .history: showHistory = true
+        case .attachScene3D: importingScene3D = true
+        case .removeScene3D: removeScene3D()
         case .delete: showDelete = true
         }
     }
@@ -351,9 +365,29 @@ struct BoardEditor: View {
         filter = .all
         selectedID = id
     }
+    private func attachScene3D(_ url: URL) throws {
+        guard let frameID = selectedID else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        let scene = try JSONValue.decodeObject(from: data)
+        DocumentEditing.setScene3D(scene, for: frameID, in: trackedDocument, undoManager: undoManager)
+        status = L("3D scene attached.")
+    }
+
+    private func removeScene3D() {
+        guard let frameID = selectedID else { return }
+        DocumentEditing.setScene3D(nil, for: frameID, in: trackedDocument, undoManager: undoManager)
+        status = L("3D scene removed.")
+    }
+
     private func generate(ids: [UUID]) {
         models.refresh()
-        guard models.drawingReady else { showSetup = true; return }
+        let needsDrawing = ids.contains { id in
+            guard let frame = document.frames.first(where: { $0.id == id }), canRender(frame) else { return false }
+            return frame.scene3D == nil || !models.catalog3DInstalled
+        }
+        if needsDrawing && !models.drawingReady { showSetup = true; return }
         guard !models.isWorking else { showSetup = true; return }
         guard !ids.isEmpty else { return }; busy = true; stopRequested = false
         RuntimeActivity.shared.beginBatch()
@@ -362,7 +396,7 @@ struct BoardEditor: View {
             var completed = 0; var failed = false
             for (offset, id) in ids.enumerated() {
                 if stopRequested { break }
-                guard let index = document.frames.firstIndex(where: { $0.id == id }), !document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                guard let index = document.frames.firstIndex(where: { $0.id == id }), canRender(document.frames[index]) else { continue }
                 var frame = document.frames[index]
                 if frame.image != nil { frame.seed = UInt64.random(in: 1...UInt64(UInt32.max)) }
                 let request = frame; let snapshot = document
@@ -370,7 +404,7 @@ struct BoardEditor: View {
                     status = L("Shot %@ of %@: preparing…", String(offset+1), String(ids.count))
                     let result = try await RenderService.shared.render(frame: request, document: snapshot) { update in Task { @MainActor in status = L("Shot %@ of %@: %@", String(offset+1), String(ids.count), update) } }
                     if let i = document.frames.firstIndex(where: { $0.id == id }) {
-                        document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs); completed += 1
+                        document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs, renderKind: result.renderKind); completed += 1
                     }
                 } catch { errorMessage = RenderService.userMessage(for: error); failed = true; break }
             }

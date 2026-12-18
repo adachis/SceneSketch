@@ -14,12 +14,22 @@ enum DocumentEditing {
             if let location = next.scenes.first(where: { $0.id == frame.sceneID })?.locationID { linked.insert(location) }
             let sceneChanged = previous.scenes.first(where: { $0.id == old.sceneID }) != next.scenes.first(where: { $0.id == frame.sceneID })
             if old.description != frame.description || old.shot != frame.shot || old.referenceIDs != frame.referenceIDs ||
-                old.selectedReferenceIDs != frame.selectedReferenceIDs || old.imageRevision != frame.imageRevision || sceneChanged ||
+                old.selectedReferenceIDs != frame.selectedReferenceIDs || old.imageRevision != frame.imageRevision ||
+                old.scene3D != frame.scene3D || sceneChanged ||
                 previous.entities.filter({ linked.contains($0.id) }) != next.entities.filter({ linked.contains($0.id) }) {
                 next.frames[index].approved = false
             }
         }
         restore(next, to: binding, undoManager: undoManager, name: name)
+    }
+
+    static func setScene3D(_ scene3D: JSONValue?, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {
+        var next = binding.wrappedValue
+        guard let index = next.frames.firstIndex(where: { $0.id == id }) else { return }
+        guard next.frames[index].scene3D != scene3D else { return }
+        next.frames[index].scene3D = scene3D
+        let actionName = scene3D == nil ? L("Remove 3D scene") : L("Attach 3D scene")
+        apply(next, to: binding, undoManager: undoManager, name: actionName)
     }
 
     static func setImportedDescription(_ description: String, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {

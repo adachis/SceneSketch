@@ -11,6 +11,7 @@ struct RenderedFrame: Sendable {
     let prompt: String
     let seed: UInt64
     let referenceIDs: [UUID]
+    let renderKind: RenderKind?
 }
 
 actor RenderService {
@@ -20,6 +21,7 @@ actor RenderService {
     private var enrichmentActive = false
     private var describingShot = false
     private var enrichmentSession: (any ShotEnrichmentSession)?
+    private var sceneRenderer: SceneRenderer?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let loadEnrichment: @Sendable (Bool) async throws -> any ShotEnrichmentSession
 
@@ -96,10 +98,45 @@ actor RenderService {
         return try result.get()
     }
 
+    func teardownSceneRenderer() async {
+        guard let renderer = sceneRenderer else { return }
+        sceneRenderer = nil
+        await renderer.unloadAndTeardown()
+    }
+
     func render(frame: StoryboardFrame, document: StoryboardDocument? = nil, adapterURL: URL? = nil, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
         try await withForegroundModel {
-            try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
+            if let scene3D = frame.scene3D, CatalogPaths.isInstalled() {
+                return try await render3D(scene3D: scene3D, frame: frame, progress: progress)
+            }
+            await teardownSceneRenderer()
+            return try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
         }
+    }
+
+    private func render3D(scene3D: JSONValue, frame: StoryboardFrame, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
+        progress(L("Rendering 3D scene…"))
+        let sceneData = try scene3D.encodedData()
+        let catalogRoot = CatalogPaths.existingRoot()
+        let currentCatalogPath = catalogRoot?.path
+        if let existing = sceneRenderer {
+            let existingCatalogPath = await MainActor.run { existing.catalogRoot?.path }
+            if existingCatalogPath != currentCatalogPath {
+                await teardownSceneRenderer()
+            }
+        }
+        let renderer: SceneRenderer
+        if let current = sceneRenderer {
+            renderer = current
+        } else {
+            let created = try await MainActor.run {
+                try SceneRenderer(hostMode: .noWindow, catalogRoot: catalogRoot)
+            }
+            sceneRenderer = created
+            renderer = created
+        }
+        let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
+        return RenderedFrame(image: result.pngData, prompt: "", seed: frame.seed, referenceIDs: [], renderKind: .scene3D)
     }
 
     private func generate(frame: StoryboardFrame, document: StoryboardDocument?, adapterURL: URL?, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
@@ -197,13 +234,14 @@ actor RenderService {
             }
             CGImageDestinationAddImage(destination, image, nil)
             guard CGImageDestinationFinalize(destination) else { throw RenderError.encoding }
-            return RenderedFrame(image: data as Data, prompt: prompt, seed: seed, referenceIDs: context.references.map(\.id))
+            return RenderedFrame(image: data as Data, prompt: prompt, seed: seed, referenceIDs: context.references.map(\.id), renderKind: nil)
         }.value
     }
 
     func describe(image: ReferenceImage, kind: EntityKind) async throws -> String {
         try await withForegroundModel {
-            try await Task.detached(priority: .userInitiated) {
+            await teardownSceneRenderer()
+            return try await Task.detached(priority: .userInitiated) {
                 try ModelPaths.require(.vision)
                 return try await VisualDescriber.describe(image: image, kind: kind, modelRoot: Self.modelDirectory())
             }.value
@@ -212,7 +250,8 @@ actor RenderService {
 
     func synthesizeDescription(existing: String, observations: [String], kind: EntityKind) async throws -> String {
         try await withForegroundModel {
-            try await Task.detached(priority: .userInitiated) {
+            await teardownSceneRenderer()
+            return try await Task.detached(priority: .userInitiated) {
                 try await PromptNormalizer.synthesizeDescription(existing: existing, observations: observations, kind: kind, modelRoot: Self.modelDirectory())
             }.value
         }
@@ -238,6 +277,7 @@ actor RenderService {
             wakeWaiters()
         }
         do {
+            await teardownSceneRenderer()
             if enrichmentSession == nil {
                 enrichmentSession = try await loadEnrichment(forceFallback)
             }
@@ -299,6 +339,7 @@ actor RenderService {
                 await progress(current, total, false)
                 try Task.checkCancellation()
                 if enrichmentSession == nil {
+                    await teardownSceneRenderer()
                     MLX.Memory.peakMemory = 0
                     enrichmentSession = try await loadEnrichment(forceFallback)
                 }

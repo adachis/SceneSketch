@@ -10,6 +10,17 @@ struct StoryboardCheck {
     static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let mode = args.first else { return }
+        if mode == "render3d" {
+            try await Scene3DChecks.runRender3D(args: Array(args.dropFirst()))
+            return
+        } else if mode == "scene3d-cases" {
+            try await Scene3DChecks.runCases()
+            return
+        } else if mode == "scene3d-screenshots" {
+            guard args.count >= 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            try Scene3DChecks.runScreenshots(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
+            return
+        }
         let root = try RenderService.modelDirectory()
         TextEncoderModelDownloader.customModelsDirectory = root
         TextEncoderModelDownloader.reconfigureHubApi()

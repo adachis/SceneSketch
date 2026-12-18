@@ -64,7 +64,7 @@ struct FrameEditor: View {
                     if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
                     if !document.frames[index].sourceText.isEmpty { DisclosureGroup(L("Screenplay source")) { ScrollView { Text(document.frames[index].sourceText).font(.caption).textSelection(.enabled) }.frame(maxHeight: 90) } }
                     Button(action: generate) { Label(busy ? L("Generating…") : (document.frames[index].image == nil ? L("Generate frame") : L("Generate another")), systemImage: "pencil.and.outline").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (document.frames[index].scene3D == nil || !ModelManager.shared.catalog3DInstalled))
                   }.padding(20)
                 }.frame(minWidth: 310, idealWidth: 350, maxWidth: 400).disabled(busy)
             }

@@ -34,8 +34,16 @@ struct ModelFile: Codable, Identifiable, Sendable {
     var id: String { path }
 }
 
+struct CatalogArchive: Codable, Sendable {
+    var path: String
+    var url: URL
+    var bytes: Int64
+    var sha256: String
+}
+
 struct ModelCatalog: Codable, Sendable {
     var version: Int
+    var catalog3D: CatalogArchive?
     var files: [ModelFile]
     static func load(from url: URL) throws -> ModelCatalog {
         let value = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
@@ -45,6 +53,13 @@ struct ModelCatalog: Codable, Sendable {
                   file.url.scheme == "https" && file.url.host == "huggingface.co" &&
                   file.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
               }) else { throw ModelError.catalog }
+        if let archive = value.catalog3D {
+            guard archive.bytes > 0, !archive.path.hasPrefix("/"), !archive.path.split(separator: "/").contains(".."),
+                  archive.url.scheme == "https", archive.url.host == "github.com",
+                  archive.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+                throw ModelError.catalog
+            }
+        }
         return value
     }
     static func bundled() throws -> ModelCatalog {
@@ -104,6 +119,7 @@ enum ModelPaths {
     static let shared = ModelManager()
     private(set) var catalog = ModelCatalog(version: 1, files: [])
     private(set) var installed = Set<ModelGroup>()
+    private(set) var catalog3DInstalled = false
     private(set) var isWorking = false
     private(set) var progress = 0.0
     private(set) var status = ""
@@ -114,6 +130,8 @@ enum ModelPaths {
     var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy && !RuntimeActivity.shared.isDescribing }
     var requiredReady: Bool { ModelGroup.required.isSubset(of: installed) }
     var drawingReady: Bool { installed.contains(.drawing) }
+    var hasCatalog3D: Bool { catalog.catalog3D != nil }
+    var catalog3DBytes: Int64 { catalog.catalog3D?.bytes ?? 0 }
 
     private init() { refresh() }
     func refresh() {
@@ -121,6 +139,7 @@ enum ModelPaths {
             catalog = try ModelCatalog.bundled()
             let root = try ModelPaths.root(); folder = root.path
             installed = Set(ModelGroup.allCases.filter { catalog.isReady($0, at: root) }).subtracting(repairNeeded)
+            catalog3DInstalled = CatalogPaths.isInstalled()
         } catch { message = ModelError.message(error) }
     }
     func bytes(_ groups: Set<ModelGroup>) -> Int64 { catalog.files(for: groups).reduce(0) { $0 + $1.bytes } }
@@ -187,6 +206,38 @@ enum ModelPaths {
             status = L("Models removed: %@", L(group.title)); refresh()
         } catch { message = L("Some model files couldn’t be removed.  Check the folder’s permissions.") }
     }
+    func installCatalog3D() {
+        guard canManage, let archive = catalog.catalog3D else { return }
+        isWorking = true; message = ""; progress = 0; status = L("Preparing download…")
+        operation = Task {
+            do {
+                let destination = try CatalogPaths.root()
+                try await ModelInstaller.shared.installCatalog(archive, into: destination) { fraction, text in
+                    Task { @MainActor in self.progress = fraction; self.status = text }
+                }
+                await RenderService.shared.teardownSceneRenderer()
+                status = L("3D catalog ready"); progress = 1
+            } catch is CancellationError { status = L("Download paused.  Resume when you’re ready.") }
+            catch { message = ModelError.message(error); status = L("Download incomplete") }
+            isWorking = false; operation = nil; refresh()
+        }
+    }
+    func removeCatalog3D() {
+        guard canManage, let destination = try? CatalogPaths.root() else { return }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            if let archive = catalog.catalog3D {
+                let partial = destination.deletingLastPathComponent().appendingPathComponent(archive.path + ".partial")
+                if FileManager.default.fileExists(atPath: partial.path) {
+                    try FileManager.default.removeItem(at: partial)
+                }
+            }
+            Task { await RenderService.shared.teardownSceneRenderer() }
+            status = L("3D catalog removed"); refresh()
+        } catch { message = L("The 3D catalog couldn’t be removed.  Check the folder’s permissions.") }
+    }
 }
 
 actor ModelInstaller {
@@ -223,7 +274,7 @@ actor ModelInstaller {
             let partialSize = Int64((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             let partialVerified = partialSize == file.bytes ? try ModelCatalog.digest(partial) == file.sha256 : false
             if !partialVerified {
-                try await ModelFileTransfer(file: file, partial: partial) { count in
+                try await ModelFileTransfer(url: file.url, expectedBytes: file.bytes, partial: partial) { count in
                     progress(Double(before + count) / Double(total), L("Downloading %@…", L(file.group.title)))
                 }.run()
             }
@@ -237,10 +288,85 @@ actor ModelInstaller {
         }
         progress(1, L("Models ready"))
     }
+
+    func installCatalog(_ archive: CatalogArchive, into destinationRoot: URL, progress: @escaping @Sendable (Double, String) -> Void) async throws {
+        guard !active else { throw ModelError.busy }
+        active = true; defer { active = false }
+        let fm = FileManager.default
+        let parent = destinationRoot.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let partial = parent.appendingPathComponent(archive.path + ".partial")
+        let partialSize = Int64((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let remaining = max(0, archive.bytes - min(partialSize, archive.bytes)) + archive.bytes * 2
+        let available = (try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? Int64.max
+        guard available > remaining + 536_870_912 else { throw ModelError.diskSpace(remaining) }
+
+        let partialVerified = partialSize == archive.bytes ? try ModelCatalog.digest(partial) == archive.sha256 : false
+        if !partialVerified {
+            progress(0, L("Downloading %@…", L("3D scenes")))
+            try await ModelFileTransfer(url: archive.url, expectedBytes: archive.bytes, partial: partial) { count in
+                progress(Double(count) / Double(max(1, archive.bytes)) * 0.9, L("Downloading %@…", L("3D scenes")))
+            }.run()
+        }
+        progress(0.92, L("Verifying %@…", L("3D scenes")))
+        do {
+            try Self.installVerifiedCatalogZip(at: partial, expectedSHA256: archive.sha256, into: destinationRoot)
+        } catch {
+            try? fm.removeItem(at: partial)
+            throw error
+        }
+        try? fm.removeItem(at: partial)
+        progress(1, L("3D catalog ready"))
+    }
+
+    nonisolated static func installVerifiedCatalogZip(at zipURL: URL, expectedSHA256: String, into destinationRoot: URL) throws {
+        guard try ModelCatalog.digest(zipURL) == expectedSHA256 else {
+            throw ModelError.integrity
+        }
+        let fm = FileManager.default
+        let parent = destinationRoot.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(".catalog-staging-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-q", "-o", zipURL.path, "-d", staging.path]
+        try unzip.run()
+        unzip.waitUntilExit()
+        guard unzip.terminationStatus == 0 else {
+            throw ModelError.integrity
+        }
+
+        let nested = staging.appendingPathComponent(destinationRoot.lastPathComponent, isDirectory: true)
+        let payloadRoot = CatalogPaths.isInstalled(at: staging) ? staging : nested
+        guard CatalogPaths.isInstalled(at: payloadRoot) else {
+            throw ModelError.integrity
+        }
+
+        let backup = parent.appendingPathComponent(".catalog-backup-" + UUID().uuidString, isDirectory: true)
+        let hadExisting = fm.fileExists(atPath: destinationRoot.path)
+        if hadExisting {
+            try fm.moveItem(at: destinationRoot, to: backup)
+        }
+        do {
+            try fm.moveItem(at: payloadRoot, to: destinationRoot)
+            if hadExisting {
+                try? fm.removeItem(at: backup)
+            }
+        } catch {
+            if hadExisting && !fm.fileExists(atPath: destinationRoot.path) {
+                try? fm.moveItem(at: backup, to: destinationRoot)
+            }
+            throw error
+        }
+    }
 }
 
 private final class ModelFileTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let file: ModelFile
+    private let url: URL
+    private let expectedBytes: Int64
     private let partial: URL
     private let progress: @Sendable (Int64) -> Void
     private let lock = NSLock()
@@ -252,14 +378,19 @@ private final class ModelFileTransfer: NSObject, URLSessionDataDelegate, @unchec
     private var canceled = false
     private var lastProgress = Date.distantPast
 
-    init(file: ModelFile, partial: URL, progress: @escaping @Sendable (Int64) -> Void) { self.file = file; self.partial = partial; self.progress = progress }
+    init(url: URL, expectedBytes: Int64, partial: URL, progress: @escaping @Sendable (Int64) -> Void) {
+        self.url = url
+        self.expectedBytes = expectedBytes
+        self.partial = partial
+        self.progress = progress
+    }
     func run() async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock(); self.continuation = continuation
                 count = Int64((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                if count >= file.bytes { try? FileManager.default.removeItem(at: partial); count = 0 }
-                var request = URLRequest(url: file.url); request.timeoutInterval = 60
+                if count >= expectedBytes { try? FileManager.default.removeItem(at: partial); count = 0 }
+                var request = URLRequest(url: url); request.timeoutInterval = 60
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                 if count > 0 { request.setValue("bytes=\(count)-", forHTTPHeaderField: "Range") }
                 let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
@@ -284,14 +415,14 @@ private final class ModelFileTransfer: NSObject, URLSessionDataDelegate, @unchec
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         do {
-            guard count + Int64(data.count) <= file.bytes else { throw ModelError.integrity }
+            guard count + Int64(data.count) <= expectedBytes else { throw ModelError.integrity }
             try handle?.write(contentsOf: data); count += Int64(data.count)
             if Date().timeIntervalSince(lastProgress) > 0.1 { progress(count); lastProgress = Date() }
         } catch { dataTask.cancel(); finish(error) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error { finish((error as? URLError)?.code == .cancelled ? CancellationError() : error) }
-        else { finish(count == file.bytes ? nil : ModelError.network) }
+        else { finish(count == expectedBytes ? nil : ModelError.network) }
     }
     private func finish(_ error: Error?) {
         lock.lock(); let pending = continuation; continuation = nil; lock.unlock()
