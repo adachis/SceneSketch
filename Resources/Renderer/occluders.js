@@ -1,6 +1,6 @@
 import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
-import { clampInsideRoom, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
+import { clampInsideRoom, isBehindForeground, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
 import { isTransparentOrGlassMesh } from './normalize.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -399,6 +399,10 @@ export function resolveCameraAndHideOccluders({
 
   const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
   const isCar = setSpec?.id === 'set.car_interior';
+  const foreground = camSpec?.side_intent === 'over_shoulder'
+    ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
+  const background = foreground && typeof camSpec.look_at === 'string'
+    ? castList.find((entry) => entry.id === camSpec.look_at.split('.')[0]) : null;
   const origPos = finalCam.position.clone();
   const target = finalCam.target.clone();
 
@@ -449,6 +453,10 @@ export function resolveCameraAndHideOccluders({
             candPos = clampInsideRoom(candPos, setSpec, 0.12, true);
           } else if (!isCar && setSpec?.interior) {
             candPos = clampInsideRoom(candPos, setSpec, 0.28);
+          }
+          if (background && !isBehindForeground(candPos, foreground.headWorld, background.headWorld)) continue;
+          if (camSpec?.frame_action && !setSpec?.interior) {
+            candPos = clampInsideRoom(candPos, { ...setSpec, interior: true }, 0.06);
           }
           camera.position.copy(candPos);
           camera.lookAt(target);

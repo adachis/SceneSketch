@@ -30,7 +30,7 @@ enum SceneLayoutRules {
         return .object(look)
     }
 
-    static func setCandidates(heading: String, location: String, catalog: Scene3DCatalog) -> [CatalogSetInfo] {
+    static func setCandidates(heading: String, location: String, action: String = "", catalog: Scene3DCatalog) -> [CatalogSetInfo] {
         let text = (heading + " " + location).lowercased()
         let primary = heading.lowercased().split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
         let interior: Bool? = matches(#"^\s*int\b"#, primary) ? true : matches(#"^\s*ext\b"#, primary) ? false : nil
@@ -58,6 +58,8 @@ enum SceneLayoutRules {
         }
         if interior != false && matches(#"\b(?:house|home|apartment|cottage)\b"#, text) {
             let residential = pool.filter { ["set.living_room", "set.kitchen", "set.bedroom_small"].contains($0.id) }
+            if matches(#"\b(?:kitchen|dining room|across the table|at the table)\b"#, action.lowercased()),
+               let kitchen = residential.first(where: { $0.id == "set.kitchen" }) { return [kitchen] }
             if !residential.isEmpty { return residential }
         }
         let likely = Scene3DHelper.bestMatchingSet(for: text, in: pool)
@@ -100,7 +102,7 @@ enum SceneLayoutRules {
         let name = NSRegularExpression.escapedPattern(for: character.lowercased())
         let named = "\\b" + name + #"\b[^.!?]{0,55}"#
         let matchesSpot: [(String, String)] = [
-            (named + #"\b(?:drives?|steers?|(?:in|from|at) the driver['’]s seat)\b"#, "driver_seat"),
+            (#"\b(?:drives?|steers?|behind the wheel|(?:in|from|at) the driver['’]s seat)\b"#, "driver_seat"),
             (named + #"\b(?:in|from|at) the passenger seat\b"#, "passenger_seat"),
             (named + #"\b(?:in|from|at) the (?:rear|back) seat\b"#, "rear_left"),
             (named + #"\b(?:at|leans? (?:out|from|over|against)|peers? (?:through|out)) (?:of )?(?:the |her |his )?(?:bedroom )?window\b"#, "window_1"),
@@ -111,7 +113,35 @@ enum SceneLayoutRules {
     }
 
     static func isSeated(_ action: String) -> Bool {
-        matches(#"\b(?:sits?|sitting|seated|takes? (?:a|his|her) seat|drives?|driver['’]s seat|passenger seat)\b"#, action)
+        matches(#"\b(?:sits?|sitting|seated|takes? (?:a|his|her|their) seat|drives?|driver['’]s seat|passenger seat|(?:rear|back) seat|behind the wheel|(?:on|onto) (?:the|a|his|her) (?:couch|sofa|armchair|bench|stool)|(?:at|on) (?:the|a) bar stool|at the bar(?! counter))\b"#, action)
+    }
+
+    struct CameraCue {
+        let size: CameraShot
+        let anchor: Int
+        let target: Int?
+        let explicit: Bool
+    }
+
+    static func cameraCue(in action: String, names: [String]) -> CameraCue? {
+        let text = action.lowercased()
+        let patterns = names.map { namePattern($0, among: names) }
+        for index in patterns.indices {
+            let name = patterns[index]
+            let pov = "(?:" + name + #"['’]s (?:eyes|point of view|pov|binoculars)|\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name + ")"
+            if matches(pov, text) { return .init(size: .pov, anchor: index, target: nil, explicit: true) }
+            if matches(#"\b(?:over|behind|past)\s+"# + name + #"['’]s shoulder\b"#, text) {
+                return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
+            }
+        }
+        for index in patterns.indices {
+            for target in patterns.indices where target != index {
+                if matches(patterns[index] + #"\s*(?:\([^()]*\)\s*)?\s+(?:watches|observes|looks at)\s+(?:the )?"# + patterns[target], text) {
+                    return .init(size: .shoulder, anchor: index, target: target, explicit: false)
+                }
+            }
+        }
+        return nil
     }
 
     struct PropMention {
@@ -142,6 +172,8 @@ enum SceneLayoutRules {
             (#"small box(?:es)?|box(?:es)?"#, "prop.box_small"),
             (#"sacks?"#, "prop.sack"),
             (#"sodas?"#, "prop.soda"),
+            (#"whiskey cartons?"#, "prop.whiskey_carton"),
+            (#"backpacks?|rucksacks?"#, "prop.backpack"),
         ]
         let substitutions: [(String, String, String)] = [
             (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
@@ -153,6 +185,7 @@ enum SceneLayoutRules {
         let available = Dictionary(uniqueKeysWithValues: catalog.filter(\.isHoldable).map { ($0.id, $0) })
         let active = lower.replacingOccurrences(of: release, with: " ", options: .regularExpression)
         let handled = matches(handling, active)
+            || matches(#"\b(?:shines?|shining)\b|\bthrough (?:a pair of )?binoculars\b|\bwear\w* (?:[\w-]+ ){0,3}(?:backpack|rucksack)\b"#, active)
         // Keep longer catalog names ahead of their generic aliases.
         var candidates: [(range: NSRange, mention: PropMention)] = []
         func collect(_ pattern: String, _ mention: PropMention) {
@@ -178,12 +211,14 @@ enum SceneLayoutRules {
         }) where !taken.contains(where: { NSIntersectionRange($0, candidate.range).length != 0 }) {
             let prefix = activeText.substring(to: candidate.range.location)
             let incidental = matches(#"\b(?:beside|near|by|wearing|studying|looking at) (?:[\w-]+ ){0,3}$"#, prefix)
-            if !incidental && seen.insert(candidate.mention.id).inserted {
+            let wearable = candidate.mention.id == "prop.backpack" && matches(#"\bwear\w* (?:[\w-]+ ){0,3}$"#, prefix)
+            if (!incidental || wearable) && seen.insert(candidate.mention.id).inserted {
                 mentions.append(candidate.mention)
             }
             taken.append(candidate.range)
         }
-        return (mentions, handled || releases)
+        let descriptor = !mentions.isEmpty && matches(#"^\s*\([^()]*\)\s*$"#, active)
+        return (mentions, handled || releases || descriptor)
     }
 
     static func namePattern(_ name: String, among names: [String]) -> String {

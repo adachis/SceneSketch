@@ -230,6 +230,37 @@ enum SceneLayoutChecks {
                    SceneLayoutRules.heldProps(in: owned[1], catalog: catalog.props).mentions.isEmpty,
                    "The named object of an action doesn't inherit the actor's props")
 
+        let viewpoint = SceneLayoutRules.cameraCue(in: "Through Rivera's binoculars toward the beach.",
+                                                  names: ["Officer Rivera", "Kim"])
+        let shoulder = SceneLayoutRules.cameraCue(in: "Reverse over Kim’s shoulder.",
+                                                  names: ["Officer Rivera", "Kim"])
+        let observer = SceneLayoutRules.cameraCue(in: "Kim watches Rivera leave.", names: ["Officer Rivera", "Kim"])
+        try expect(viewpoint?.size == .pov && viewpoint?.anchor == 0 &&
+                   shoulder?.size == .shoulder && shoulder?.anchor == 1 &&
+                   observer?.size == .shoulder && observer?.target == 0 && observer?.explicit == false,
+                   "POV and shoulder cues identify the foreground actor and use short names")
+        try expect(SceneLayoutRules.isSeated("she is behind the wheel") &&
+                   SceneLayoutRules.isSeated("he waits on the couch") &&
+                   SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
+                   .first?.id.hasPrefix("stool") == true,
+                   "Seat cues narrow poses and points to a physical seat")
+
+        guard let trail = catalog.set(for: "set.forest_trail") else { throw SceneLayoutError.unavailableCatalog }
+        func actor(_ id: String, _ point: SIMD3<Double>, _ relation: [String: JSONValue] = [:]) -> JSONValue {
+            .object(["id": .string(id), "at": SceneLayoutBlocking.at(point)].merging(relation) { _, new in new })
+        }
+        var moving = [actor("leader", .zero, ["moving_toward": .string("trail_clearing")]),
+                      actor("follower", SIMD3(0, 0, 3), ["follows": .string("leader")]),
+                      actor("runner", SIMD3(1, 0, 1), ["flees_from": .string("leader")])]
+        SceneLayoutBlocking.resolve(in: &moving, set: trail, locked: ["leader"])
+        let leadPosition = SceneLayoutBlocking.position(moving[0]["at"], in: trail.spots ?? [])
+        let followPosition = SceneLayoutBlocking.position(moving[1]["at"], in: trail.spots ?? [])
+        let runnerPosition = SceneLayoutBlocking.position(moving[2]["at"], in: trail.spots ?? [])
+        try expect(leadPosition == .zero && (followPosition?.z ?? 0) > 1 &&
+                   (followPosition?.z ?? 0) < 1.5 && moving[0]["facing"] == moving[1]["facing"] &&
+                   hypot(runnerPosition?.x ?? 0, runnerPosition?.z ?? 0) > 2,
+                   "Follow spacing and shared facing, fleeing separation, and stationary leader position")
+
         let knownSets = ["INT. BEDROOM": "bedroom_small", "INT. KITCHEN": "kitchen", "INT. LIVING ROOM": "living_room",
                          "INT. SHERIFF'S OFFICE": "office", "INT. HOSPITAL CORRIDOR": "hospital_corridor",
                          "EXT. BACK YARD": "back_yard", "EXT. STREET": "street", "EXT. WOODS": "forest_trail",

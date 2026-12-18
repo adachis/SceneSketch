@@ -264,8 +264,8 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       const dist = Math.hypot(a.position.x - b.position.x, a.position.z - b.position.z);
       if (gridPos(dist) >= gridPos(MIN_CAST_SEPARATION_M)) continue;
 
-      const aPinned = Boolean(a.spec?.pinned);
-      const bPinned = Boolean(b.spec?.pinned);
+      const aPinned = Boolean(a.spec?.pinned || a.spec?.layout_lock);
+      const bPinned = Boolean(b.spec?.pinned || b.spec?.layout_lock);
       let mover = null;
       let anchor = null;
       if (aPinned && !bPinned) {
@@ -294,7 +294,7 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
   // Also check cast-furniture intersection for non-pinned, non-car cast.
   if (!isCar && furnitureBoxes.length) {
     for (const entry of castList) {
-      if (entry.spec?.pinned || needMove.has(entry.id)) continue;
+      if (entry.spec?.pinned || entry.spec?.layout_lock || needMove.has(entry.id)) continue;
       const exempt = exemptByCast.get(entry.id) || new Set();
       const cBox = getCastCollisionBoxAt(entry, entry.position);
       for (const fb of furnitureBoxes) {

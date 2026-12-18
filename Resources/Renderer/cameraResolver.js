@@ -900,7 +900,14 @@ function boxOverlapRatio(a, b) {
   return iArea / Math.max(1e-6, Math.min(areaA, areaB));
 }
 
-function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect, allCast = [] }) {
+export function isBehindForeground(camera, foreground, background) {
+  const toward = background.clone().sub(foreground).setY(0).normalize();
+  const from = camera.clone().sub(foreground).setY(0);
+  return from.length() <= 3.2 && from.normalize().dot(toward) < -0.05
+    && camera.distanceTo(foreground) + 0.1 < camera.distanceTo(background);
+}
+
+function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect, allCast = [], exactSide = false }) {
   const fgHead = (fgEntry.headWorld || fgEntry.position.clone().add(new THREE.Vector3(0, 1.45, 0))).clone();
   const bgHead = (bgEntry.headWorld || bgEntry.position.clone().add(new THREE.Vector3(0, 1.45, 0))).clone();
   const fgBox = estimateCastBox(fgEntry);
@@ -918,6 +925,7 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
   const isCar = setSpec?.id === 'set.car_interior';
   const sep = fgHead.distanceTo(bgHead);
   const dists = isCar ? [0.95, 1.15] : (gridPos(sep) < gridPos(1.1) ? [0.95, 1.18, 1.45, 1.75] : [1.15, 1.40, 1.70, 2.05]);
+  if (exactSide) dists.unshift(0.65, 0.8);
   const azList = gridPos(sep) < gridPos(1.1) ? [42, 54, 66, 78, 86] : [28, 38, 48, 60, 72, 84];
   const lensList = [baseLens, 38, 30, 26];
   const heightDiff = Math.abs(fgHead.y - bgHead.y);
@@ -952,6 +960,7 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
               candPos = clampInsideRoom(candPos, setSpec, 0.28);
             }
             if (gridPos(candPos.distanceTo(fgHead)) < gridPos(0.60)) continue;
+            if (exactSide && !isBehindForeground(candPos, fgHead, bgHead)) continue;
 
             const camToBg = bgHead.clone().sub(candPos);
             camToBg.y = 0;
@@ -1053,7 +1062,7 @@ function getCastRequiredBox(entry, shotLower, castCount) {
   );
 }
 
-function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = null) {
+function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = null, frameAction = false) {
   cam.updateMatrixWorld(true);
   const isTight = shotLower === 'close-up' || shotLower === 'medium close-up' || shotLower === 'extreme close-up';
   const isOts = shotLower === 'over the shoulder';
@@ -1101,7 +1110,11 @@ function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = n
         // Secondary cast near the primary subject shouldn't sit just outside the bottom/side frustum edge.
         const hp = headPt.clone().project(cam);
         if (gridScore(Math.abs(hp.x)) > gridScore(0.98) || gridScore(Math.abs(hp.y)) > gridScore(0.98)) {
-          if (gridPos(distClose) > 0 && gridPos(headCam.length()) < gridPos(2.2)) return false;
+          if (frameAction) {
+            const partial = projectBoxNdc(estimateCastBox(c), cam);
+            if (!partial.inFront || partial.minX >= 0.96 || partial.maxX <= -0.96 ||
+                partial.minY >= 0.96 || partial.maxY <= -0.96) return false;
+          } else if (gridPos(distClose) > 0 && gridPos(headCam.length()) < gridPos(2.2)) return false;
         }
       }
       continue;
@@ -1128,6 +1141,12 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   if (shotLower === 'pov') return { position, target, fov };
 
   const fgBehindId = spec.from?.behind || null;
+  const frameAction = spec.frame_action === true;
+  const otsForeground = spec.side_intent === 'over_shoulder' ? castMap.get(fgBehindId) : null;
+  const otsBackground = otsForeground && typeof spec.look_at === 'string'
+    ? castMap.get(spec.look_at.split('.')[0]) : null;
+  const respectsSide = (candidate) => !otsBackground
+    || isBehindForeground(candidate, otsForeground.headWorld, otsBackground.headWorld);
   const primaryIds = new Set();
   if (anchorSubject) primaryIds.add(anchorSubject.id);
   if (typeof spec.look_at === 'string' && !spec.look_at.startsWith('spot:')) {
@@ -1139,7 +1158,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   const testCam = new THREE.PerspectiveCamera(fov, aspect, 0.05, 60);
   testCam.position.copy(position);
   testCam.lookAt(target);
-  if (isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) {
+  if (respectsSide(position) && isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId, frameAction)) {
     return { position, target, fov };
   }
 
@@ -1156,7 +1175,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
     }
   }
 
-  const frameList = (isTight && !anyBehind && castList.some((c) => primaryIds.has(c.id)))
+  const frameList = (!frameAction && isTight && !anyBehind && castList.some((c) => primaryIds.has(c.id)))
     ? castList.filter((c) => primaryIds.has(c.id) || (c.headWorld && gridPos(c.headWorld.distanceTo((anchorSubject || castList[0]).headWorld || new THREE.Vector3())) < gridPos(1.5)))
     : castList;
 
@@ -1234,9 +1253,10 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
                 if (setSpec.id === 'set.bar' && gridPos(candPos.z) < gridPos(-2.05)) continue;
               }
 
+              if (!respectsSide(candPos)) continue;
               testCam.position.copy(candPos);
               testCam.lookAt(candTarget);
-              if (!isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) continue;
+              if (!isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId, frameAction)) continue;
 
               const score =
                 (candFov - fov) * 0.04 +
@@ -1276,7 +1296,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
         for (const candTarget of [allCentroid.clone(), allCentroid.clone().setY(1.15)]) {
           testCam.position.copy(candPos);
           testCam.lookAt(candTarget);
-          if (isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) {
+          if (respectsSide(position) && isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId, frameAction)) {
             return { position: candPos, target: candTarget, fov: candFov };
           }
         }
@@ -1350,6 +1370,23 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   const lookAt = spec.look_at ?? spec.target;
   const target = resolveLookAtPoint(lookAt, safeCastMap, setSpec);
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
+  if (!isPinned && spec.side_intent === 'pov' && anchorSubject && !Array.isArray(from.position)) {
+    const eye = anchorSubject.eyeCenterWorld || anchorSubject.headWorld;
+    if (eye) {
+      const yaw = (anchorSubject.yaw ?? anchorSubject.baseYaw ?? 0) * DEG2RAD;
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      const position = eye.clone().addScaledVector(forward, 0.055);
+      if (setSpec?.interior) position.copy(clampInsideRoom(position, setSpec, 0.03, true));
+      if (typeof lookAt === 'string' && lookAt.startsWith('spot:')) {
+        const opening = setSpec?.openings?.find((entry) => entry.id === lookAt.slice(5));
+        if (opening?.position) target.set(...opening.position);
+      } else if (!lookAt || lookAt === `${anchorSubject.id}.head`) {
+        target.copy(position).addScaledVector(forward, 4);
+      }
+      return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
+        ...cameraSide(position, spec, safeCastMap, setSpec) };
+    }
+  }
 
   const openingInfo = isThrough ? resolveOpeningInfo(anchorSubject, setSpec) : null;
   if (!isPinned && isThrough && ['wide', 'medium', 'over the shoulder'].includes(shotLower)) {
@@ -1445,6 +1482,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           setSpec,
           aspect,
           allCast: Array.from(safeCastMap.values()),
+          exactSide: spec.side_intent === 'over_shoulder',
         });
         if (ots) {
           position.copy(ots.position);
@@ -1601,6 +1639,10 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     }
   }
 
+  if (spec.frame_action && !isPinned && !setSpec?.interior) {
+    // Exterior locations with building facades still define which side is outdoors.
+    position.copy(clampInsideRoom(position, { ...setSpec, interior: true }, 0.06));
+  }
   return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
     ...cameraSide(position, spec, safeCastMap, setSpec) };
 }

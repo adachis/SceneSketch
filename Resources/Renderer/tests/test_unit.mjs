@@ -87,6 +87,45 @@ const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js')
 const { removeCastMember } = await import('../editor.js');
 const { SceneSketchRenderer } = await import('../renderer.js');
 
+// Generated blocking keeps its marks and resolves first-person and action coverage.
+{
+  const { settleCastPositions } = await import('../settle.js');
+  const setSpec = { id: 'set.test', interior: true, size: [6, 3, 6], walls: [],
+    spots: [{ id: 'window', position: [0, 1, -3] }],
+    openings: [{ id: 'window', position: [0, 1.25, -3] }] };
+  const scene = normalizeScene({ cast: [
+    { id: 'viewer', at: { position: [0, 0, 0] }, layout_lock: true },
+    { id: 'actor', at: { position: [0.2, 0, 0] } },
+  ] });
+  const viewer = { id: 'viewer', spec: scene.cast[0], position: new THREE.Vector3(0, 0, 0),
+    headWorld: new THREE.Vector3(0, 1.6, 0), yaw: 0 };
+  const actor = { id: 'actor', spec: scene.cast[1], position: new THREE.Vector3(0.2, 0, 0),
+    headWorld: new THREE.Vector3(0.2, 1.5, 0), yaw: 0 };
+  settleCastPositions([viewer, actor], setSpec);
+  assert.deepEqual(viewer.position.toArray(), [0, 0, 0]);
+  assert.ok(actor.position.distanceTo(viewer.position) > 0.55);
+
+  const castMap = new Map([['viewer', viewer], ['actor', actor]]);
+  const pov = resolveCamera({ shot: 'POV', side_intent: 'pov', from: { behind: 'viewer' },
+    look_at: 'spot:window' }, castMap, setSpec);
+  assert.ok(pov.position.distanceTo(viewer.headWorld) < 0.07);
+  assert.deepEqual(pov.target.toArray(), [0, 1.25, -3]);
+
+  actor.position.set(2, 0, 0);
+  actor.headWorld.set(2, 1.5, 0);
+  const group = resolveCamera({ shot: 'medium', frame_action: true,
+    from: { front: 'viewer', distance: 2.6 }, look_at: 'viewer.head' }, castMap, setSpec);
+  const camera = new THREE.PerspectiveCamera(group.fov, 16 / 9, 0.05, 60);
+  camera.position.copy(group.position);
+  camera.lookAt(group.target);
+  camera.updateMatrixWorld(true);
+  for (const person of castMap.values()) {
+    const point = person.headWorld.clone().project(camera);
+    assert.ok(Math.abs(point.x) < 1 && Math.abs(point.y) < 1 && Math.abs(point.z) < 1);
+  }
+  console.log('PASS: generated marks, eye position, named opening aim, and action framing');
+}
+
 // --- Fix 6: Pinned camera test (reviewer script + OTS + behind-subject) ---
 {
   const setSpec = {

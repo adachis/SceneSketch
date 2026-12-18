@@ -204,7 +204,9 @@ function normalizeCamera(rawCam, warnings) {
   if (pinned !== undefined) {
     out.pinned = Boolean(pinned);
   }
-  if (ownProp(rawCam, 'side_intent') === 'pov') out.side_intent = 'pov';
+  const sideIntent = ownProp(rawCam, 'side_intent');
+  if (sideIntent === 'pov' || sideIntent === 'over_shoulder') out.side_intent = sideIntent;
+  if (ownProp(rawCam, 'frame_action') === true) out.frame_action = true;
   if (ownProp(rawCam, 'inside_vehicle') === true) out.inside_vehicle = true;
   const outsideOpening = ownProp(rawCam, 'outside_opening');
   if (typeof outsideOpening === 'string' && outsideOpening) out.outside_opening = outsideOpening;
@@ -384,6 +386,7 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
     if (rawPinned !== undefined) {
       member.pinned = Boolean(rawPinned);
     }
+    if (ownProp(rawMember, 'layout_lock') === true) member.layout_lock = true;
     normalizedCast.push(member);
   }
 
