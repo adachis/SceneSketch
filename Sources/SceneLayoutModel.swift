@@ -15,6 +15,7 @@ enum SceneLayoutModel {
     // container's serialized access, and every forward pass forks its input.
     final class PromptCache: @unchecked Sendable {
         private var snapshots = [Snapshot?](repeating: nil, count: 3)
+        fileprivate var castMenus: (LayoutPromptContext, SharedMenus)?
 
         private struct Snapshot {
             let body: String
@@ -55,6 +56,61 @@ enum SceneLayoutModel {
         }
     }
 
+    fileprivate struct SharedMenus {
+        private struct Menu {
+            var options: [String] = []
+            var labels: [String: String] = [:]
+
+            mutating func add(_ candidates: [String], labels newLabels: [String: String]) {
+                for candidate in candidates where labels[candidate] == nil {
+                    options.append(candidate)
+                    labels[candidate] = newLabels[candidate] ?? candidate
+                }
+            }
+        }
+
+        let text: String
+        private let codes: [String: [String: [Int]]]
+
+        init(_ slots: [LayoutSlot]) {
+            var names: [String] = []
+            var menus: [String: Menu] = [:]
+            func add(_ name: String, _ options: [String], _ slot: LayoutSlot) {
+                if menus[name] == nil { names.append(name) }
+                menus[name, default: Menu()].add(options, labels: slot.labels)
+            }
+            for slot in slots {
+                guard let name = slot.sharedMenu else { continue }
+                if slot.selector == nil {
+                    add(name, slot.options, slot)
+                } else {
+                    for answer in slot.optionsByAnswer.keys.sorted() {
+                        add(Self.variant(name, answer), slot.optionsByAnswer[answer] ?? [], slot)
+                    }
+                }
+            }
+            var codebooks: [String: [String: [Int]]] = [:]
+            text = names.compactMap { name in
+                guard let menu = menus[name] else { return nil }
+                let entries = menu.options.enumerated().map { index, option in
+                    let digits = code(for: index, count: menu.options.count)
+                    codebooks[name, default: [:]][option] = digits
+                    return "\(codeLabel(digits))=\(menu.labels[option] ?? option)"
+                }
+                return name + ": " + entries.joined(separator: "  ")
+            }.joined(separator: "\n")
+            codes = codebooks
+        }
+
+        static func variant(_ name: String, _ answer: String) -> String { name + " (" + answer + ")" }
+
+        func codebook(for slot: LayoutSlot, after selected: [String: String]) -> [String: [Int]]? {
+            guard let name = slot.sharedMenu else { return nil }
+            let variant = slot.selector.flatMap { selected[$0] }
+            return codes[variant.map { Self.variant(name, $0) } ?? name]
+        }
+    }
+
     @TaskLocal static var promptCache: PromptCache?
 
     private static let instructions = """
@@ -90,6 +146,10 @@ enum SceneLayoutModel {
             defer { remaining /= alphabet.count }
             return remaining % alphabet.count
         }.reversed()
+    }
+
+    private static func codeLabel(_ digits: [Int]) -> String {
+        digits.map { String(alphabet[$0]) }.joined(separator: " ")
     }
 
     static func validateMenus(_ slots: [LayoutSlot]) throws {
@@ -157,6 +217,8 @@ enum SceneLayoutModel {
         return try await container.perform { model in
             let letters = try optionTokens(model)
             if let scope = LayoutPromptContext.current, let cache = promptCache {
+                let menus = SharedMenus(slots.flatMap { $0 })
+                cache.castMenus = (scope, menus)
                 var answers: [[String]] = []
                 for (group, menu) in zip(groups, slots) {
                     try Task.checkCancellation()
@@ -165,7 +227,7 @@ enum SceneLayoutModel {
                         continue
                     }
                     answers.append(try await chooseScoped(model: model, scope: scope, cache: cache, question: group.context,
-                                                          slots: menu, letters: letters))
+                                                          slots: menu, letters: letters, shared: menus))
                     LayoutInferenceMetrics.current?.recordCharacter(turns: 1)
                 }
                 return answers
@@ -218,28 +280,35 @@ enum SceneLayoutModel {
     }
 
     private static func chooseScoped(model: ModelContext, scope: LayoutPromptContext, cache: PromptCache,
-                                     question: String, slots: [LayoutSlot], letters: [Int]) async throws -> [String] {
-        let shot = scope.scene + "\n" + scope.shot
-        let body = shot + "\n\n" + question + "\n" + questions(slots)
+                                     question: String, slots: [LayoutSlot], letters: [Int],
+                                     shared: SharedMenus? = nil) async throws -> [String] {
+        let turnMenus = cache.castMenus.flatMap { $0.0 == scope ? $0.1.text : nil }
+        let menuText = turnMenus.flatMap { $0.isEmpty ? nil : "\nCandidate menus:\n" + $0 } ?? ""
+        let shot = scope.scene + menuText + "\n" + scope.shot
+        let body = shot + "\n\n" + question + "\n" + questions(slots, shared: shared != nil)
         let prompt = try await chatTokens(model: model, system: instructions, body: body)
             + model.tokenizer.encode(text: usesSingleAnswerMenu(slots) ? "Answer:" : "Answers:", addSpecialTokens: false)
         let prefix = try await cache.prefix(model: model, prompt: prompt, bodies: ["", scope.scene, shot])
-        return try decode(model: model, slots: slots, letters: letters, prompt: prompt, prefix: prefix)
+        return try decode(model: model, slots: slots, letters: letters, prompt: prompt, prefix: prefix, shared: shared)
     }
 
-    private static func questions(_ slots: [LayoutSlot]) -> String {
-        if let slot = slots.first, usesSingleAnswerMenu(slots) {
+    private static func questions(_ slots: [LayoutSlot], shared: Bool = false) -> String {
+        if let slot = slots.first, usesSingleAnswerMenu(slots), !shared {
             let menu = zip(alphabet, slot.options).map { "\($0). \(slot.labels[$1] ?? $1)" }.joined(separator: "\n")
             return slot.name + "\n" + menu
         }
         func menu(_ options: [String], _ slot: LayoutSlot) -> String {
             options.enumerated().map { index, value in
-                let label = code(for: index, count: options.count).map { String(alphabet[$0]) }.joined(separator: " ")
+                let label = codeLabel(code(for: index, count: options.count))
                 return "\(label)=\(slot.labels[value] ?? value)"
             }.joined(separator: "  ")
         }
         let indices = Dictionary(uniqueKeysWithValues: slots.enumerated().map { ($0.element.name, $0.offset + 1) })
         let questions = slots.enumerated().map { index, slot in
+            if shared, let name = slot.sharedMenu {
+                let condition = slot.selector.map { _ in " for the chosen posture" } ?? ""
+                return "\(index + 1). \(slot.name) (\(name) menu\(condition))"
+            }
             if let selector = slot.selector, let parent = indices[selector] {
                 let alternatives = slot.optionsByAnswer.keys.sorted().map { answer in
                     "If answer \(parent) is \(answer): \(menu(slot.optionsByAnswer[answer] ?? [], slot))"
@@ -265,7 +334,7 @@ enum SceneLayoutModel {
     }
 
     private static func decode(model: ModelContext, slots: [LayoutSlot], letters: [Int],
-                               prompt: [Int], prefix: PromptPrefix?) throws -> [String] {
+                               prompt: [Int], prefix: PromptPrefix?, shared: SharedMenus? = nil) throws -> [String] {
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
         var state = prefix?.state
         var pending = Array(prompt.dropFirst(prefix?.length ?? 0))
@@ -281,7 +350,15 @@ enum SceneLayoutModel {
             }
             let options = slot.options(after: selected)
             guard !options.isEmpty else { throw SceneLayoutError.invalidChoices }
-            let codes = options.indices.map { code(for: $0, count: options.count) }
+            let codes: [[Int]]
+            if let book = shared?.codebook(for: slot, after: selected) {
+                codes = try options.map { option in
+                    guard let digits = book[option] else { throw SceneLayoutError.invalidChoices }
+                    return digits
+                }
+            } else {
+                codes = options.indices.map { code(for: $0, count: options.count) }
+            }
             var remaining = Array(options.indices)
             for place in codes[0].indices {
                 try Task.checkCancellation()

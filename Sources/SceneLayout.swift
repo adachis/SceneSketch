@@ -5,6 +5,7 @@ struct LayoutSlot: Sendable {
     let name: String
     let options: [String]
     var labels: [String: String] = [:]
+    var sharedMenu: String?
     var selector: String? = nil
     var optionsByAnswer: [String: [String]] = [:]
 
@@ -44,6 +45,7 @@ struct LayoutQuestionGroup: Sendable {
                 guard options.count != 1 else { return nil }
                 var resolved = LayoutSlot(slot.name, options)
                 resolved.labels = slot.labels
+                resolved.sharedMenu = slot.sharedMenu.map { $0 + " (" + answer + ")" }
                 return resolved
             }
             return slot.selector != nil || slot.options.count != 1 ? slot : nil
@@ -87,7 +89,8 @@ extension SceneLayoutChoosing {
     }
 }
 
-struct LayoutPromptContext: Sendable {
+struct LayoutPromptContext: Equatable, Sendable {
+    let shotID: UUID
     let scene: String
     let shot: String
 
@@ -306,7 +309,7 @@ struct SceneLayout: Sendable {
                         }
                         return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
                     })
-                    let promptContext = LayoutPromptContext(scene: sceneContext, shot: "First shot: " + String(firstAction.prefix(900)))
+                    let promptContext = LayoutPromptContext(shotID: frame.id, scene: sceneContext, shot: "First shot: " + String(firstAction.prefix(900)))
                     let values = try await LayoutPromptContext.$current.withValue(promptContext) {
                         try await choices(context: task, slots: [slot], scratchpad: false,
                                           question: outsideLookingIn ? "Choose a set. Consider showing the interior through an exterior opening." : "Choose a set.")
@@ -339,7 +342,7 @@ struct SceneLayout: Sendable {
                 }
                 let cast = characters.enumerated().map { "person_\($0.offset + 1): \($0.element.name)" }.joined(separator: ", ")
                 let spots = (set.spots ?? []).map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
-                let promptContext = LayoutPromptContext(scene: sceneContext + "\nSet: \(set.name)\nSpots: \(spots)",
+                let promptContext = LayoutPromptContext(shotID: frame.id, scene: sceneContext + "\nSet: \(set.name)\nSpots: \(spots)",
                                                         shot: "People: \(cast)\nShot: \(String(action.prefix(1100)))")
                 let shot = try await LayoutPromptContext.$current.withValue(promptContext) {
                     try await layoutShot(

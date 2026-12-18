@@ -96,6 +96,7 @@ extension SceneLayout {
 
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?",
                 (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue))
+            posture.sharedMenu = "Posture"
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
                 "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
@@ -110,6 +111,7 @@ extension SceneLayout {
                 .filter { seenProps.insert($0).inserted }
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
                 silent ? [previousProps.first ?? "none"] : ["none"] + Array(candidates.prefix(8)))
+            held.sharedMenu = "Held prop"
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }.map { ($0.id, $0.displayName) })
             held.labels["none"] = "empty hands"
             var optionsByPosture: [String: [String]] = [:]
@@ -135,6 +137,7 @@ extension SceneLayout {
                 optionsByPosture[stance.rawValue] = (silent ? earlier.map { [$0] } : nil) ?? Array(options.prefix(10))
             }
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
+            pose.sharedMenu = "Pose"
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
             var facingOptions = [facingHint].compactMap { $0 } + ["camera", "away_from_camera"] + others.map { codes[$0] } +
@@ -147,6 +150,7 @@ extension SceneLayout {
                 facingOptions = [facingOptions.contains(previous) ? previous : "camera"]
             }
             var facing = LayoutSlot("Whom or what does \(label) face?", facingOptions)
+            facing.sharedMenu = "Facing"
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
             facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
@@ -181,6 +185,7 @@ extension SceneLayout {
                 if escapes { possibleMovement.append(.fleeing) }
             }
             var movement = LayoutSlot("How does \(label) travel in this shot?", possibleMovement.map(\.rawValue))
+            movement.sharedMenu = "Travel"
             movement.labels = [
                 "staying": "same location, including sitting, standing up, gestures, turns, and riding or driving",
                 "arriving": "physically enters this location",
