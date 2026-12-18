@@ -380,7 +380,9 @@ function measurePostHideCoverage(camera, castList, candidates, walls) {
 function inActionFrame(entry, camera, tight) {
   const center = entry.headWorld || entry.position;
   const projected = center.clone().project(camera);
-  if (gridScore(Math.abs(projected.x)) < gridScore(0.96) && Math.abs(projected.y) < 0.96 && Math.abs(projected.z) < 1) return true;
+  if (gridScore(Math.abs(projected.x)) < gridScore(0.96)
+      && gridScore(Math.abs(projected.y)) < gridScore(0.96)
+      && gridScore(Math.abs(projected.z)) < gridScore(1)) return true;
   if (!tight || !entry.bounds) return false;
   const matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   return new THREE.Frustum().setFromProjectionMatrix(matrix).intersectsBox(entry.bounds);

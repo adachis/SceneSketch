@@ -127,3 +127,31 @@ test('geometry clearance walks the exact position grid', () => {
   assert.ok(result);
   assert.deepEqual(result.toArray(), result.toArray().map(value => Math.round(value * 1e4) / 1e4));
 });
+
+for (const [axis, edge] of [['y', 0.96], ['z', 1]]) {
+  test(`action framing treats sub-grid differences at the ${axis} edge consistently`, () => {
+    function recover(coordinate) {
+      const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.1, 8);
+      const target = new THREE.Vector3(0, 1.5, 0);
+      camera.position.set(0, 1.5, 6);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      const head = new THREE.Vector3();
+      head[axis] = coordinate;
+      head.unproject(camera);
+      const person = { ...actor('a'), headWorld: head, position: head.clone().setY(0) };
+      const original = camera.position.clone();
+      const finalCam = { position: original.clone(), target: target.clone(), fov: camera.fov };
+      resolveCameraAndHideOccluders({
+        camera, finalCam, camSpec: { shot: 'wide', frame_action: true, look_at: 'a.head' },
+        castList: [person], walls: [], setSpec: {
+          interior: true, size: [30, 12, 12], walls: [{ normal: [0, 0, -1], center: [0, 0, 6] }],
+        },
+      });
+      return finalCam.position.distanceTo(original) > 0.1;
+    }
+    assert.equal(recover(edge - 1e-7), true, 'the boundary grid cell triggers recovery from the inside');
+    assert.equal(recover(edge + 1e-7), true, 'the boundary grid cell triggers recovery from the outside');
+    assert.equal(recover(edge - 0.001), false, 'a clearly in-frame subject keeps the original camera');
+  });
+}
