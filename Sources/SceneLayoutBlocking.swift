@@ -70,10 +70,20 @@ enum SceneLayoutBlocking {
     }
 
     static func position(_ placement: JSONValue?, in spots: [CatalogSpotInfo]) -> SIMD3<Double>? {
-        let point = placement?["position"]?.arrayValue?.compactMap(\.doubleValue)
-            ?? spots.first { $0.id == placement?["spot"]?.stringValue }?.position
-        guard let point, point.count == 3 else { return nil }
-        return SIMD3(point[0], point[1], point[2])
+        if let point = placement?["position"]?.arrayValue?.compactMap(\.doubleValue), point.count == 3 {
+            return SIMD3(point[0], point[1], point[2])
+        }
+        guard let spot = spots.first(where: { $0.id == placement?["spot"]?.stringValue }) else { return nil }
+        let side = placement?["side"]?.stringValue
+        let support = side == "inside" ? spot.inside : side == "outside" ? spot.outside : nil
+        guard let point = support?.position ?? spot.position, point.count == 3 else { return nil }
+        var world = SIMD3(point[0], point[1], point[2])
+        if let offset = placement?["offset"]?.arrayValue?.compactMap(\.doubleValue), offset.count == 3 {
+            let yaw = (support?.yaw ?? spot.yaw ?? 0) * .pi / 180
+            world += SIMD3(offset[0] * cos(yaw) + offset[2] * sin(yaw), offset[1],
+                           -offset[0] * sin(yaw) + offset[2] * cos(yaw))
+        }
+        return world
     }
 
     static func at(_ point: SIMD3<Double>) -> JSONValue {

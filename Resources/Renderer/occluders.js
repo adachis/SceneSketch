@@ -1,6 +1,6 @@
 import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
-import { clampInsideRoom, isBehindForeground, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
+import { clampInsideRoom, isBehindForeground, fovDegToLensMm, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
 import { isTransparentOrGlassMesh } from './normalize.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -376,6 +376,109 @@ function measurePostHideCoverage(camera, castList, candidates, walls) {
   return out;
 }
 
+function inActionFrame(entry, camera, tight) {
+  const center = entry.headWorld || entry.position;
+  const projected = center.clone().project(camera);
+  if (Math.abs(projected.x) < 0.96 && Math.abs(projected.y) < 0.96 && Math.abs(projected.z) < 1) return true;
+  if (!tight || !entry.bounds) return false;
+  const matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+  return new THREE.Frustum().setFromProjectionMatrix(matrix).intersectsBox(entry.bounds);
+}
+
+function recoverActionVisibility({
+  camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden,
+}) {
+  const initial = { position: camera.position.clone(), target, fov: camera.fov };
+  const shot = String(camSpec.shot).toLowerCase();
+  const tight = shot.includes('close-up');
+  const primaryId = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
+  const primary = castList.find((entry) => entry.id === primaryId) || castList[0];
+  const anchor = castList.find((entry) => camSpec.from?.behind === entry.id && entry.spec?.facing?.through);
+  const groupAim = new THREE.Vector3();
+  for (const person of castList) groupAim.add(person.headWorld || person.position);
+  groupAim.divideScalar(castList.length);
+  const viewPoint = (person) => person.headWorld || person.position;
+
+  function visible(coverage) {
+    return castList.filter((entry) => {
+      const data = coverage.get(entry.id);
+      return data && (data.headVisible >= 0.85 || data.torsoVisible >= 0.85)
+        && inActionFrame(entry, camera, tight && entry.id !== primary.id);
+    });
+  }
+
+  function apply(candidate) {
+    camera.position.copy(candidate.position);
+    camera.fov = candidate.fov;
+    camera.updateProjectionMatrix();
+    camera.lookAt(candidate.target);
+    camera.updateMatrixWorld(true);
+    for (const item of candidates) item.node.visible = true;
+    const hiddenWalls = hideOccludingWalls(camera, castList, walls);
+    const evaluated = evaluateOccluders(camera, castList, candidates, setSpec, candidate.target);
+    const hiddenObjects = applyHidden(evaluated.flagged);
+    const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
+    return { hiddenWalls, hiddenObjects, subjectCoverage, target: candidate.target };
+  }
+
+  let best = initial;
+  let result = apply(initial);
+  let seen = visible(result.subjectCoverage);
+  if (seen.length === castList.length) return result;
+  let bestScore = seen.length + (seen.includes(primary) ? 0.5 : 0);
+  const isCar = setSpec?.id === 'set.car_interior';
+  const pivot = tight ? target : groupAim;
+  const offset = initial.position.clone().sub(pivot).setY(0);
+  if (offset.length() < 0.4) offset.set(0, 0, 1.25);
+  if (isCar) offset.setLength(Math.max(0.85, offset.length()));
+
+  const room = setSpec?.interior || isCar ? setSpec : { ...setSpec, interior: true };
+  const angles = [0, 25, -25, 50, -50, 78, -78, 105, -105, 145, -145, 180];
+  const aimChoices = tight ? [target, target.clone().lerp(groupAim, 0.25)]
+    : [target, groupAim.clone().add(new THREE.Vector3(0, -0.16, 0))];
+  const distances = isCar ? [1.0, 1.5] : [1.0, 1.35, 1.75];
+  const heights = isCar ? [0, 0.28, -0.2] : [0, 0.38, 0.75];
+  const trialKeys = new Set();
+  search: for (const scale of distances) {
+    for (const azimuth of angles) {
+      for (const dy of heights) {
+        let position = pivot.clone().addScaledVector(offset.clone().applyAxisAngle(WORLD_UP, azimuth * DEG2RAD), scale);
+        position.y = initial.position.y + dy;
+        position = clampInsideRoom(position, room, isCar ? 0.13 : 0.22, isCar);
+        if (background && !isBehindForeground(position, viewPoint(foreground), viewPoint(background))) continue;
+        if (anchor) {
+          const yaw = (anchor.yaw || 0) * DEG2RAD;
+          const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+          if (position.clone().sub(anchor.position).dot(forward) >= -0.1) continue;
+        }
+        for (const aim of aimChoices) {
+          const fov = tight ? initial.fov : Math.max(initial.fov, isCar ? 72 : 63);
+          const candidate = { position, target: aim, fov };
+          const key = [...position.toArray(), ...aim.toArray()].map(gridPos).join(',');
+          if (trialKeys.has(key)) continue;
+          trialKeys.add(key);
+          camera.position.copy(position);
+          camera.fov = fov;
+          camera.updateProjectionMatrix();
+          camera.lookAt(aim);
+          camera.updateMatrixWorld(true);
+          if (!inActionFrame(primary, camera, false)) continue;
+          if (castList.filter((entry) => inActionFrame(entry, camera, tight && entry !== primary)).length < Math.floor(bestScore)) continue;
+          const candidateResult = apply(candidate);
+          seen = visible(candidateResult.subjectCoverage);
+          const score = seen.length + (seen.includes(primary) ? 0.5 : 0);
+          if (score > bestScore) {
+            best = candidate;
+            bestScore = score;
+          }
+          if (seen.length === castList.length) break search;
+        }
+      }
+    }
+  }
+  return apply(best);
+}
+
 /**
  * Resolve sightline obstructions:
  * - Hide walls via `hideOccludingWalls`.
@@ -511,15 +614,28 @@ export function resolveCameraAndHideOccluders({
     }
   }
 
-  // Hide all non-protected flagged occluders.
-  const hiddenObjects = [];
-  for (const cid of [...evalRes.flagged].sort()) {
-    const cand = candById.get(cid);
-    if (!cand || cand.protectedByCast) continue;
-    cand.node.visible = false;
-    hiddenObjects.push(cand.reportId);
+  // Hide flagged objects that are free to move out of the camera's view.
+  const applyHidden = (flagged) => {
+    const hidden = [];
+    for (const cid of [...flagged].sort()) {
+      const cand = candById.get(cid);
+      if (!cand || cand.protectedByCast) continue;
+      cand.node.visible = false;
+      hidden.push(cand.reportId);
+    }
+    return hidden;
+  };
+  if (camSpec?.frame_action && !camSpec.pinned && !camSpec.outside_opening && shotLower !== 'pov' && castList.length) {
+    const recovered = recoverActionVisibility({
+      camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden,
+    });
+    finalCam.position.copy(camera.position);
+    finalCam.target.copy(recovered.target);
+    finalCam.fov = camera.fov;
+    finalCam.lens_mm = Math.round(100 * fovDegToLensMm(camera.fov)) / 100;
+    return recovered;
   }
-
+  const hiddenObjects = applyHidden(evalRes.flagged);
   const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
   return { hiddenWalls, hiddenObjects, subjectCoverage };
 }

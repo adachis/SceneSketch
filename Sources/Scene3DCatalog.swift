@@ -1,10 +1,18 @@
 import Foundation
 
 struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
+    struct Side: Codable, Equatable, Sendable {
+        let position: [Double]
+        let yaw: Double?
+    }
+
     let id: String
     let kind: String?
     let sides: [String]?
     var position: [Double]? = nil
+    var yaw: Double? = nil
+    var inside: Side? = nil
+    var outside: Side? = nil
 }
 
 struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {

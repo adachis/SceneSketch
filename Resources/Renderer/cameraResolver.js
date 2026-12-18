@@ -1145,8 +1145,15 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   const otsForeground = spec.side_intent === 'over_shoulder' ? castMap.get(fgBehindId) : null;
   const otsBackground = otsForeground && typeof spec.look_at === 'string'
     ? castMap.get(spec.look_at.split('.')[0]) : null;
-  const respectsSide = (candidate) => !otsBackground
-    || isBehindForeground(candidate, otsForeground.headWorld, otsBackground.headWorld);
+  const throughAnchor = frameAction && fgBehindId && castMap.get(fgBehindId)?.spec?.facing?.through
+    ? castMap.get(fgBehindId) : null;
+  const respectsSide = (candidate) => {
+    if (otsBackground) return isBehindForeground(candidate, otsForeground.headWorld, otsBackground.headWorld);
+    if (!throughAnchor) return true;
+    const yaw = (throughAnchor.yaw ?? throughAnchor.baseYaw ?? 0) * DEG2RAD;
+    const toward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    return candidate.clone().sub(throughAnchor.position).dot(toward) < -0.05;
+  };
   const primaryIds = new Set();
   if (anchorSubject) primaryIds.add(anchorSubject.id);
   if (typeof spec.look_at === 'string' && !spec.look_at.startsWith('spot:')) {
@@ -1382,6 +1389,21 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
         if (opening?.position) target.set(...opening.position);
       } else if (!lookAt || lookAt === `${anchorSubject.id}.head`) {
         target.copy(position).addScaledVector(forward, 4);
+      }
+      const through = setSpec?.openings?.find((entry) => entry.id === spec.through_opening);
+      if (through?.position) {
+        const [x, y, z] = through.position;
+        const openingCenter = new THREE.Vector3(x, y < 0.3 ? y + 1.35 : y, z);
+        const aim = target.clone().sub(position).normalize();
+        const toOpening = openingCenter.clone().sub(position);
+        if (toOpening.dot(aim) > 0.05) {
+          const distance = target.distanceTo(position);
+          const openingDir = toOpening.normalize();
+          const angle = aim.angleTo(openingDir) * RAD2DEG;
+          aim.lerp(openingDir, 0.4).normalize();
+          target.copy(position).addScaledVector(aim, distance);
+          fov = Math.min(76, Math.max(fov, angle * 1.35 + 12));
+        }
       }
       return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
         ...cameraSide(position, spec, safeCastMap, setSpec) };
@@ -1624,16 +1646,18 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     fov = enforced.fov;
   }
 
-  if (!isPinned && setSpec?.id === 'set.car_interior') {
-    const opening = setSpec.openings?.find((entry) => entry.id === spec.outside_opening);
+  if (!isPinned) {
+    const opening = setSpec?.openings?.find((entry) => entry.id === spec.outside_opening);
     if (opening?.position && opening.through_dir) {
       const center = new THREE.Vector3(...opening.position);
       const direction = new THREE.Vector3(...opening.through_dir);
-      position.copy(center).addScaledVector(direction, 1.05);
+      const isVehicle = setSpec.id === 'set.car_interior';
+      if (center.y < 0.3) center.y += 1.35;
+      position.copy(center).addScaledVector(direction, isVehicle ? 1.05 : 1.55);
       position.y = Math.max(1.0, position.y);
-      target.lerp(center, 0.25);
-      fov = Math.max(43, fov);
-    } else if (spec.inside_vehicle) {
+      target.lerp(center, isVehicle ? 0.25 : 0.65);
+      fov = Math.max(isVehicle ? 43 : 50, fov);
+    } else if (spec.inside_vehicle && setSpec?.id === 'set.car_interior') {
       position.copy(clampInsideRoom(position, setSpec, 0.12, true));
       if (shotLower !== 'pov' && spec.side_intent !== 'pov') fov = Math.max(55, fov);
     }

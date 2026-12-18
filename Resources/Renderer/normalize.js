@@ -208,6 +208,8 @@ function normalizeCamera(rawCam, warnings) {
   if (sideIntent === 'pov' || sideIntent === 'over_shoulder') out.side_intent = sideIntent;
   if (ownProp(rawCam, 'frame_action') === true) out.frame_action = true;
   if (ownProp(rawCam, 'inside_vehicle') === true) out.inside_vehicle = true;
+  const throughOpening = ownProp(rawCam, 'through_opening');
+  if (typeof throughOpening === 'string' && throughOpening) out.through_opening = throughOpening;
   const outsideOpening = ownProp(rawCam, 'outside_opening');
   if (typeof outsideOpening === 'string' && outsideOpening) out.outside_opening = outsideOpening;
   const rawLookAt = ownProp(rawCam, 'look_at') ?? ownProp(rawCam, 'target');

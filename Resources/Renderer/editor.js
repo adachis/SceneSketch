@@ -1165,6 +1165,10 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     });
     hiddenWalls = occRes.hiddenWalls;
     hiddenObjects = occRes.hiddenObjects;
+    if (occRes.target) {
+      cameraTarget.copy(occRes.target);
+      cameraLensMm = clamp(fovDegToLensMm(camera.fov), 18, 85);
+    }
 
     applyEditorLighting(setCfg, true);
 

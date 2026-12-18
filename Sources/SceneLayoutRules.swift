@@ -97,15 +97,12 @@ enum SceneLayoutRules {
         return ranked.prefix(limit).map(\.id)
     }
 
-    static func specificSpot(for character: String, localAction: String, in spots: [CatalogSpotInfo]) -> String? {
+    static func specificSpot(localAction: String, in spots: [CatalogSpotInfo]) -> String? {
         let action = localAction.lowercased()
-        let name = NSRegularExpression.escapedPattern(for: character.lowercased())
-        let named = "\\b" + name + #"\b[^.!?]{0,55}"#
         let matchesSpot: [(String, String)] = [
             (#"\b(?:drives?|steers?|behind the wheel|(?:in|from|at) the driver['’]s seat)\b"#, "driver_seat"),
-            (named + #"\b(?:in|from|at) the passenger seat\b"#, "passenger_seat"),
-            (named + #"\b(?:in|from|at) the (?:rear|back) seat\b"#, "rear_left"),
-            (named + #"\b(?:at|leans? (?:out|from|over|against)|peers? (?:through|out)) (?:of )?(?:the |her |his )?(?:bedroom )?window\b"#, "window_1"),
+            (#"\b(?:in|from|at) the passenger seat\b"#, "passenger_seat"),
+            (#"\b(?:in|from|at) the (?:rear|back) seat\b"#, "rear_right"),
         ]
         return matchesSpot.first { pattern, id in
             matches(pattern, action) && spots.contains { $0.id == id }
@@ -241,7 +238,7 @@ enum SceneLayoutRules {
         let patterns = names.map { namePattern($0, among: names) }
         var actions = names.map { _ in [String]() }
         var active: [Int] = []
-        let breaks = #"\b(?:while|whereas|then|as)\b|[;.!?]|\n"#
+        let breaks = #"\b(?:while|whereas|then|as)\b|[;!?]|(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)\.|\n"#
         let separator = "\u{1f}"
         let clauses = text.replacingOccurrences(of: breaks, with: separator, options: .regularExpression)
             .components(separatedBy: separator)
@@ -294,9 +291,21 @@ enum SceneLayoutRules {
                         break
                     }
                 }
-                let owned = independent.map { String(main[..<$0.range.lowerBound]) } ?? main
-                let ownAction = owners.count > 1
-                    ? owned.replacingOccurrences(of: #"\([^()]*\)"#, with: "", options: .regularExpression) : owned
+                let endOfAction = independent?.range.lowerBound ?? main.endIndex
+                let owned = main[..<endOfAction]
+                let otherDetails = mainNames.compactMap { reference -> Range<String.Index>? in
+                    guard !owners.contains(reference.index) || owners.count > 1,
+                          reference.range.upperBound < endOfAction else { return nil }
+                    return main[reference.range.upperBound..<endOfAction]
+                        .range(of: #"^\s*\([^()]*\)"#, options: .regularExpression)
+                }
+                var ownAction = String(owned)
+                for detail in otherDetails.reversed() {
+                    let detailRange = NSRange(detail, in: main)
+                    if let range = Range(detailRange, in: ownAction) {
+                        ownAction.replaceSubrange(range, with: "")
+                    }
+                }
                 for index in owners { actions[index].append(ownAction) }
                 active = owners
                 if let independent {
