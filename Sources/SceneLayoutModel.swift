@@ -1,6 +1,7 @@
 import Foundation
 import MLX
 import MLXLMCommon
+import MLXNN
 
 enum SceneLayoutModel {
     private static let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -128,6 +129,60 @@ enum SceneLayoutModel {
         }
         guard Set(letters).count == letters.count else { throw SceneLayoutError.invalidChoices }
         return letters
+    }
+
+    private final class AnswerHead: Linear {
+        let projection: Linear
+
+        init(_ projection: Linear) {
+            self.projection = projection
+            super.init(weight: projection.weight)
+        }
+
+        override func callAsFunction(_ input: MLXArray) -> MLXArray {
+            projection(input[0..., -1, 0...][0..., .newAxis, 0...])
+        }
+    }
+
+    private final class AnswerEmbedding: Embedding {
+        let embedding: Embedding
+        let head: AnswerHead
+
+        init(_ embedding: Embedding, projection: Linear) {
+            self.embedding = embedding
+            head = AnswerHead(projection)
+            super.init(weight: embedding.weight)
+        }
+
+        override func callAsFunction(_ tokens: MLXArray) -> MLXArray { embedding(tokens) }
+        override func asLinear(_ input: MLXArray) -> MLXArray { head(input) }
+    }
+
+    private static func installAnswerProjection(model: ModelContext, letters: [Int]) -> (() -> Void)? {
+        guard let model = model.model as? Module else { return nil }
+        let language = model.children()[unwrapping: "language_model"] ?? model
+        let indices = MLXArray(letters)
+        let key = "lm_head"
+        if let headModule = language.children()[unwrapping: key] {
+            guard let head = headModule as? QuantizedLinear else { return nil }
+            let projection = QuantizedLinear(
+                weight: head.weight.take(indices, axis: 0), bias: head.bias?.take(indices, axis: 0),
+                scales: head.scales.take(indices, axis: 0), biases: head.biases?.take(indices, axis: 0),
+                groupSize: head.groupSize, bits: head.bits, mode: head.mode
+            )
+            language.update(modules: ModuleChildren(values: [key: .value(AnswerHead(projection))]))
+            return { language.update(modules: ModuleChildren(values: [key: .value(head)])) }
+        }
+        let embeddingKey = "embed_tokens"
+        guard let body = language.children()[unwrapping: "model"],
+              let embedding = body.children()[unwrapping: embeddingKey] as? QuantizedEmbedding else { return nil }
+        let projection = QuantizedLinear(
+            weight: embedding.weight.take(indices, axis: 0), scales: embedding.scales.take(indices, axis: 0),
+            biases: embedding.biases?.take(indices, axis: 0),
+            groupSize: embedding.groupSize, bits: embedding.bits, mode: embedding.mode
+        )
+        body.update(modules: ModuleChildren(values: [embeddingKey: .value(AnswerEmbedding(embedding, projection: projection))]))
+        return { body.update(modules: ModuleChildren(values: [embeddingKey: .value(embedding)])) }
     }
 
     // Long menus use several letters to encode one index.  All codes in a menu
@@ -337,6 +392,9 @@ enum SceneLayoutModel {
 
     private static func decode(model: ModelContext, slots: [LayoutSlot], letters: [Int],
                                prompt: [Int], prefix: PromptPrefix?, shared: SharedMenus? = nil) throws -> [String] {
+        // Intermediate positions and tokens outside the answer alphabet are never scored.
+        let restoreProjection = installAnswerProjection(model: model, letters: letters)
+        defer { restoreProjection?() }
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
         var state = prefix?.state
         var pending = Array(prompt.dropFirst(prefix?.length ?? 0))
@@ -374,7 +432,7 @@ enum SceneLayoutModel {
                     let input = MLXArray(pending)
                     let output = model.model(.init(tokens: input[.newAxis]), cache: cache, state: state)
                     state = output.state
-                    let allowed = MLXArray(digits.map { Int32(letters[$0]) })
+                    let allowed = MLXArray((restoreProjection == nil ? digits.map { letters[$0] } : digits).map(Int32.init))
                     let scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)
                     token = digits[argMax(scores, axis: -1).item(Int.self)]
                     if firstForward {
