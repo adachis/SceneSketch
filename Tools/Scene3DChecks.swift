@@ -66,12 +66,14 @@ enum Scene3DChecks {
         try testSceneJSONRoundTripAndUndo()
         try testOldDocumentByteCompatibility()
         try await testCatalogSchemeHandler()
-        try await testZipHashCheckAndExtract()
+        try await testZipHashCheckAndExtract(checkAtomicReplacement: true)
         try await testRenderPathAndHistory()
         try testPreviewPreservationAndApproval()
         try testDuplicateIDsAndBlockingMessages()
         try await testInspectorCameraAndLookFiltering()
         try testRemoveMergeAndDetachEntities()
+        try testLowercaseCastIDs()
+        try testMalformedCast()
         try await testSmallFixes()
         print("PASS: scene3d-cases (JSON round trip & undo, old document byte compatibility, scheme handler & traversal refusal, zip SHA-256 & link rejection, 3D render path & history, preview preservation, duplicate IDs, inspector camera & look filtering, entity merge/delete/removeCastMember, small fixes)")
     }
@@ -1093,6 +1095,13 @@ enum Scene3DChecks {
 
         // 13. Opening a 1.2.1 document and viewing a 3D frame does not mark it dirty
         try await testOpenAndViewDoesNotDirtyDocument()
+        try await runSwiftRegression("view-preview")
+        try await runSwiftRegression("stale-preview")
+        try await runSwiftRegression("remove-cast")
+        try await runSwiftRegression("detached-event")
+        try await runSwiftRegression("catalog-mount")
+        try await runSwiftRegression("cancel-catalog")
+        try await runSwiftRegression("model-slot")
 
         // 14. Occluder hiding during drag & cast-supported object protection
         try await testEditorOccluderProtection()
@@ -1564,6 +1573,16 @@ enum Scene3DChecks {
             }
         }
         precondition(parityCount > 0, "Expected at least one cast member in 51-scene removeCastMember parity check")
+        let malformed = try JSONValue.decodeObject(from: Data("""
+        {"cast":[{"id":"a"},[],null,3,"bad",{"id":"b","facing":{"toward":"a"}}],
+         "props":[[],null,2,"bad",{"id":"p"}],"camera":{"from":{"front":"a"},"look_at":"a.head"}}
+        """.utf8))
+        let swiftMalformed = Scene3DHelper.removeCastMember("a", from: malformed)
+        guard let jsMalformed = await host.removeCastMember(scene: malformed, id: "a") else {
+            throw RegressionFailure("Renderer did not return a scene for malformed cast parity")
+        }
+        try expect(tryEqualJSON(swiftMalformed, jsMalformed), "Malformed cast and props diverge between Swift and the renderer")
+        print("PASS: removeCastMember parity across \(allScenes.count) scenes, \(parityCount) cast deletions, and malformed cast and props")
 
         // Also check diagnostics.warnings and duplicate cast ID renaming in editor.js
         let dupIDScene = try JSONValue.decodeObject(from: Data("""
@@ -2366,6 +2385,12 @@ extension Scene3DChecks {
         init(_ message: String) { errorDescription = message }
     }
 
+    nonisolated private static func tryEqualJSON(_ first: JSONValue, _ second: JSONValue) -> Bool {
+        guard let firstData = try? first.encodedData(sortedKeys: true),
+              let secondData = try? second.encodedData(sortedKeys: true) else { return false }
+        return firstData == secondData
+    }
+
     nonisolated private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
         if !condition() { throw RegressionFailure(message) }
     }
@@ -2395,6 +2420,7 @@ extension Scene3DChecks {
 
     static func runSwiftRegression(_ name: String) async throws {
         prepareApp()
+        UserDefaults.standard.setVolatileDomain(["hasOfferedModelSetup": true], forName: UserDefaults.argumentDomain)
         let scene = try JSONValue.decodeObject(from: Data(parityMildredJSON.utf8))
         let alternative = try JSONValue.decodeObject(from: Data(parityBedroomJSON.utf8))
         switch name {
@@ -2491,10 +2517,28 @@ extension Scene3DChecks {
         if edit != nil {
             try expect(board.document.frames[0].image == approvedImage && board.document.frames[0].approved,
                        "A stale preview replaced the approved image restored by Undo")
+            undo.redo()
+            try await waitFor("redo rendering the edited 3D scene") {
+                let frame = board.document.frames[0]
+                return frame.image != nil && frame.image != approvedImage && !frame.needsScenePreview
+            }
+            try expect(board.document.frames[0].history.isEmpty && !board.document.frames[0].approved,
+                       "An edited scene preview must preserve history and clear approval")
+            undo.undo()
+            try expect(board.document.frames[0].scene3D == scene && board.document.frames[0].image == approvedImage &&
+                       board.document.frames[0].approved && !undo.canUndo,
+                       "One Undo must restore both the scene and its approved image")
         } else {
             let currentBytes = try board.document.encodedData()
             try expect(currentBytes == savedBytes && board.writes == 0 && !undo.canUndo && !board.file.isDocumentEdited && !window.isDocumentEdited,
                        "Viewing an image-less 3D shot changed its saved document")
+            var options = StoryboardExportOptions()
+            options.includeUnrendered = false
+            let scenes = Set(board.document.scenes.map(\.id))
+            let export = try await StoryboardExporter.renderMissing3DImages(document: board.document, scenes: scenes, service: service)
+            let pdf = try await StoryboardExporter.renderedPDF(document: board.document, scenes: scenes, options: options, service: service)
+            try expect(export.frames[0].image != nil && !pdf.isEmpty && board.document.frames[0].image == nil && board.writes == 0,
+                       "PDF, print, and image export must render an image-less 3D shot without changing the board")
         }
         await service.teardownSceneRenderer()
     }
@@ -2516,7 +2560,7 @@ extension Scene3DChecks {
         let inspector = Scene3DInspector(document: binding, frameIndex: 0, selectedItemID: .constant(nil),
                                          catalog: Scene3DCatalogStore.shared.current())
         undo.beginUndoGrouping()
-        inspector.removeCastMember(at: 0, id: "a")
+        inspector.removeCastMember(id: "a")
         undo.endUndoGrouping()
         let removedSynchronously = current.frames[0].scene3D?.objectValue?["cast"]?.arrayValue == [b, c]
         if removedSynchronously { undo.undo() }
@@ -2525,7 +2569,7 @@ extension Scene3DChecks {
         let movedB = JSONValue.object(["id": .string("b"), "at": .object(["position": .array([.int(2), .int(0), .int(1)])])])
         undo.beginUndoGrouping()
         current.frames[0].scene3D = .object(["cast": .array([movedB, c])])
-        inspector.removeCastMember(at: 1, id: "c")
+        inspector.removeCastMember(id: "c")
         undo.endUndoGrouping()
         try await Task.sleep(for: .milliseconds(150))
         await host.teardown()
@@ -2550,6 +2594,14 @@ extension Scene3DChecks {
         let text = String(decoding: try document.frames[0].scene3D!.encodedData(), as: UTF8.self)
         try expect(!text.contains(raw) && !text.contains(lowTarget) && text.components(separatedBy: source.id.uuidString).count == 6,
                    "Attach must canonicalize lowercase cast IDs and their references")
+        let encoded = String(decoding: try document.encodedData(), as: UTF8.self)
+        let legacy = encoded.replacingOccurrences(of: source.id.uuidString, with: raw)
+            .replacingOccurrences(of: target.id.uuidString, with: lowTarget)
+        let loaded = try StoryboardDocument(data: Data(legacy.utf8))
+        try expect(loaded.frames[0].scene3D == document.frames[0].scene3D, "Loading must canonicalize the same references")
+        var pasted = StoryboardFrame()
+        pasted.scene3D = scene
+        try expect(pasted.scene3D == document.frames[0].scene3D, "Assigning pasted scene data must canonicalize cast references")
         var deleted = document
         deleted.removeEntity(source.id)
         let deletedText = String(decoding: try deleted.frames[0].scene3D!.encodedData(), as: UTF8.self)
@@ -2580,17 +2632,47 @@ extension Scene3DChecks {
     private static func testCatalogMount(scene: JSONValue) async throws {
         let service = RenderService()
         let gate = AsyncGate()
+        let existing = try SceneEditorHost()
+        let existingWindow = NSWindow(
+            contentRect: CGRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        existingWindow.isReleasedWhenClosed = false
+        existingWindow.contentView = existing.webView
+        existingWindow.orderBack(nil)
+        defer { existingWindow.contentView = nil; existingWindow.close() }
+        try await existing.waitUntilMounted(scene: scene)
+        FileHandle.standardError.write(Data("Catalog check: existing editor mounted\n".utf8))
         let change = Task { try await service.performCatalogChange { await gate.wait() } }
         try await waitFor("catalog mutation") { await gate.entered }
-        let host = try SceneEditorHost()
-        host.update(scene: scene, tool: .arrange, selectedID: nil, suspended: false)
-        try? await waitFor("premature catalog mount") { host.hasLiveWebGLResources }
-        let mountedDuringChange = host.hasLiveWebGLResources
+        FileHandle.standardError.write(Data("Catalog check: mutation reached\n".utf8))
+        let joining = try SceneEditorHost()
+        let joiningWindow = NSWindow(
+            contentRect: CGRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        joiningWindow.isReleasedWhenClosed = false
+        joiningWindow.contentView = joining.webView
+        joiningWindow.orderBack(nil)
+        defer { joiningWindow.contentView = nil; joiningWindow.close() }
+        for host in [existing, joining] {
+            host.update(scene: scene, tool: .arrange, selectedID: nil, suspended: false)
+        }
+        try await Task.sleep(for: .milliseconds(750))
+        let mountedDuringChange = existing.hasLiveWebGLResources || joining.hasLiveWebGLResources
         await gate.open()
         try await change.value
-        try await waitFor("editor resuming after catalog change") { host.hasLiveWebGLResources }
-        await host.teardown()
-        try expect(!mountedDuringChange, "A new editor loaded the catalog during mutation")
+        FileHandle.standardError.write(Data("Catalog check: mutation finished\n".utf8))
+        try await waitFor("both editors resuming after catalog change") {
+            guard existing.canEvaluateRenderer, joining.canEvaluateRenderer else { return false }
+            let remounted = (try? await existing.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
+            let mounted = (try? await joining.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
+            return remounted && mounted
+        }
+        FileHandle.standardError.write(Data("Catalog check: both editors mounted\n".utf8))
+        await existing.teardown()
+        await joining.teardown()
+        try expect(!mountedDuringChange, "A new or remounting editor loaded the catalog during mutation")
     }
 
     private static func testCatalogCancellation() async throws {
@@ -2656,24 +2738,62 @@ extension Scene3DChecks {
         let frame = StoryboardFrame(title: "Traveler", description: "A traveler waits.", sceneID: twoWindowsScene.id)
         let draft = ScreenplayDraft(title: "Model slot", entities: [location], scenes: [twoWindowsScene],
                                    frames: [frame], warnings: [])
-        let enrichment = Task {
-            try await service.enrich(draft: draft, progress: { _, _, _ in }, onShot: { _, _ in true })
-        }
+        let importDescription = ImportDescription()
+        let leftBoard = OpenBoard(draft.applying(to: StoryboardDocument()))
+        let leftWindow = checkWindow(BoardEditor(document: leftBoard.binding, importDescription: importDescription, renderService: service))
+        defer { leftWindow.contentView = nil; leftWindow.close() }
+        importDescription.enqueue(draft, document: leftBoard.binding, undoManager: nil, service: service)
         try await waitFor("enrichment model call") { await probe.shot.entered }
+
+        var rightDocument = StoryboardDocument()
+        rightDocument.frames[0].scene3D = scene
+        let rightBoard = OpenBoard(rightDocument)
+        let rightEditor = BoardEditor(document: rightBoard.binding, renderService: service)
+        let rightWindow = checkWindow(rightEditor)
+        defer { rightWindow.contentView = nil; rightWindow.close() }
         let filtering = Task {
             var filterDraft = draft
-            await service.filterLocationDescriptions(in: &filterDraft)
+            await rightEditor.filterImportedLocations(in: &filterDraft)
         }
-        let preview = Task { try await service.render3DPreview(scene3D: scene) }
         try await Task.sleep(for: .milliseconds(200))
         await probe.shot.open()
-        _ = try await enrichment.value
         await filtering.value
-        _ = try await preview.value
+        try await waitFor("both boards to finish describing and previewing") {
+            let names = await probe.intervals.map(\.name)
+            return names.contains("preview") && importDescription.progress == nil && !RuntimeActivity.shared.isRendering
+        }
         await service.teardownSceneRenderer()
         let intervals = await probe.intervals.sorted { $0.start < $1.start }
         try expect(Set(intervals.map(\.name)) == ["shot", "location", "preview"], "All three model jobs must run: \(intervals.map(\.name))")
         try expect(zip(intervals, intervals.dropFirst()).allSatisfy { $0.end <= $1.start },
                    "Model calls overlapped: \(intervals.map(\.name))")
     }
+}
+
+@MainActor
+private extension SceneEditorHost {
+    func removeCastMember(scene: JSONValue, id: String) async -> JSONValue? {
+        guard canEvaluateRenderer,
+              let data = try? scene.encodedData(),
+              let sceneText = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let raw = try? await webView.callAsyncJavaScript(
+            """
+            const fn = window.SceneSketchRenderer?.removeCastMember;
+            if (typeof fn !== 'function') return null;
+            const next = fn(JSON.parse(sceneJsonText), castID);
+            return next ? JSON.stringify(next) : null;
+            """,
+            arguments: ["sceneJsonText": sceneText, "castID": id],
+            in: nil,
+            contentWorld: .page
+        )
+        guard let jsonText = raw as? String,
+              let jsonData = jsonText.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONValue.decodeObject(from: jsonData)
+    }
+
 }
