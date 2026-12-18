@@ -163,7 +163,7 @@ function buildSyncCastMap(sceneJson, setSpec, warnings) {
     const facing = member.facing || {};
     if (typeof facing.yaw === 'number') {
       resolvedYaw = facing.yaw;
-    } else if (typeof facing.toward === 'string' && facing.toward !== 'camera') {
+    } else if (typeof facing.toward === 'string' && !['camera', 'away_from_camera'].includes(facing.toward)) {
       const pt = resolveLookAtPoint(facing.toward, castMap, setSpec);
       resolvedYaw = computeYawToward(position, pt);
     }
@@ -184,7 +184,7 @@ function buildSyncCastMap(sceneJson, setSpec, warnings) {
   }
   for (const entry of castList) {
     const tw = entry.spec.facing?.toward;
-    if (typeof tw === 'string' && tw !== 'camera' && !tw.startsWith('spot:')) {
+    if (typeof tw === 'string' && !['camera', 'away_from_camera'].includes(tw) && !tw.startsWith('spot:')) {
       const pt = resolveLookAtPoint(tw, castMap, setSpec);
       entry.yaw = computeYawToward(entry.position, pt);
     }
@@ -217,7 +217,7 @@ export function resolveCamera(scene, options = {}) {
   settleCastPositions(castArr, setSpec, {});
   for (const entry of castArr) {
     const tw = entry.spec.facing?.toward;
-    if (typeof tw === 'string' && tw !== 'camera' && !tw.startsWith('spot:')) {
+    if (typeof tw === 'string' && !['camera', 'away_from_camera'].includes(tw) && !tw.startsWith('spot:')) {
       entry.yaw = computeYawToward(entry.position, resolveLookAtPoint(tw, castMap, setSpec));
     }
   }
@@ -403,7 +403,7 @@ export async function render(sceneInput, options = {}) {
       const facing = member.facing || {};
       if (typeof facing.yaw === 'number') {
         resolvedYaw = facing.yaw;
-      } else if (typeof facing.toward === 'string' && facing.toward !== 'camera') {
+      } else if (typeof facing.toward === 'string' && !['camera', 'away_from_camera'].includes(facing.toward)) {
         const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
         resolvedYaw = computeYawToward(position, targetPt);
       }
@@ -456,7 +456,7 @@ export async function render(sceneInput, options = {}) {
   // Refresh inter-cast facing after settling, then compute initial camera for `toward: "camera"`.
   for (const entry of castList) {
     const facing = entry.spec.facing || {};
-    if (typeof facing.toward === 'string' && facing.toward !== 'camera' && !facing.toward.startsWith('spot:')) {
+    if (typeof facing.toward === 'string' && !['camera', 'away_from_camera'].includes(facing.toward) && !facing.toward.startsWith('spot:')) {
       const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
       entry.yaw = computeYawToward(entry.position, targetPt);
       entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
@@ -477,8 +477,8 @@ export async function render(sceneInput, options = {}) {
   // Apply final facing, poses, toon outlines, and held props.
   for (const entry of castList) {
     const facing = entry.spec.facing || {};
-    if (facing.toward === 'camera') {
-      entry.yaw = computeYawToward(entry.position, initCam.position);
+    if (facing.toward === 'camera' || facing.toward === 'away_from_camera') {
+      entry.yaw = computeYawToward(entry.position, initCam.position) + (facing.toward === 'away_from_camera' ? 180 : 0);
       entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
     } else if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:')) {
       const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
@@ -487,7 +487,7 @@ export async function render(sceneInput, options = {}) {
     }
 
     let lookPitchDeg = 0;
-    if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:') && facing.toward !== 'camera') {
+    if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:') && !['camera', 'away_from_camera'].includes(facing.toward)) {
       const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
       const horizDist = Math.hypot(targetPt.x - entry.position.x, targetPt.z - entry.position.z);
       const dy = targetPt.y - (entry.position.y + entry.eyeHeight);
@@ -561,8 +561,8 @@ export async function render(sceneInput, options = {}) {
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
   if (initCam.position.distanceTo(finalCam.position) > 0.25) {
     for (const entry of castList) {
-      if (entry.spec.facing?.toward === 'camera') {
-        entry.yaw = computeYawToward(entry.position, finalCam.position);
+      if (['camera', 'away_from_camera'].includes(entry.spec.facing?.toward)) {
+        entry.yaw = computeYawToward(entry.position, finalCam.position) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);
         entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
         applyPose(entry.charRoot, entry.poseDef, {
           seatY: entry.seatY,

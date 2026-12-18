@@ -68,7 +68,7 @@ enum ShotEnricher {
         return .qwen3_4B(text)
     }
 
-    actor Session: ShotEnrichmentSession {
+    actor Session: ShotEnrichmentSession, SceneLayoutChoosing {
         let choice: EnrichmentModelChoice
         private var container: ModelContainer?
         private var previousCacheLimit: Int?
@@ -107,6 +107,11 @@ enum ShotEnricher {
                 MLX.Memory.cacheLimit = previousCacheLimit
                 self.previousCacheLimit = nil
             }
+        }
+
+        func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
+            guard let container else { throw CancellationError() }
+            return try await SceneLayoutModel.choose(with: container, context: context, slots: slots, scratchpad: scratchpad)
         }
 
         func enrichShot(

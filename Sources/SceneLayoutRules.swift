@@ -71,17 +71,22 @@ enum SceneLayoutRules {
     ) -> [String] {
         let words = vocabulary(action)
         let action = action.lowercased()
-        return candidates.map { item in
-            let name = item.id.split(separator: ".", maxSplits: 1).last.map(String.init) ?? item.id
+        var ranked: [(id: String, score: Int)] = []
+        for item in candidates {
+            let name = item.id.split(separator: ".", maxSplits: 1).last ?? Substring(item.id)
             let phrase = name.replacingOccurrences(of: "_", with: " ")
             let primary = vocabulary(phrase)
             let tags = vocabulary(item.tags.joined(separator: " "))
-            let score = words.intersection(primary).count * 7 + words.intersection(tags.subtracting(primary)).count * 2
-                + (phrase.count > 3 && matches("\\b" + NSRegularExpression.escapedPattern(for: phrase) + "\\b", action) ? 12 : 0)
-            return (item.id, score)
-        }.filter { $0.1 >= threshold }.sorted {
-            $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1
-        }.prefix(limit).map(\.0)
+            let direct = words.intersection(primary).count * 7
+            let related = words.intersection(tags.subtracting(primary)).count * 2
+            let phraseMatch = phrase.count > 3 && matches("\\b" + NSRegularExpression.escapedPattern(for: phrase) + "\\b", action)
+            let score = direct + related + (phraseMatch ? 12 : 0)
+            if score >= threshold { ranked.append((item.id, score)) }
+        }
+        ranked.sort { left, right in
+            left.score == right.score ? left.id < right.id : left.score > right.score
+        }
+        return ranked.prefix(limit).map(\.id)
     }
 
     static func matches(_ pattern: String, _ text: String) -> Bool {

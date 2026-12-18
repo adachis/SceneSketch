@@ -998,7 +998,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       let resolvedYaw = entry.baseYaw;
       if (typeof facing.yaw === 'number') {
         resolvedYaw = facing.yaw;
-      } else if (typeof facing.toward === 'string' && facing.toward !== 'camera') {
+      } else if (typeof facing.toward === 'string' && !['camera', 'away_from_camera'].includes(facing.toward)) {
         const pt = resolveLookAtPoint(facing.toward, nextCastMap, setSpec);
         resolvedYaw = computeYawToward(entry.position, pt);
       }
@@ -1041,7 +1041,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     // Refresh inter-cast facing after settling, then compute initial camera for `toward: "camera"`.
     for (const entry of castEntries) {
       const facing = entry.spec.facing || {};
-      if (typeof facing.toward === 'string' && facing.toward !== 'camera' && !facing.toward.startsWith('spot:')) {
+      if (typeof facing.toward === 'string' && !['camera', 'away_from_camera'].includes(facing.toward) && !facing.toward.startsWith('spot:')) {
         const pt = resolveLookAtPoint(facing.toward, castMap, setSpec);
         entry.yaw = computeYawToward(entry.position, pt);
         entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
@@ -1067,8 +1067,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     // Apply final facing, poses, and held props.
     for (const entry of castEntries) {
       const facing = entry.spec.facing || {};
-      if (facing.toward === 'camera') {
-        entry.yaw = computeYawToward(entry.position, initCam.position);
+      if (facing.toward === 'camera' || facing.toward === 'away_from_camera') {
+        entry.yaw = computeYawToward(entry.position, initCam.position) + (facing.toward === 'away_from_camera' ? 180 : 0);
         entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
       } else if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:')) {
         const pt = resolveLookAtPoint(facing.toward, castMap, setSpec);
@@ -1077,7 +1077,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       }
 
       let lookPitchDeg = 0;
-      if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:') && facing.toward !== 'camera') {
+      if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:') && !['camera', 'away_from_camera'].includes(facing.toward)) {
         const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
         const horizDist = Math.hypot(targetPt.x - entry.position.x, targetPt.z - entry.position.z);
         const dy = targetPt.y - (entry.position.y + entry.eyeHeight);

@@ -1295,9 +1295,9 @@ export function cameraSide(position, spec, castMap, setSpec) {
   const requestedSide = ['front', 'behind', 'left', 'right'].find((key) => typeof from?.[key] === 'string');
   const subject = castMap.get(from?.[requestedSide]);
   if (Array.isArray(from?.position) || !subject) return { side: 'free' };
-  if (String(spec.shot).toLowerCase() === 'pov') return { side: requestedSide, requestedSide };
+  if (String(spec.shot).toLowerCase() === 'pov' || spec.side_intent === 'pov') return { side: requestedSide, requestedSide };
 
-  const yaw = subject.spec?.facing?.toward === 'camera'
+  const yaw = ['camera', 'away_from_camera'].includes(subject.spec?.facing?.toward)
     ? (subject.baseYaw ?? subject.yaw)
     : (subject.yaw ?? subject.baseYaw);
   const angle = (yaw || 0) * DEG2RAD;
@@ -1366,7 +1366,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     const baseDist = rawDist * preset.distScale;
     const facing = anchorSubject.spec?.facing || {};
     const yawDeg =
-      facing.toward === 'camera'
+      ['camera', 'away_from_camera'].includes(facing.toward)
         ? (anchorSubject.baseYaw ?? anchorSubject.yaw)
         : (anchorSubject.yaw ?? anchorSubject.baseYaw);
     const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(WORLD_UP, yawDeg * DEG2RAD);
@@ -1404,8 +1404,9 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
       camY = Math.max(eyeY + 0.1, anchorSubject.position.y + 1.38);
     }
 
-    if (shotLower === 'pov') {
-      position = target.clone().addScaledVector(forward, 0.15);
+    if (shotLower === 'pov' || spec.side_intent === 'pov') {
+      const eye = spec.side_intent === 'pov' && anchorSubject.headWorld ? anchorSubject.headWorld : target;
+      position = eye.clone().addScaledVector(forward, 0.15);
       if (!isPinned || lookAt == null) {
         target.copy(position).addScaledVector(forward, 4.0).add(new THREE.Vector3(0, -1.2, 0));
       }

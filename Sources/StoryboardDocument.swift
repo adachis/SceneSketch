@@ -80,6 +80,8 @@ struct StoryScene: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum JSONValue: Codable, Equatable, Sendable {
+    subscript(key: String) -> JSONValue? { objectValue?[key] }
+
     case null
     case bool(Bool)
     case int(Int64)
