@@ -133,14 +133,19 @@ struct SceneLayout: Sendable {
                 Description: \(location?.description ?? "")
                 First shot: \(String(firstAction.prefix(900)))
                 """
-                let options = candidates.options.map { "\($0.name) (\(($0.tags ?? []).prefix(8).joined(separator: ", ")))" }
-                let selected = try await choices(context: task, slots: [LayoutSlot("set", options)], scratchpad: false)[0]
-                guard let index = options.firstIndex(of: selected) else { throw SceneLayoutError.invalidChoices }
-                set = candidates.options[index]
+                var slot = LayoutSlot("set", candidates.options.map(\.id))
+                slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map {
+                    ($0.id, "\($0.name) (\(($0.tags ?? []).prefix(8).joined(separator: ", ")))")
+                })
+                let selected = try await choices(context: task, slots: [slot], scratchpad: false)[0]
+                guard let chosen = candidates.options.first(where: { $0.id == selected }) else {
+                    throw SceneLayoutError.invalidChoices
+                }
+                set = chosen
             }
             sets[group] = set
             let requestedLocation = locationName.isEmpty ? heading : locationName
-            let setSubstitution: JSONValue? = candidates.exact?.id != set.id && !requestedLocation.isEmpty
+            let setSubstitution: JSONValue? = candidates.exact == nil && !requestedLocation.isEmpty
                 ? .object(["requested": .string(requestedLocation), "used": .string(set.id),
                            "reason": .string("Location unavailable in the catalog")])
                 : nil

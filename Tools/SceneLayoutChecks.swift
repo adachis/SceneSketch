@@ -191,15 +191,18 @@ enum SceneLayoutChecks {
 
     struct TestChooser: SceneLayoutChoosing {
         var invalid = false
+        var requiredSetContext: [String] = []
         func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
             try Task.checkCancellation()
+            if slots.contains(where: { $0.name == "set" }),
+               !requiredSetContext.allSatisfy(context.contains) { throw SceneLayoutError.invalidChoices }
             var answers: [String: String] = [:]
             return slots.map { slot in
                 if invalid { return "disallowed_identifier" }
                 let options = slot.options(after: answers)
                 let preferred: String?
                 if slot.name == "set" {
-                    preferred = options.first { $0.hasPrefix("Living Room") }
+                    preferred = "set.living_room"
                 } else if slot.name.hasPrefix("How is Rae") {
                     preferred = "sitting"
                 } else if slot.name.hasPrefix("What is Rae") && slot.selector != nil {
@@ -292,8 +295,13 @@ enum SceneLayoutChecks {
         unknownLocation.scenes[0].title = "INT. WORKSHOP"
         unknownLocation.scenes[0].locationID = forge.id
         unknownLocation.frames[0].description = "Ash readies a sword against Rae, who is slumped on a sofa reading a book."
+        let firstAction = "An old sofa sits next to an anvil."
+        var firstFrame = unknownLocation.frames[0].duplicated()
+        firstFrame.description = firstAction
         let target = unknownLocation.frames[0].id
-        let blocked = try await SceneLayout(catalog: catalog, model: TestChooser()).run(
+        unknownLocation.frames.insert(firstFrame, at: 0)
+        let setChooser = TestChooser(requiredSetContext: ["Workshop", "An interior with a sofa.", firstAction])
+        let blocked = try await SceneLayout(catalog: catalog, model: setChooser).run(
             unknownLocation, ids: [target], castByFrame: [target: [rae.id, ash.id]])
         let scene = blocked.shots[target]?.scene
         let cast = scene?["cast"]?.arrayValue ?? []
