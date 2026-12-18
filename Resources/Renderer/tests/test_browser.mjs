@@ -481,6 +481,36 @@ try {
       const afterDelete = events[events.length - 1];
 
       ed.dispose();
+
+      // 6f. M4: Standing actor at [0, 1, 0] away from any seat stays at Y=1 on ArrowRight
+      const elevatedEvents = [];
+      const elevatedScene = {
+        format: 'scenesketch.scene/1',
+        set: { id: 'set.bedroom_small', time: 'day', lights: 'daylight' },
+        cast: [
+          {
+            id: 'a',
+            look: { age: 25, sex: 'female', outfit: 'tshirt_jeans' },
+            at: { position: [0, 1, 0] },
+            pose: 'pose.stand_neutral',
+          },
+        ],
+        props: [],
+        camera: { shot: 'wide', from: { position: [0, 2, 3.5] }, look_at: [0, 1.5, 0], lens_mm: 28, pinned: true },
+      };
+      const edElev = await window.SceneSketchRenderer.mountEditor(host, elevatedScene, {
+        width: 640,
+        height: 360,
+        onChange: (next, meta) => elevatedEvents.push({ next, meta }),
+      });
+      edElev.setTool('arrange');
+      edElev.select('a');
+      const elevCanvas = host.querySelector('canvas');
+      elevCanvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      const afterElevNudge = elevatedEvents[elevatedEvents.length - 1];
+      const elevDebugAfter = edElev.getDebugState().castPoints.a;
+      edElev.dispose();
+
       return {
         pos0,
         posAfterCancel,
@@ -496,6 +526,8 @@ try {
         after7Nudges,
         box7,
         afterDelete,
+        afterElevNudge,
+        elevDebugAfter,
         hasRemoveExport: typeof window.SceneSketchRenderer.removeCastMember === 'function',
       };
     }, barScene);
@@ -516,7 +548,10 @@ try {
     assert.strictEqual(intRes.afterDelete.next.cast[0].facing.toward, 'camera');
     assert.strictEqual(intRes.afterDelete.next.camera.from.front, 'b');
     assert.strictEqual(intRes.afterDelete.next.camera.shot, 'medium');
-    console.log('PASS Fix 8 & 10 (Browser): delete re-anchors, pointercancel/lostpointercapture, Arrow nudge seatY');
+    assert.strictEqual(intRes.afterElevNudge.next.cast[0].at.position[1], 1, `M4: standing actor at Y=1 dropped to ${intRes.afterElevNudge.next.cast[0].at.position[1]}`);
+    assert.strictEqual(intRes.elevDebugAfter.position[1], 1);
+    assert.strictEqual(intRes.elevDebugAfter.seatY, null);
+    console.log('PASS Fix 8, 10 & M4 (Browser): delete re-anchors, pointercancel/lostpointercapture, Arrow nudge seatY & standing Y');
   }
 
   // --- 7. Fix 9 (Browser): 10 concurrent renders interrupted mid-way by unload(), then render again ---
@@ -545,6 +580,106 @@ try {
     assert.ok(raceRes.finalPngLen > 1000);
     assert.strictEqual(raceRes.samePng, true, 'Final render after unload race must match reference PNG');
     console.log('PASS Fix 9 (Browser): 10 renders + mid-way unload() + re-render deterministic');
+  }
+
+  // --- 7b. M5 (Browser): unload() while mountEditor is awaiting set-model load disposes and removes canvas ---
+  {
+    const m5Res = await page.evaluate(async (catUrl) => {
+      await window.SceneSketchRenderer.unload();
+      await window.SceneSketchRenderer.loadCatalog(catUrl);
+      const host = window.__createEditorHost();
+      host.innerHTML = '';
+
+      let signalSetFetchStarted;
+      const setFetchStarted = new Promise((r) => { signalSetFetchStarted = r; });
+      let releaseSetFetch;
+      const setFetchGate = new Promise((r) => { releaseSetFetch = r; });
+
+      const origFetch = window.fetch;
+      let pausedOnce = false;
+      let hadCanvasWhilePaused = false;
+      window.fetch = async (url, init) => {
+        const u = typeof url === 'string' ? url : (url?.url || '');
+        if (!pausedOnce && u.includes('/sets/') && u.endsWith('.glb')) {
+          pausedOnce = true;
+          hadCanvasWhilePaused = Boolean(host.querySelector('canvas'));
+          signalSetFetchStarted();
+          await setFetchGate;
+        }
+        return origFetch(url, init);
+      };
+
+      let mountRes;
+      try {
+        const mountP = window.SceneSketchRenderer.mountEditor(host, {
+          format: 'scenesketch.scene/1',
+          set: { id: 'set.bedroom_small', time: 'day', lights: 'daylight' },
+          cast: [{ id: 'a', look: { age: 25, outfit: 'tshirt_jeans' }, pose: 'pose.stand_neutral', at: { spot: 'room_center' } }],
+          props: [],
+          camera: { shot: 'wide', lens_mm: 28 },
+        }, { width: 320, height: 180 });
+
+        await setFetchStarted;
+        const unloadP = window.SceneSketchRenderer.unload();
+        releaseSetFetch();
+        [mountRes] = await Promise.all([mountP, unloadP]);
+      } finally {
+        window.fetch = origFetch;
+      }
+
+      const canvasAfter = host.querySelector('canvas');
+      const childCountAfter = host.children.length;
+
+      // Verify catalog reload + subsequent mount works cleanly
+      await window.SceneSketchRenderer.loadCatalog(catUrl);
+      const edAfter = await window.SceneSketchRenderer.mountEditor(host, {
+        format: 'scenesketch.scene/1',
+        set: { id: 'set.bedroom_small', time: 'day', lights: 'daylight' },
+        cast: [{ id: 'a', look: { age: 25, outfit: 'tshirt_jeans' }, pose: 'pose.stand_neutral', at: { spot: 'room_center' } }],
+        props: [],
+        camera: { shot: 'wide', lens_mm: 28 },
+      }, { width: 320, height: 180 });
+      const remountOk = Boolean(edAfter && !edAfter.cancelled && host.querySelector('canvas'));
+      if (edAfter && typeof edAfter.dispose === 'function') edAfter.dispose();
+
+      return {
+        hadCanvasWhilePaused,
+        cancelled: Boolean(mountRes?.cancelled),
+        hasCanvasAfter: Boolean(canvasAfter),
+        childCountAfter,
+        remountOk,
+      };
+    }, baseCatalogUrl);
+    assert.strictEqual(m5Res.hadCanvasWhilePaused, true, 'mountEditor should have appended canvas before pausing on set load');
+    assert.strictEqual(m5Res.cancelled, true, 'mountEditor interrupted by unload() must resolve with cancelled: true');
+    assert.strictEqual(m5Res.hasCanvasAfter, false, 'M5: container must have no canvas after mount + unload settle');
+    assert.strictEqual(m5Res.childCountAfter, 0);
+    assert.strictEqual(m5Res.remountOk, true);
+    console.log('PASS M5 (Browser): mountEditor interrupted by unload() cleans up canvas and cancels');
+  }
+
+  // --- 7c. Finding 7 explicit set.lights: { toString: null } in render, resolveCamera, and mountEditor ---
+  {
+    const f7Res = await page.evaluate(async () => {
+      const badScene = {
+        format: 'scenesketch.scene/1',
+        set: { id: 'set.bedroom_small', time: 'night', lights: { toString: null } },
+        cast: [{ id: 'a', look: { age: 25, toString: null }, at: { spot: 'room_center', constructor: null } }],
+        props: [],
+        camera: { shot: 'wide', lens_mm: 28, valueOf: null },
+      };
+      const cam = window.SceneSketchRenderer.resolveCamera(badScene);
+      const r = await window.SceneSketchRenderer.render(badScene, { width: 160, height: 90 });
+      const host = window.__createEditorHost();
+      const ed = await window.SceneSketchRenderer.mountEditor(host, badScene, { width: 160, height: 90 });
+      const diag = ed.diagnostics();
+      ed.dispose();
+      return { hasCam: Array.isArray(cam.position), hasPng: typeof r.png === 'string' && r.png.startsWith('iVBOR'), castLen: diag.cast.length };
+    });
+    assert.strictEqual(f7Res.hasCam, true);
+    assert.strictEqual(f7Res.hasPng, true);
+    assert.strictEqual(f7Res.castLen, 1);
+    console.log('PASS F7 explicit (Browser): set.lights: { toString: null } handled safely');
   }
 
   // --- 8. Fix 3 (Browser): 2,000 fuzzed scenes through render, resolveCamera, and editor + broken GLB fallback ---
@@ -589,7 +724,8 @@ try {
           rng = (rng * 1664525 + 1013904223) >>> 0;
           return rng / 0x100000000;
         };
-        const garbage = [null, undefined, 0, -1e30, 1e30, 1e309, -1e309, 'NaN', 'bad', '', {}, [], ['x', 1e30, null], true, false];
+        const garbage = [null, undefined, 0, -1e30, 1e30, 1e309, -1e309, 'NaN', 'bad', '', {}, [], ['x', 1e30, null], true, false, { toString: null }];
+        const protoKeys = ['toString', 'valueOf', 'constructor', '__proto__', 'hasOwnProperty'];
         const pickG = () => garbage[Math.floor(rand() * garbage.length)];
         const mutate = (val, depth = 0) => {
           if (depth > 4) return val;
@@ -605,6 +741,10 @@ try {
               out[k] = mutate(val[k], depth + 1);
             }
             if (rand() < 0.12) out.extra = pickG();
+            if (rand() < 0.25) {
+              const pk = protoKeys[Math.floor(rand() * protoKeys.length)];
+              Object.defineProperty(out, pk, { value: pickG(), enumerable: true, configurable: true, writable: true });
+            }
             return out;
           }
           return val;
