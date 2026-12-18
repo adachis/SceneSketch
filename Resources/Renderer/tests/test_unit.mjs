@@ -631,10 +631,11 @@ try {
   await clearanceStore.load(baseUrl);
   const { buildSet } = await import('../setBuilder.js');
   const { cameraObstacles, clearCameraPosition, isCameraClear } = await import('../cameraClearance.js');
+  const { resolveCameraAndHideOccluders } = await import('../occluders.js');
   const view = new THREE.PerspectiveCamera(60, 16 / 9, 0.05, 60);
   const up = new THREE.Vector3(0, 1, 0);
   for (const spec of clearanceStore.sets) {
-    const { setGroup } = await buildSet(spec, (kind, file) => clearanceStore.loadModel(kind, file));
+    const { setGroup, walls } = await buildSet(spec, (kind, file) => clearanceStore.loadModel(kind, file));
     const obstacles = cameraObstacles(setGroup, []);
     const mesh = setGroup.getObjectByProperty('isMesh', true);
     assert.ok(mesh && obstacles.length, spec.id);
@@ -643,6 +644,17 @@ try {
     const cleared = clearCameraPosition(embedded, embedded.clone().add(up), view, obstacles);
     assert.ok(cleared && isCameraClear(cleared, view, obstacles), spec.id);
     assert.equal(clearCameraPosition(cleared, embedded, view, obstacles), cleared, spec.id);
+    const target = embedded.clone().add(up);
+    view.position.copy(embedded);
+    view.lookAt(target);
+    view.updateMatrixWorld(true);
+    const finalCam = { position: embedded.clone(), target, fov: view.fov };
+    resolveCameraAndHideOccluders({
+      camera: view, finalCam, camSpec: { geometry_clearance: true }, castList: [],
+      setGroup, staticPropGroups: [], walls, setSpec: spec,
+    });
+    assert.ok(isCameraClear(view.position, view, obstacles), spec.id);
+    assert.deepEqual(finalCam.position.toArray(), view.position.toArray(), spec.id);
   }
   const glass = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.01),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.25 }));
