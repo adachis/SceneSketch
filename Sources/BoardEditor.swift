@@ -104,7 +104,7 @@ struct BoardEditor: View {
                     Button(L("Export selected image…"), action: exportImage).disabled(selectedIndex.map { !canExportImage(document.frames[$0]) } ?? true)
                     Button(L("Export 3D scene…"), action: exportScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
                     Divider()
-                    Button(L("Lay out 3D scenes")) { requestLayout(ids: Set(document.frames.map(\.id))) }
+                    Button(models.catalog3DInstalled ? L("Lay out 3D scenes") : L("Download 3D catalog…")) { requestLayout(ids: Set(document.frames.map(\.id))) }
                         .disabled(layoutTask != nil || document.frames.isEmpty)
                     Button(L("Lay out again")) {
                         if let selectedID { requestLayout(ids: [selectedID], replaceEdited: selectedID) }
@@ -224,7 +224,7 @@ struct BoardEditor: View {
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
                                 }.padding(.vertical, 4).tag(frame.id)
                                     .contextMenu {
-                                        Button(L("Lay out again")) { requestLayout(ids: [frame.id], replaceEdited: frame.id) }
+                                        Button(models.catalog3DInstalled ? L("Lay out again") : L("Download 3D catalog…")) { requestLayout(ids: [frame.id], replaceEdited: frame.id) }
                                             .disabled(layoutTask != nil)
                                     }
                             }

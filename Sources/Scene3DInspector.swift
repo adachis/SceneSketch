@@ -225,6 +225,7 @@ struct Scene3DInspector: View {
             mutate(&nextLook)
             if let uuid {
                 nextDoc.characterLooks[uuid] = .object(nextLook)
+                nextDoc.automaticCharacterLookIDs.remove(uuid)
                 nextDoc.frames[frameIndex].scene3DOrigin = .userEdited
             } else if var root = nextDoc.frames[frameIndex].scene3D?.objectValue,
                       var castArr = root["cast"]?.arrayValue,
@@ -764,6 +765,7 @@ struct Scene3DInspector: View {
             cam["from"] = .object(fromObj)
         }
         cam.removeValue(forKey: "pinned")
+        cam.removeValue(forKey: "side_intent")
         nextRoot["camera"] = .object(cam)
         return nextRoot
     }

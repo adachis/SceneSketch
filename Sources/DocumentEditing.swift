@@ -43,8 +43,11 @@ enum DocumentEditing {
         let original = Dictionary(snapshot.frames.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let currentScenes = Dictionary(next.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let originalScenes = Dictionary(snapshot.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let currentIDs = Set(next.entities.map(\.id))
-        let originalIDs = Set(snapshot.entities.map(\.id))
+        let currentEntities = Dictionary(next.entities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let originalEntities = Dictionary(snapshot.entities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let protectedCast = next.frames.filter {
+            $0.scene3D != nil && $0.scene3DOrigin != .automatic && $0.id != replaceEdited
+        }.reduce(into: Set<UUID>()) { $0.formUnion(Scene3DHelper.castIDs(in: $1.scene3D)) }
         var usedLooks = Set<UUID>()
         var applied = false
         for index in next.frames.indices {
@@ -57,15 +60,19 @@ enum DocumentEditing {
                   frame.scene3D == nil || frame.scene3DOrigin == .automatic || frame.id == replaceEdited
             else { continue }
             let cast = Scene3DHelper.castIDs(in: update.scene)
-            let knownCast = cast.intersection(originalIDs)
-            guard knownCast.isSubset(of: currentIDs) else { continue }
+            let knownCast = cast.intersection(originalEntities.keys)
+            guard knownCast.allSatisfy({ currentEntities[$0] == originalEntities[$0] }) else { continue }
             next.frames[index].setAutomaticScene3D(update.scene, shotSize: update.size)
             usedLooks.formUnion(knownCast)
             applied = true
         }
         guard applied else { return false }
-        for id in usedLooks where next.characterLooks[id] == nil {
-            next.characterLooks[id] = layout.looks[id]
+        for id in usedLooks.subtracting(protectedCast) {
+            let canRefresh = next.automaticCharacterLookIDs.contains(id) && next.characterLooks[id] == snapshot.characterLooks[id]
+            if let look = layout.looks[id], canRefresh || next.characterLooks[id] == nil {
+                next.characterLooks[id] = look
+                next.automaticCharacterLookIDs.insert(id)
+            }
         }
         apply(next, to: binding, undoManager: undoManager,
               name: replaceEdited == nil ? L("Lay out 3D scenes") : L("Lay out again"))

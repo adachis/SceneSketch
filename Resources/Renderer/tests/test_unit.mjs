@@ -264,6 +264,33 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   console.log('PASS Fix 6 / F10: pinned cameras keep exact lens and target');
 }
 
+// Layout camera intent survives normalization and resolves from the subject's eyes.
+{
+  const set = {
+    id: 'set.car_interior', interior: true,
+    walls: [
+      { normal: [1, 0, 0], center: [-0.8, 0, 0] },
+      { normal: [-1, 0, 0], center: [0.8, 0, 0] },
+      { normal: [0, 0, 1], center: [0, 0, -0.8] },
+    ],
+  };
+  const subject = {
+    id: 'driver', position: new THREE.Vector3(-0.37, 0, 0),
+    headWorld: new THREE.Vector3(-0.37, 1, 0), yaw: 0, baseYaw: 0,
+  };
+  const cast = new Map([['driver', subject]]);
+  const root = normalizeScene({ camera: {
+    shot: 'POV', from: { behind: 'driver' }, look_at: [0, 1, -2],
+    side_intent: 'pov', inside_vehicle: true,
+  } }, []);
+  const pov = resolveCamera(root.camera, cast, set);
+  assert(pov.position.distanceTo(subject.headWorld) < 0.3, 'POV starts at the eye, not the target');
+  assert.deepStrictEqual(pov.target.toArray(), [0, 1, -2], 'POV preserves the chosen target');
+  const wide = resolveCamera({ shot: 'wide', from: { front: 'driver' }, inside_vehicle: true }, cast, set);
+  assert(wide.position.z >= -0.8, 'Interior framing stays behind the windshield');
+  console.log('PASS: layout camera intent survives normalization and resolves inside the vehicle');
+}
+
 // --- Fix 2 & 3: normalizeScene + direct malformed calls ---
 {
   // Reviewer malformed direct calls

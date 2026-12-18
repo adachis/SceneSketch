@@ -13,6 +13,7 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
     let interior: Bool?
     let tags: [String]?
     let spots: [CatalogSpotInfo]?
+    var size: [Double]? = nil
 }
 
 struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
@@ -21,9 +22,9 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
     let tags: [String]?
 
     var layoutTags: [String] {
-        let modern = ["pose.talk_phone", "pose.hold_flashlight", "pose.lean_binoculars",
-                      "pose.look_binoculars", "pose.sit_drive", "pose.stand_hands_pockets"]
-        return (tags ?? []) + (modern.contains(id) ? ["modern_only"] : [])
+        let industrial = ["pose.talk_phone", "pose.hold_flashlight", "pose.lean_binoculars",
+                          "pose.look_binoculars", "pose.sit_drive", "pose.stand_hands_pockets"]
+        return (tags ?? []) + (industrial.contains(id) ? ["industrial_only"] : [])
     }
 
     var displayName: String {
@@ -45,9 +46,10 @@ struct CatalogPropInfo: Codable, Equatable, Identifiable, Sendable {
     }
 
     var layoutTags: [String] {
-        let modern = #"^(?:laptop|radio|television.*|car_.*|streetlight|flashlight|binoculars|steering_wheel|smartphone|turntable|toaster|kitchen_coffee_machine|soda.*|cardboard_box.*|money_bills|whiskey_carton|medical_chart|blueprint)$"#
+        let industrial = #"^(?:radio|television.*|car_.*|streetlight|flashlight|binoculars|steering_wheel|turntable|toaster|kitchen_coffee_machine|soda.*|cardboard_box.*|money_bills|whiskey_carton|medical_chart|blueprint|lamp_(?:table|standing))$"#
         let name = String(id.dropFirst("prop.".count))
-        return (tags ?? []) + (SceneLayoutRules.matches(modern, name) ? ["modern_only"] : [])
+        if name == "smartphone" || name == "laptop" { return (tags ?? []) + ["modern_only"] }
+        return (tags ?? []) + (SceneLayoutRules.matches(industrial, name) ? ["industrial_only"] : [])
     }
 
     var isHoldable: Bool {
@@ -231,6 +233,7 @@ enum Scene3DHelper {
         case .close: return "close-up"
         case .extremeClose: return "extreme close-up"
         case .shoulder: return "over the shoulder"
+        case .pov: return "POV"
         }
     }
 
@@ -243,6 +246,7 @@ enum Scene3DHelper {
         case "close-up": return .close
         case "extreme close-up": return .extremeClose
         case "over the shoulder": return .shoulder
+        case "pov": return .pov
         default: return .wide
         }
     }

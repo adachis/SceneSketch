@@ -39,6 +39,7 @@ struct SceneLayout: Sendable {
         _ document: StoryboardDocument,
         ids: Set<UUID>,
         replaceEdited: UUID? = nil,
+        castByFrame: [UUID: Set<UUID>] = [:],
         progress: @Sendable (Int, Int) async -> Void = { _, _ in }
     ) async throws -> SceneLayoutResult {
         guard !catalog.sets.isEmpty, !catalog.poses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
@@ -47,7 +48,19 @@ struct SceneLayout: Sendable {
         let scenes = Dictionary(document.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let entities = Dictionary(document.entities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let selected = Set(frames.map(\.id))
+        let protected = document.frames.filter {
+            $0.scene3D != nil && $0.scene3DOrigin != .automatic && $0.id != replaceEdited
+        }
+        let protectedCast = protected.reduce(into: Set<UUID>()) {
+            $0.formUnion(Scene3DHelper.castIDs(in: $1.scene3D))
+        }
         var sets: [UUID: CatalogSetInfo] = [:]
+        for frame in protected {
+            if let sceneID = frame.sceneID, sets[sceneID] == nil,
+               let setID = frame.scene3D?["set"]?["id"]?.stringValue {
+                sets[sceneID] = catalog.set(for: setID)
+            }
+        }
         var previous: [UUID: JSONValue] = [:]
         var result = SceneLayoutResult()
         for frame in document.frames {
@@ -84,13 +97,20 @@ struct SceneLayout: Sendable {
 
             let linked = Set(EntityTokens.mentioned(frame.description, entities: document.entities).map(\.id))
             let named = Set(ShotEnrichmentPolicy.charactersInText(action, entities: document.entities).map(\.normalizedName))
-            let characters = document.entities.filter { $0.kind == .character && (linked.contains($0.id) || named.contains($0.name.normalizedName)) }
-            for character in characters where document.characterLooks[character.id] == nil && result.looks[character.id] == nil {
-                result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
+            let explicitCast = castByFrame[frame.id]
+            let characters = document.entities.filter { entity in
+                entity.kind == .character && (explicitCast?.contains(entity.id)
+                    ?? (linked.contains(entity.id) || named.contains(entity.name.normalizedName)))
+            }
+            for character in characters where result.looks[character.id] == nil {
+                let canRefresh = document.automaticCharacterLookIDs.contains(character.id) && !protectedCast.contains(character.id)
+                if canRefresh || document.characterLooks[character.id] == nil {
+                    result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
+                }
             }
             let shot = try await layoutShot(
                 frame: frame, set: set, characters: characters, action: action, period: period,
-                previous: previous[group], looks: document.characterLooks.merging(result.looks) { existing, _ in existing }
+                previous: previous[group], looks: document.characterLooks.merging(result.looks) { _, generated in generated }
             )
             try Task.checkCancellation()
             let time = start.duration(to: .now).components
@@ -127,46 +147,97 @@ struct SceneLayout: Sendable {
         }, uniquingKeysWith: { first, _ in first })
         let validPoses = catalog.poses.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
         let validProps = catalog.props.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
-        let poseCandidates = SceneLayoutRules.rank(validPoses.map { ($0.id, $0.layoutTags) }, action: action, limit: 7)
         let neutral = validPoses.first { $0.id == "pose.stand_neutral" }?.id ?? validPoses.first?.id
         guard let neutral else { throw SceneLayoutError.unavailableCatalog }
-        let heldCandidates = SceneLayoutRules.rank(validProps.filter(\.isHoldable).map { ($0.id, $0.layoutTags) }, action: action, limit: 6, threshold: 6)
-        let staticCandidates = SceneLayoutRules.rank(validProps.map { ($0.id, $0.layoutTags) }, action: action, limit: 4, threshold: 10)
-        let hasMovement = SceneLayoutRules.matches(#"\b(?:walk\w*|run\w*|follow\w*|head\w*|turn\w*|approach\w*|step\w*|mov\w*|enter\w*|exit\w*|reach\w*|rush\w*|sprint\w*|flee\w*|toward|charge\w*|trudg\w*|leav\w*|past|into|across)\b"#, action.lowercased())
-        let follow = SceneLayoutRules.matches(#"\b(?:follow\w*|trail\w*|behind|chase\w*)\b"#, action.lowercased())
+        let staticCandidates = SceneLayoutRules.rank(
+            validProps.filter { prop in
+                let name = prop.id.dropFirst(5).split(separator: "_").first.map(String.init) ?? ""
+                return !spots.contains { $0.id.hasPrefix(name + "_") && ["seat", "bed", "table", "counter", "ladder"].contains($0.kind ?? "") }
+            }.map { ($0.id, $0.layoutTags) }, action: action, limit: 4, threshold: 13
+        )
+        let movementPattern = #"\b(?:walk\w*|runs?|running|follow\w*|approach\w*|step\w*|mov\w*|enter\w*|exit\w*|rush\w*|sprint\w*|flee\w*|charge\w*|trudg\w*|leav\w*|pass(?:es|ing)|elbow\w*)\b"#
+        let followPattern = #"\b(?:follow\w*|chase\w*|trails|trailing)\b"#
+        let actorActions = characters.map { SceneLayoutRules.actorAction($0.name, in: action) }
         var slots: [LayoutSlot] = []
         var castContext: [String] = []
         for (index, character) in characters.enumerated() {
             let code = codes[index]
-            let priorAt = priorCast[character.id.uuidString.lowercased()]?["at"]
+            let localAction = actorActions[index]
+            let lowerAction = localAction.lowercased()
+            let prior = priorCast[character.id.uuidString.lowercased()]
+            let priorAt = prior?["at"]
             let others = codes.filter { $0 != code }
-            let spotOptions = (priorAt == nil ? [] : ["keep"]) + (spotIDs.isEmpty ? ["center"] : spotIDs)
-            let faceOptions = ["camera", "away_from_camera"] + others + spotIDs.map { "spot:" + $0 } + windows.map { "window:" + $0 }
-            castContext.append("\(code): \(character.name) (\(String(character.description.prefix(120))))" +
-                (priorAt.map { "; previous position: " + ($0["spot"]?.stringValue ?? "on set") } ?? ""))
+            let canKeep = priorAt?["spot"]?.stringValue.map(spotIDs.contains) ?? (priorAt?["position"]?.arrayValue?.count == 3)
+            let specificSpot = SceneLayoutRules.specificSpot(for: character.name, localAction: localAction, in: spots)
+            let keepAtSpecificSpot = specificSpot != nil && priorAt?["spot"]?.stringValue == specificSpot
+            let spotOptions = specificSpot.map { [keepAtSpecificSpot ? "keep" : $0] }
+                ?? ((canKeep ? ["keep"] : []) + (spotIDs.isEmpty ? ["center"] : spotIDs))
+            let faceOptions = ["camera", "away_from_camera"] + others
+                + spotIDs.filter { !windows.contains($0) }.map { "spot:" + $0 } + windows.map { "window:" + $0 }
+            let seated = SceneLayoutRules.isSeated(lowerAction) || specificSpot.map { $0.hasSuffix("_seat") || $0.hasPrefix("rear_") } == true
+            let running = SceneLayoutRules.matches(#"\b(?:sprints?|sprinting|flee\w*|runs? away|running away)\b"#, lowerAction)
+            let preferredPoses = validPoses.filter { seated ? $0.group == "sit" : !running || $0.group == "locomotion" }
+            var poseCandidates = SceneLayoutRules.rank(preferredPoses.map { ($0.id, $0.layoutTags) }, action: localAction, limit: 7)
+            if seated && poseCandidates.isEmpty {
+                poseCandidates = preferredPoses.filter { $0.id == "pose.sit_chair" }.map(\.id)
+            }
+            let canHold = SceneLayoutRules.holdsSomething(lowerAction)
+            let heldCandidates = SceneLayoutRules.rank(validProps.filter(\.isHoldable).map { ($0.id, $0.layoutTags) },
+                                                       action: localAction, limit: 6, threshold: 8)
+            let mentionsHandling = lowerAction.range(of: #"\b(?:puts?|sets?|lays?|lower\w*) .{0,45} down\b"#, options: .regularExpression)
+            let exactHeld = heldCandidates.filter { propID in
+                let name = propID.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
+                return SceneLayoutRules.matches("\\b" + NSRegularExpression.escapedPattern(for: name) + "\\b", lowerAction)
+            }
+            let strongHold = canHold && !exactHeld.isEmpty && mentionsHandling == nil
+            let hasMovement = SceneLayoutRules.matches(movementPattern, lowerAction)
+            let canFollow = SceneLayoutRules.matches(followPattern, lowerAction)
+            let label = "\(code) (\(character.name))"
+            castContext.append("\(label): \(String(character.description.prefix(90)))" +
+                (canKeep ? "; previous spot: " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
+                (localAction == action ? "" : "; relevant action: " + String(localAction.prefix(170))))
             slots += [
-                LayoutSlot("\(code) spot (use keep unless action changes position)", spotOptions),
-                LayoutSlot("\(code) facing", faceOptions),
-                LayoutSlot("\(code) pose", poseCandidates + [neutral]),
-                LayoutSlot("\(code) held prop", ["none"] + heldCandidates),
-                LayoutSlot("\(code) moving toward", hasMovement ? ["none"] + spotIDs : ["none"]),
-                LayoutSlot("\(code) follows", follow ? ["none"] + others : ["none"]),
+                LayoutSlot("\(label) spot (keep when unchanged)", spotOptions),
+                LayoutSlot("\(label) facing", faceOptions),
+                LayoutSlot("\(label) pose", poseCandidates + (seated && !poseCandidates.isEmpty ? [] : [neutral])),
+                LayoutSlot("\(label) held prop", strongHold ? exactHeld : ["none"] + heldCandidates),
+                LayoutSlot("\(label) moving toward", hasMovement ? ["none"] + spotIDs : ["none"]),
+                LayoutSlot("\(label) follows", canFollow ? ["none"] + others : ["none"]),
             ]
         }
         for propID in staticCandidates {
             slots.append(LayoutSlot("place \(propID) on set (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs))
         }
 
-        let sizes = frame.layoutShotSize.map { [$0] } ?? (characters.isEmpty
+        let lowered = action.lowercased()
+        let cameraOutside = SceneLayoutRules.matches(#"\b(?:(?:from|viewed from) outside|outside (?:the house|the car).{0,100}looking inside)\b"#, lowered)
+        let namedShoulder = characters.firstIndex { character in
+            let name = NSRegularExpression.escapedPattern(for: character.name.lowercased())
+            return SceneLayoutRules.matches("\\b" + name + #"['’]s shoulder\b"#, lowered)
+        }
+        let namedEyes = characters.firstIndex { character in
+            let name = NSRegularExpression.escapedPattern(for: character.name.lowercased())
+            return SceneLayoutRules.matches("\\b" + name + #"['’]s (?:eyes|point of view|pov)\b"#, lowered)
+        }
+        let statedSize: CameraShot? = namedShoulder != nil ? .shoulder : namedEyes != nil ? .pov : nil
+        let sizes = (frame.layoutShotSize ?? statedSize).map { [$0] } ?? (characters.isEmpty
             ? [.wide, .close, .medium, .extremeWide] : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide, .shoulder])
+        let sideOptions: [String]
+        if sizes == [.shoulder], !codes.isEmpty {
+            sideOptions = namedShoulder.map { ["over_shoulder:" + codes[$0]] } ?? codes.map { "over_shoulder:" + $0 }
+        } else if sizes == [.pov], !codes.isEmpty {
+            sideOptions = namedEyes.map { ["pov:" + codes[$0]] } ?? codes.map { "pov:" + $0 }
+        } else {
+            sideOptions = ["front", "behind"] + (windows.isEmpty ? [] : ["through_window"])
+        }
         slots += [
             LayoutSlot("camera shot size", sizes.map { Scene3DHelper.sceneShotString(for: $0) }),
             LayoutSlot("camera subject", codes + codes.map { $0 + ".hands" } + spotIDs.map { "spot:" + $0 } + ["set"]),
-            LayoutSlot("camera side", ["front", "behind"] + codes.map { "over_shoulder:" + $0 } + codes.map { "pov:" + $0 } + (windows.isEmpty ? [] : ["through_window"])),
+            LayoutSlot("camera side", sideOptions),
         ]
         let spotContext = spots.map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
         let context = """
-        Block this screenplay shot using the available set and cast.  Copy the action closely.  Use a seat for a seated person and a window for a person looking out.  A person looking through a window faces the window.  If the action does not move someone, keep their previous spot.  Use medium or wide to show full actions and multiple people.  Use close-up for emphasized details.  Keep the camera inside for action inside.
+        Block this screenplay shot.  Give each person only their own actions and props.  If someone sets down a prop, pick none for their held prop.  Use a seat for sitting and a window for looking out.  Use the window facing option when looking through that window.  Keep previous positions unless the action changes them.  Frame action using a medium or wide shot and use close-up for emphasized details.  Keep the camera inside for action inside.
         Period: \(period.rawValue)
         Set: \(set.name)
         Spots: \(spotContext)
@@ -196,8 +267,13 @@ struct SceneLayout: Sendable {
             let values = Array(all[(index * 6)..<(index * 6 + 6)])
             let pose = values[2]
             let selectedSpot = spots.first { $0.id == values[0] }
-            let fallback = spots.first { !occupied.contains($0.id) && (pose.hasPrefix("pose.sit_") ? $0.kind == "seat" : $0.kind != "seat" && $0.kind != "bed") }
-            let chosenSpot = selectedSpot.flatMap { occupied.contains($0.id) ? fallback : $0 }
+            let needsSeat = pose.hasPrefix("pose.sit_") && pose != "pose.sit_floor" && pose != "pose.sit_bed_edge"
+            let fallback = spots.first {
+                !occupied.contains($0.id) && (needsSeat ? $0.kind == "seat" : $0.kind != "seat" && $0.kind != "bed")
+            }
+            let chosenSpot = selectedSpot.flatMap {
+                occupied.contains($0.id) || (needsSeat && $0.kind != "seat") ? fallback ?? $0 : $0
+            }
             let placement: JSONValue
             if values[0] == "keep", let priorAt = priorCast[key]?["at"] { placement = priorAt }
             else if let spot = chosenSpot {
@@ -220,6 +296,8 @@ struct SceneLayout: Sendable {
                 }
             } else if face == "camera", let movement, movement != placement["spot"]?.stringValue {
                 face = "spot:" + movement
+            } else if face == "camera", let follows {
+                face = follows
             }
             var facing: [String: JSONValue] = ["toward": .string(face)]
             if through { facing["through"] = .bool(true) }
@@ -245,10 +323,47 @@ struct SceneLayout: Sendable {
             props.append(.object(["id": .string(propID), "at": placement]))
         }
 
+        resolveDirectedMovement(in: &cast, actions: actorActions, spots: spots)
+        resolveFollowing(in: &cast, spots: spots, set: set)
         let requestedSize = Scene3DHelper.cameraShot(from: all[all.count - 3])
-        let subject = all[all.count - 2]
         let side = all[all.count - 1]
+        var subject = all[all.count - 2]
+        if let anchor = namedEyes, requestedSize == .pov {
+            let gaze = cast[anchor]["facing"]?["toward"]?.stringValue ?? ""
+            if lowered.contains("windshield"), spotIDs.contains("windshield") { subject = "spot:windshield" }
+            else if lowered.contains("window"), lowered.contains("yard"), spotIDs.contains("yard_center") { subject = "spot:yard_center" }
+            else if gaze.hasPrefix("spot:") { subject = gaze }
+            if var actor = cast[anchor].objectValue {
+                if lowered.contains("window"), set.interior == true,
+                   let window = spots.first(where: { $0.id == "window_1" }) {
+                    actor["at"] = at(window)
+                }
+                if subject.hasPrefix("spot:") {
+                    actor["facing"] = .object(["toward": .string(subject)])
+                }
+                cast[anchor] = .object(actor)
+            }
+        } else if requestedSize == .pov && cast.isEmpty,
+                  let focus = SceneLayoutRules.rank(spots.map { ($0.id, [$0.kind ?? ""]) },
+                                                    action: action, limit: 1).first {
+            subject = "spot:" + focus
+        }
+        if requestedSize == .shoulder, characters.count == 2,
+           let anchorCode = side.split(separator: ":").last, let anchor = codes.firstIndex(of: String(anchorCode)) {
+            let other = 1 - anchor
+            subject = codes[other]
+            for (actor, target) in [(anchor, other), (other, anchor)] {
+                if var member = cast[actor].objectValue, let targetID = id(for: codes[target]) {
+                    member["facing"] = .object(["toward": .string(targetID)])
+                    cast[actor] = .object(member)
+                }
+            }
+        }
         var camera = camera(size: requestedSize, subject: subject, side: side, cast: cast, id: id)
+        if set.id == "set.car_interior" {
+            if cameraOutside { camera["outside_opening"] = .string("driver_window") }
+            else { camera["inside_vehicle"] = .bool(true) }
+        }
         let cameraFocus = camera.removeValue(forKey: "focus")
         var root: [String: JSONValue] = [
             "format": .string("scenesketch.scene/1"), "set": .object(["id": .string(set.id)]),
@@ -268,7 +383,8 @@ struct SceneLayout: Sendable {
         let subjectCode = String(subject.split(separator: ".").first ?? "")
         let subjectID = id(subjectCode) ?? cast.first?["id"]?.stringValue
         let focus: String? = subject.hasPrefix("spot:") ? subject : subjectID.map { $0 + (isHands ? ".hands" : ".head") }
-        let focalLengths: [CameraShot: Int64] = [.extremeWide: 24, .wide: 28, .medium: 35, .mediumClose: 50, .close: 65, .extremeClose: 85, .shoulder: 50]
+        let focalLengths: [CameraShot: Int64] = [.extremeWide: 24, .wide: 28, .medium: 35, .mediumClose: 50,
+                                                .close: 65, .extremeClose: 85, .shoulder: 50, .pov: 28]
         var camera: [String: JSONValue] = [
             "shot": .string(Scene3DHelper.sceneShotString(for: size)), "lens_mm": .int(focalLengths[size] ?? 35),
         ]
@@ -279,8 +395,8 @@ struct SceneLayout: Sendable {
         let anchorCode = side.split(separator: ":").dropFirst().first.map(String.init)
         let windowID = cast.first { $0["facing"]?["through"] == .bool(true) }?["id"]?.stringValue
         let anchor = anchorCode.flatMap(id) ?? (side == "through_window" ? windowID : nil) ?? subjectID
-        let fromSide = side == "front" ? "front" : "behind"
-        if side.hasPrefix("pov:") {
+        let fromSide = side == "front" || (side == "through_window" && windowID == nil) ? "front" : "behind"
+        if size == .pov || side.hasPrefix("pov:") {
             camera["side_intent"] = .string("pov")
         } else if side.hasPrefix("over_shoulder:") && size == .shoulder && anchor == subjectID,
                   let other = cast.first(where: { $0["id"]?.stringValue != anchor })?["id"]?.stringValue {
@@ -289,6 +405,73 @@ struct SceneLayout: Sendable {
         if camera["look_at"] == nil, let focus { camera["look_at"] = .string(focus) }
         camera["from"] = .object([fromSide: .string(anchor), "distance": .double(size == .shoulder ? 1.8 : 2.6), "height": .string("eye")])
         return camera
+    }
+
+    private func resolveDirectedMovement(in cast: inout [JSONValue], actions: [String], spots: [CatalogSpotInfo]) {
+        guard cast.count == 2 else { return }
+        let original = cast
+        for index in cast.indices {
+            let other = 1 - index
+            let action = actions[index].lowercased()
+            let rival = actions[other].lowercased()
+            guard action != rival, var actor = cast[index].objectValue else { continue }
+            let runningAway = #"\b(?:sprints? away|runs? away|flee\w*|walks? away)\b"#
+            if SceneLayoutRules.matches(runningAway, action) && !SceneLayoutRules.matches(runningAway, rival),
+               let from = worldPosition(original[index], spots: spots),
+               let fromOther = worldPosition(original[other], spots: spots) {
+                let dx = from[0] - fromOther[0], dz = from[2] - fromOther[2]
+                if hypot(dx, dz) > 0.05 {
+                    actor["facing"] = .object(["yaw": .double(atan2(-dx, -dz) * 180 / .pi)])
+                }
+            }
+            let clearlyFollows = SceneLayoutRules.matches(#"\b(?:follows?|following|trails?)\b"#, action)
+            let rivalTakesLead = SceneLayoutRules.matches(#"\b(?:into the lead|elbows? past|steps? ahead|walks? ahead)\b"#, rival)
+            if clearlyFollows || rivalTakesLead { actor["follows"] = original[other]["id"] }
+            cast[index] = .object(actor)
+        }
+    }
+
+    private func worldPosition(_ member: JSONValue, spots: [CatalogSpotInfo]) -> [Double]? {
+        let position = member["at"]?["position"]?.arrayValue?.compactMap(\.doubleValue)
+            ?? spots.first { $0.id == member["at"]?["spot"]?.stringValue }?.position
+        return position?.count == 3 ? position : nil
+    }
+
+    private func resolveFollowing(in cast: inout [JSONValue], spots: [CatalogSpotInfo], set: CatalogSetInfo) {
+        let original = cast
+        for index in cast.indices {
+            guard var follower = cast[index].objectValue,
+                  let leaderID = follower["follows"]?.stringValue,
+                  let leaderIndex = original.firstIndex(where: { $0["id"]?.stringValue == leaderID }),
+                  var leader = cast[leaderIndex].objectValue,
+                  leader["follows"]?.stringValue == nil,
+                  let leaderPoint = worldPosition(original[leaderIndex], spots: spots),
+                  let followerPoint = worldPosition(original[index], spots: spots)
+            else { continue }
+            let destination = leader["moving_toward"]?.stringValue ?? follower["moving_toward"]?.stringValue
+            let target = spots.first { $0.id == destination }?.position
+            let usableTarget = target.flatMap { point in
+                point.count == 3 && hypot(point[0] - leaderPoint[0], point[2] - leaderPoint[2]) > 0.05 ? point : nil
+            }
+            let dx = usableTarget.map { $0[0] - leaderPoint[0] } ?? (leaderPoint[0] - followerPoint[0])
+            let dz = usableTarget.map { $0[2] - leaderPoint[2] } ?? (leaderPoint[2] - followerPoint[2])
+            let distance = hypot(dx, dz)
+            guard distance > 0.05 else { continue }
+            let lead = ((leaderPoint[0] - followerPoint[0]) * dx + (leaderPoint[2] - followerPoint[2]) * dz) / distance
+            if lead < 0.45 {
+                let x = leaderPoint[0] - dx / distance * 0.75
+                let z = leaderPoint[2] - dz / distance * 0.75
+                let limitX = (set.size?.first ?? 16) / 2 - 0.25
+                let limitZ = (set.size?.last ?? 16) / 2 - 0.25
+                let position = [max(-limitX, min(limitX, x)), leaderPoint[1], max(-limitZ, min(limitZ, z))]
+                follower["at"] = .object(["position": .array(position.map(JSONValue.double))])
+            }
+            let yaw = JSONValue.double(atan2(-dx, -dz) * 180 / .pi)
+            leader["facing"] = .object(["yaw": yaw])
+            follower["facing"] = .object(["yaw": yaw])
+            cast[leaderIndex] = .object(leader)
+            cast[index] = .object(follower)
+        }
     }
 
     private func preservePins(from previous: JSONValue?, in scene: inout [String: JSONValue], set: CatalogSetInfo) {

@@ -445,7 +445,9 @@ export function resolveCameraAndHideOccluders({
             THREE.MathUtils.clamp(origPos.y + dy, 0.35, maxY),
             pivot.z + rot.z
           );
-          if (!isCar && setSpec?.interior) {
+          if (camSpec?.inside_vehicle && isCar) {
+            candPos = clampInsideRoom(candPos, setSpec, 0.12, true);
+          } else if (!isCar && setSpec?.interior) {
             candPos = clampInsideRoom(candPos, setSpec, 0.28);
           }
           camera.position.copy(candPos);

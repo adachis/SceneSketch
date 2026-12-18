@@ -7,7 +7,7 @@ extension UTType {
 }
 
 enum CameraShot: String, Codable, CaseIterable, Identifiable, Sendable {
-    case extremeWide = "Extreme wide shot", wide = "Wide shot", medium = "Medium shot", mediumClose = "Medium close-up", close = "Close-up", extremeClose = "Extreme close-up", shoulder = "Over the shoulder"
+    case extremeWide = "Extreme wide shot", wide = "Wide shot", medium = "Medium shot", mediumClose = "Medium close-up", close = "Close-up", extremeClose = "Extreme close-up", shoulder = "Over the shoulder", pov = "POV"
     var id: String { rawValue }
 }
 
@@ -340,6 +340,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     var scenes = [StoryScene()]
     var frames = [StoryboardFrame()]
     var characterLooks: [UUID: JSONValue] = [:]
+    var automaticCharacterLookIDs: Set<UUID> = []
 
     init() { frames[0].sceneID = scenes[0].id }
     init(configuration: ReadConfiguration) throws {
@@ -358,6 +359,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
             if let uuid = UUID(uuidString: key) { loadedLooks[uuid] = value }
         }
         characterLooks = loadedLooks
+        automaticCharacterLookIDs = Set(payload.automaticCharacterLookIDs ?? []).intersection(loadedLooks.keys)
         if scenes.isEmpty { scenes = [StoryScene()] }
         let sceneIDs = Set(scenes.map(\.id))
         for i in frames.indices where frames[i].sceneID == nil || !sceneIDs.contains(frames[i].sceneID!) { frames[i].sceneID = scenes[0].id }
@@ -376,7 +378,9 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
             : Dictionary(uniqueKeysWithValues: characterLooks.map { ($0.key.uuidString, $0.value) })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(Payload(version: 4, title: title, production: production, entities: entities, references: references, scenes: scenes, frames: frames, characterLooks: rawLooks))
+        return try encoder.encode(Payload(version: 4, title: title, production: production, entities: entities, references: references, scenes: scenes, frames: frames, characterLooks: rawLooks,
+                                          automaticCharacterLookIDs: automaticCharacterLookIDs.isEmpty ? nil :
+                                              automaticCharacterLookIDs.sorted { $0.uuidString < $1.uuidString }))
     }
     private struct Payload: Codable {
         var version: Int
@@ -387,6 +391,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         var scenes: [StoryScene]?
         var frames: [StoryboardFrame]
         var characterLooks: [String: JSONValue]?
+        var automaticCharacterLookIDs: [UUID]?
     }
     func resolvedScene3D(for frame: StoryboardFrame) -> JSONValue? {
         guard let scene3D = frame.scene3D, var root = scene3D.objectValue else { return frame.scene3D }
@@ -426,6 +431,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         }
         for i in scenes.indices where scenes[i].locationID == id { scenes[i].locationID = nil }
         characterLooks.removeValue(forKey: id)
+        automaticCharacterLookIDs.remove(id)
         entities.removeAll { $0.id == id }; removeUnusedReferences()
     }
     mutating func mergeEntity(_ sourceID: UUID, into targetID: UUID) {
@@ -442,8 +448,10 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         for i in scenes.indices where scenes[i].locationID == sourceID { scenes[i].locationID = targetID }
         if characterLooks[targetID] == nil, let sourceLook = characterLooks[sourceID] {
             characterLooks[targetID] = sourceLook
+            if automaticCharacterLookIDs.contains(sourceID) { automaticCharacterLookIDs.insert(targetID) }
         }
         characterLooks.removeValue(forKey: sourceID)
+        automaticCharacterLookIDs.remove(sourceID)
         for id in source.referenceIDs where !entities[targetIndex].referenceIDs.contains(id) { entities[targetIndex].referenceIDs.append(id) }
         if !source.description.isEmpty && !entities[targetIndex].description.contains(source.description) {
             entities[targetIndex].description += entities[targetIndex].description.isEmpty ? source.description : "\n" + source.description

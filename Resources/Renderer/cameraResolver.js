@@ -821,8 +821,8 @@ function isInsideInteriorRoom(pos, setSpec, margin = 0.22) {
   return true;
 }
 
-function clampInsideRoom(pos, setSpec, margin = 0.26) {
-  if (!setSpec?.interior || setSpec.id === 'set.car_interior') return pos;
+function clampInsideRoom(pos, setSpec, margin = 0.26, includeVehicle = false) {
+  if (!setSpec?.interior || (setSpec.id === 'set.car_interior' && !includeVehicle)) return pos;
   if (!Array.isArray(setSpec.walls)) return pos;
   const out = pos.clone();
   for (const w of setSpec.walls) {
@@ -1407,7 +1407,9 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     if (shotLower === 'pov' || spec.side_intent === 'pov') {
       const eye = spec.side_intent === 'pov' && anchorSubject.headWorld ? anchorSubject.headWorld : target;
       position = eye.clone().addScaledVector(forward, 0.15);
-      if (!isPinned || lookAt == null) {
+      if (spec.side_intent === 'pov') {
+        if (lookAt == null || lookAt === `${anchorSubject.id}.head`) target.copy(position).addScaledVector(forward, 4.0);
+      } else if (!isPinned || lookAt == null) {
         target.copy(position).addScaledVector(forward, 4.0).add(new THREE.Vector3(0, -1.2, 0));
       }
     } else {
@@ -1582,6 +1584,21 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     position.copy(enforced.position);
     target.copy(enforced.target);
     fov = enforced.fov;
+  }
+
+  if (!isPinned && setSpec?.id === 'set.car_interior') {
+    const opening = setSpec.openings?.find((entry) => entry.id === spec.outside_opening);
+    if (opening?.position && opening.through_dir) {
+      const center = new THREE.Vector3(...opening.position);
+      const direction = new THREE.Vector3(...opening.through_dir);
+      position.copy(center).addScaledVector(direction, 1.05);
+      position.y = Math.max(1.0, position.y);
+      target.lerp(center, 0.25);
+      fov = Math.max(43, fov);
+    } else if (spec.inside_vehicle) {
+      position.copy(clampInsideRoom(position, setSpec, 0.12, true));
+      if (shotLower !== 'pov' && spec.side_intent !== 'pov') fov = Math.max(55, fov);
+    }
   }
 
   return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
