@@ -421,6 +421,12 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         isImageStale(for: frame) ? nil : frame.image
     }
 
+    func panelImage(for frame: StoryboardFrame, preview: Data?) -> Data? {
+        let current = currentImage(for: frame)
+        if frame.renderedKind == .scene3D { return preview ?? current }
+        return current ?? preview
+    }
+
     mutating func removeEntity(_ id: UUID) {
         guard let entity = entities.first(where: { $0.id == id }) else { return }
         let savedLook = characterLooks[id]

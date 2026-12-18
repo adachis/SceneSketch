@@ -24,6 +24,7 @@ final class Scene3DPreviewScheduler {
     private struct Request {
         let key: Scene3DPreviewKey
         let scene: JSONValue
+        let legacyRender: Data?
     }
 
     private struct Preview {
@@ -71,7 +72,10 @@ final class Scene3DPreviewScheduler {
         if let active, !frameIDs.contains(active.frameID) { self.active = nil }
     }
 
-    func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void) {
+    func schedule(
+        frameID: UUID, resolvedScene: JSONValue, legacyRender: Data? = nil,
+        onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void
+    ) {
         guard let key = Scene3DPreviewKey(frameID: frameID, scene: resolvedScene) else { return }
         if let image = image(for: key) {
             pending.removeValue(forKey: frameID)
@@ -82,7 +86,7 @@ final class Scene3DPreviewScheduler {
             pending.removeValue(forKey: frameID)
             return
         }
-        pending[frameID] = Request(key: key, scene: resolvedScene)
+        pending[frameID] = Request(key: key, scene: resolvedScene, legacyRender: legacyRender)
         guard workerTask == nil else { return }
 
         let token = UUID()
@@ -106,7 +110,15 @@ final class Scene3DPreviewScheduler {
                     guard let id = self.pending.keys.first,
                           let request = self.pending.removeValue(forKey: id) else { continue }
                     self.active = request.key
-                    let png = try await self.renderService.render3DPreview(scene3D: request.scene)
+                    let png: Data
+                    if let legacyRender = request.legacyRender,
+                       let pencil = await Task.detached(priority: .utility, operation: {
+                           try? SceneDrawOver.pencilImage(legacyRender)
+                       }).value {
+                        png = pencil
+                    } else {
+                        png = try await self.renderService.render3DPreview(scene3D: request.scene)
+                    }
                     try Task.checkCancellation()
                     self.lastRenderTime = self.clock.now
                     guard self.active == request.key else { continue }
@@ -181,7 +193,7 @@ struct FrameEditor: View {
                     } else if catalogReady {
                         setupStage(frame: frame)
                     } else {
-                        FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                        FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                             .padding(24)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -409,7 +421,7 @@ struct FrameEditor: View {
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -433,7 +445,7 @@ struct FrameEditor: View {
     private func setupStage(frame: StoryboardFrame) -> some View {
         if document.currentImage(for: frame) != nil || previewImage != nil {
             VStack(spacing: 12) {
-                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                 Button(L("Set up 3D scene")) {
                     setupScene3D()
                 }
