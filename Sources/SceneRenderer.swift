@@ -204,7 +204,7 @@ final class SceneRenderer: NSObject {
         }
         if isReady {
             _ = try? await webView.callAsyncJavaScript(
-                "if (window.SceneSketchRenderer && typeof window.SceneSketchRenderer.unload === 'function') { window.SceneSketchRenderer.unload(); }",
+                "if (window.SceneSketchRenderer && typeof window.SceneSketchRenderer.unload === 'function') { await window.SceneSketchRenderer.unload(); }",
                 arguments: [:],
                 in: nil,
                 contentWorld: .page

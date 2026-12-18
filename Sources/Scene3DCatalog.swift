@@ -550,10 +550,15 @@ enum Scene3DHelper {
     }
 
     static func removeCastMember(_ id: String, from scene: JSONValue) -> JSONValue {
-        guard var root = scene.objectValue else { return scene }
+        guard var root = scene.objectValue else { return .object([:]) }
         let existingCast = root["cast"]?.arrayValue ?? []
-        var remainingCast = existingCast.filter { $0.objectValue?["id"]?.stringValue != id }
-        let fallbackID = remainingCast.compactMap { $0.objectValue?["id"]?.stringValue }.first
+        var remainingCast = existingCast.filter { item in
+            guard let obj = item.objectValue else { return false }
+            return obj["id"]?.stringValue != id
+        }
+        let fallbackID = remainingCast
+            .compactMap { $0.objectValue?["id"]?.stringValue }
+            .first { !$0.isEmpty }
 
         remainingCast = remainingCast.map { item in
             guard var obj = item.objectValue,
@@ -570,40 +575,59 @@ enum Scene3DHelper {
         root["cast"] = .array(remainingCast)
 
         if var cam = root["camera"]?.objectValue {
-            if var fromObj = cam["from"]?.objectValue {
-                var replacedFrom = false
-                for (key, value) in fromObj {
-                    if let target = value.stringValue, referencesCastID(target, id: id) {
-                        if let fallbackID {
-                            fromObj[key] = .string(replaceCastIDPrefix(target, from: id, to: fallbackID))
-                        } else {
-                            fromObj.removeValue(forKey: key)
-                        }
-                        replacedFrom = true
-                    }
-                }
-                if replacedFrom {
-                    if fromObj["position"] == nil && fallbackID == nil {
-                        cam.removeValue(forKey: "from")
-                        cam.removeValue(forKey: "pinned")
-                    } else {
-                        cam["from"] = .object(fromObj)
-                    }
-                }
+            let fromObj = cam["from"]?.objectValue
+            let dirKey = fromObj.flatMap { from in
+                ["behind", "front", "left", "right"].first { from[$0]?.stringValue == id }
             }
-            if let lookAt = cam["look_at"]?.stringValue, referencesCastID(lookAt, id: id) {
+            let lookAtMatches = cam["look_at"]?.stringValue.map { referencesCastID($0, id: id) } ?? false
+
+            if dirKey != nil || lookAtMatches {
                 if let fallbackID {
-                    cam["look_at"] = .string(replaceCastIDPrefix(lookAt, from: id, to: fallbackID))
+                    if let dirKey {
+                        var nextFrom = fromObj ?? [:]
+                        nextFrom[dirKey] = .string(fallbackID)
+                        cam["from"] = .object(nextFrom)
+                    } else if fromObj == nil || fromObj?.isEmpty == true {
+                        cam["from"] = .object([
+                            "front": .string(fallbackID),
+                            "distance": .double(2.6),
+                            "height": .string("eye"),
+                        ])
+                    }
+                    if lookAtMatches, let lookAt = cam["look_at"]?.stringValue {
+                        let part: String
+                        if let dotIndex = lookAt.firstIndex(of: ".") {
+                            let suffix = String(lookAt[lookAt.index(after: dotIndex)...])
+                            part = suffix.isEmpty ? "head" : suffix
+                        } else {
+                            part = "head"
+                        }
+                        cam["look_at"] = .string("\(fallbackID).\(part)")
+                    } else if isFalsyJSON(cam["look_at"]) {
+                        cam["look_at"] = .string("\(fallbackID).head")
+                    }
+                    if isFalsyJSON(cam["shot"]) {
+                        let fallbackShot = root["shot_type"]?.stringValue
+                        cam["shot"] = .string((fallbackShot?.isEmpty == false ? fallbackShot! : nil) ?? "wide")
+                    }
+                    root["camera"] = .object(cam)
                 } else {
-                    cam.removeValue(forKey: "look_at")
+                    root["camera"] = .object([
+                        "shot": .string("wide"),
+                        "lens_mm": .int(28),
+                    ])
                 }
             }
-            root["camera"] = .object(cam)
         }
 
         if let focus = root["focus"]?.stringValue, referencesCastID(focus, id: id) {
             if let fallbackID {
-                root["focus"] = .string(replaceCastIDPrefix(focus, from: id, to: fallbackID))
+                if let dotIndex = focus.firstIndex(of: ".") {
+                    let suffix = String(focus[dotIndex...])
+                    root["focus"] = .string("\(fallbackID)\(suffix)")
+                } else {
+                    root["focus"] = .string(fallbackID)
+                }
             } else {
                 root.removeValue(forKey: "focus")
             }
@@ -612,15 +636,24 @@ enum Scene3DHelper {
     }
 
     private static func referencesCastID(_ value: String, id: String) -> Bool {
-        value == id || value.hasPrefix(id + ".")
+        !value.hasPrefix("spot:") && (value == id || value.hasPrefix(id + "."))
     }
 
-    private static func replaceCastIDPrefix(_ value: String, from oldID: String, to newID: String) -> String {
-        if value == oldID { return newID }
-        if value.hasPrefix(oldID + ".") {
-            return newID + String(value.dropFirst(oldID.count))
+    private static func isFalsyJSON(_ value: JSONValue?) -> Bool {
+        switch value {
+        case nil, .null:
+            return true
+        case .bool(let b):
+            return !b
+        case .int(let i):
+            return i == 0
+        case .double(let d):
+            return d == 0 || d.isNaN
+        case .string(let s):
+            return s.isEmpty
+        case .array, .object:
+            return false
         }
-        return value
     }
 
     private static func tokenize(_ text: String) -> [String] {

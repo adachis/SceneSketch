@@ -1489,23 +1489,72 @@ enum Scene3DChecks {
         let activeAfterRemove = await service3.hasActiveSceneRenderer
         precondition(!activeAfterRemove)
 
-        // 4. Verify SceneEditorHost.removeCastMember calls window.SceneSketchRenderer.removeCastMember when present
+        // 4. Verify SceneEditorHost.removeCastMember calls window.SceneSketchRenderer.removeCastMember and matches Swift port across all 51 scenes
         try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
-        let beforeJSStub = await host.removeCastMember(scene: scene, id: "mildred")
-        _ = beforeJSStub // nil until renderer JS adds removeCastMember; falls back to Swift port
-        _ = try await host.evaluateJS(
-            """
-            window.SceneSketchRenderer.removeCastMember = function(sc, id) {
-                const copy = JSON.parse(JSON.stringify(sc));
-                copy.cast = (copy.cast || []).filter(m => m.id !== id);
-                copy.removedByJS = id;
-                return copy;
-            };
-            """
+        let realJSRemoved = await host.removeCastMember(scene: scene, id: "mildred")
+        precondition(realJSRemoved != nil, "window.SceneSketchRenderer.removeCastMember must be exported by renderer JS")
+        let swiftMildredRemoved = Scene3DHelper.removeCastMember("mildred", from: scene)
+        precondition(
+            try realJSRemoved?.encodedData(sortedKeys: true) == swiftMildredRemoved.encodedData(sortedKeys: true),
+            "JS and Swift removeCastMember diverged on mildred"
         )
-        let fromJS = await host.removeCastMember(scene: scene, id: "mildred")
-        precondition(fromJS?.objectValue?["removedByJS"]?.stringValue == "mildred", "Host must use SceneSketchRenderer.removeCastMember when available")
-        _ = try await host.evaluateJS("delete window.SceneSketchRenderer.removeCastMember;")
+
+        var allScenes: [(name: String, scene: JSONValue)] = [("mildred", scene)]
+        let scenesRoot = URL(
+            fileURLWithPath: ProcessInfo.processInfo.environment["SCENESKETCH_SCENES_DIR"]
+                ?? "/mnt/logira-nas1/fleet/work/scenesketch/v2/integrate-src/scenes_v1_1",
+            isDirectory: true
+        )
+        if FileManager.default.fileExists(atPath: scenesRoot.path),
+           let enumerator = FileManager.default.enumerator(at: scenesRoot, includingPropertiesForKeys: nil) {
+            let sceneFiles = enumerator.allObjects.compactMap { $0 as? URL }
+                .filter { $0.pathExtension == "json" }
+                .sorted { $0.path < $1.path }
+            for fileURL in sceneFiles {
+                let data = try Data(contentsOf: fileURL)
+                let decoded = try JSONValue.decodeObject(from: data)
+                allScenes.append((fileURL.lastPathComponent, decoded))
+            }
+        }
+        precondition(allScenes.count == 51, "Expected 51 scenes for removeCastMember parity check, got \(allScenes.count)")
+        var parityCount = 0
+        for item in allScenes {
+            let castIDs = (item.scene.objectValue?["cast"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue?["id"]?.stringValue }
+            for castID in castIDs {
+                guard let jsOut = await host.removeCastMember(scene: item.scene, id: castID) else {
+                    preconditionFailure("JS removeCastMember returned nil for \(item.name) cast \(castID)")
+                }
+                let swiftOut = Scene3DHelper.removeCastMember(castID, from: item.scene)
+                let jsBytes = try jsOut.encodedData(sortedKeys: true)
+                let swiftBytes = try swiftOut.encodedData(sortedKeys: true)
+                precondition(
+                    jsBytes == swiftBytes,
+                    "removeCastMember mismatch for \(item.name) id=\(castID)"
+                )
+                parityCount += 1
+            }
+        }
+        precondition(parityCount > 0, "Expected at least one cast member in 51-scene removeCastMember parity check")
+
+        // Also check diagnostics.warnings and duplicate cast ID renaming in editor.js
+        let dupIDScene = try JSONValue.decodeObject(from: Data("""
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.bedroom_small" },
+          "cast": [
+            { "id": "mildred", "at": { "spot": "window_1" }, "pose": "pose.stand_neutral" },
+            { "id": "mildred", "at": { "spot": "desk_1" }, "pose": "pose.stand_neutral" }
+          ],
+          "props": [],
+          "camera": { "shot": "wide", "lens_mm": 28 }
+        }
+        """.utf8))
+        try await host.waitUntilMounted(scene: dupIDScene, tool: .arrange, selectedID: nil)
+        let dupDiag = try await host.diagnostics()
+        let diagCastIDs = (dupDiag?.cast ?? []).map(\.id)
+        precondition(diagCastIDs == ["mildred", "mildred-2"], "Expected renamed duplicate cast IDs in diagnostics, got \(diagCastIDs)")
+        precondition((dupDiag?.warnings ?? []).contains { $0.contains("mildred-2") }, "Expected rename warning in diagnostics.warnings")
 
         await host.teardown()
         window.contentView = nil

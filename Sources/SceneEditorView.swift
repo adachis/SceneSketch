@@ -331,7 +331,7 @@ final class SceneEditorHost: NSObject {
                         window.__ss2Editor = null;
                     }
                     if (window.SceneSketchRenderer && typeof window.SceneSketchRenderer.unload === 'function') {
-                        window.SceneSketchRenderer.unload();
+                        await window.SceneSketchRenderer.unload();
                     }
                     """,
                     arguments: [:],
