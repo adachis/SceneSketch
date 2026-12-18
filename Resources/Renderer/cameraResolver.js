@@ -682,7 +682,7 @@ function shotPreset(shotName = 'wide', isThrough = false, isAtDoor = false, appl
       behindAzimuthDeg: isThrough ? 28 : 36,
     },
     'close-up': {
-      distScale: 0.46,
+      distScale: applyFramingFixes ? 0.74 : 0.46,
       lensScale: 1.15,
       behindAzimuthDeg: isThrough ? 32 : 42,
     },
@@ -856,7 +856,7 @@ function boxOverlapRatio(a, b) {
   return iArea / Math.max(1e-6, Math.min(areaA, areaB));
 }
 
-function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect }) {
+function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect, allCast = [] }) {
   const fgHead = (fgEntry.headWorld || fgEntry.position.clone().add(new THREE.Vector3(0, 1.45, 0))).clone();
   const bgHead = (bgEntry.headWorld || bgEntry.position.clone().add(new THREE.Vector3(0, 1.45, 0))).clone();
   const fgBox = estimateCastBox(fgEntry);
@@ -873,9 +873,16 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
 
   const isCar = setSpec?.id === 'set.car_interior';
   const sep = fgHead.distanceTo(bgHead);
-  const dists = isCar ? [0.95, 1.15] : (sep < 1.0 ? [0.85, 1.05, 1.30, 1.60] : [1.15, 1.40, 1.65]);
-  const azList = sep < 1.0 ? [45, 58, 70, 82, 88] : [26, 36, 46, 58, 68];
-  const lensList = sep < 1.0 ? [baseLens, 38, 30, 24] : [baseLens, 38];
+  const dists = isCar ? [0.95, 1.15] : (sep < 1.1 ? [0.95, 1.18, 1.45, 1.75] : [1.15, 1.40, 1.70, 2.05]);
+  const azList = sep < 1.1 ? [42, 54, 66, 78, 86] : [28, 38, 48, 60, 72, 84];
+  const lensList = [baseLens, 38, 30, 26];
+  const heightDiff = Math.abs(fgHead.y - bgHead.y);
+  const camYChoices = heightDiff > 0.45
+    ? [camY, (fgHead.y + bgHead.y) * 0.5 + 0.35, bgHead.y + 0.65]
+    : [camY];
+  const targetYChoices = heightDiff > 0.45
+    ? [bgHead.y * 0.55 + fgHead.y * 0.45, bgHead.y * 0.35 + fgHead.y * 0.65, bgHead.y * 0.72 + fgHead.y * 0.28]
+    : [bgHead.y * 0.72 + fgHead.y * 0.28];
 
   let best = null;
   let bestScore = Infinity;
@@ -888,78 +895,336 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
     cam.fov = fov;
     cam.updateProjectionMatrix();
 
-    for (const sideSign of [1, -1]) {
-      for (const dist of dists) {
-        for (const azDeg of azList) {
-          const az = azDeg * DEG2RAD;
-          const dirBehind = dirFgToBg.clone().negate().multiplyScalar(Math.cos(az))
-            .addScaledVector(sideRight, sideSign * Math.sin(az));
-          let candPos = fgHead.clone().addScaledVector(dirBehind, dist);
-          candPos.y = camY;
-          if (!isCar && setSpec?.interior) {
-            candPos = clampInsideRoom(candPos, setSpec, 0.28);
-          }
-
-          // Shift target along camera-right (orthogonal to camera-to-bg ray) so fg sits in side third and bg sits opposite.
-          const camToBg = bgHead.clone().sub(candPos);
-          camToBg.y = 0;
-          const camRight = camToBg.lengthSq() > 1e-4
-            ? new THREE.Vector3().crossVectors(camToBg.normalize(), WORLD_UP).normalize()
-            : sideRight;
-
-          for (const panDist of [0.0, 0.15, 0.30, 0.45, 0.65, 0.85, -0.15, -0.30, -0.45]) {
-            const target = bgHead.clone().addScaledVector(camRight, -sideSign * panDist);
-            target.y = bgHead.y * 0.72 + fgHead.y * 0.28;
-
-            cam.position.copy(candPos);
-            cam.lookAt(target);
-            cam.updateMatrixWorld(true);
-
-            const fgNdc = fgHead.clone().project(cam);
-            const bgNdc = bgHead.clone().project(cam);
-            if (fgNdc.z > 1 || bgNdc.z > 1 || fgNdc.z < -1 || bgNdc.z < -1) continue;
-
-            const fgAbsX = Math.abs(fgNdc.x);
-            const bgAbsX = Math.abs(bgNdc.x);
-            if (fgAbsX < 0.38 || fgAbsX > 0.72) continue;
-            if (fgNdc.y < -0.55 || fgNdc.y > 0.78) continue;
-            if (bgAbsX > 0.72 || bgNdc.y < -0.65 || bgNdc.y > 0.78) continue;
-            if (Math.sign(fgNdc.x) === Math.sign(bgNdc.x) && Math.abs(fgNdc.x - bgNdc.x) < 0.45) continue;
-
-            const fgScr = projectBoxNdc(fgBox, cam);
-            const bgScr = projectBoxNdc(bgBox, cam);
-            if (fgScr.inFront < 4 || bgScr.inFront < 4) continue;
-            const overlap = boxOverlapRatio(fgScr, bgScr);
-
-            if (overlap < fallbackOverlap) {
-              fallbackOverlap = overlap;
-              fallbackBest = { position: candPos.clone(), target: target.clone(), fov };
+    for (const testCamY of camYChoices) {
+      for (const sideSign of [1, -1]) {
+        for (const dist of dists) {
+          for (const azDeg of azList) {
+            const az = azDeg * DEG2RAD;
+            const dirBehind = dirFgToBg.clone().negate().multiplyScalar(Math.cos(az))
+              .addScaledVector(sideRight, sideSign * Math.sin(az));
+            let candPos = fgHead.clone().addScaledVector(dirBehind, dist);
+            candPos.y = testCamY;
+            if (!isCar && setSpec?.interior) {
+              candPos = clampInsideRoom(candPos, setSpec, 0.28);
             }
-            if (overlap >= 0.18) continue;
+            if (candPos.distanceTo(fgHead) < 0.60) continue;
 
-            const insideBonus = isInsideInteriorRoom(candPos, setSpec, 0.22) ? 0 : 50;
-            const fgTargetDist = Math.abs(fgAbsX - 0.54);
-            const bgTargetDist = Math.abs(bgNdc.x - (-Math.sign(fgNdc.x) * 0.20));
-            const score =
-              insideBonus +
-              overlap * 20 +
-              fgTargetDist * 3 +
-              bgTargetDist * 2 +
-              (azDeg - 26) * 0.03 +
-              (lens !== baseLens ? 1.5 : 0);
+            const camToBg = bgHead.clone().sub(candPos);
+            camToBg.y = 0;
+            const camRight = camToBg.lengthSq() > 1e-4
+              ? new THREE.Vector3().crossVectors(camToBg.normalize(), WORLD_UP).normalize()
+              : sideRight;
 
-            if (score < bestScore) {
-              bestScore = score;
-              best = { position: candPos.clone(), target: target.clone(), fov };
+            for (const targetY of targetYChoices) {
+              for (const panDist of [0.0, 0.18, 0.35, 0.55, 0.75, 1.0, 1.25, -0.18, -0.35, -0.55]) {
+                const target = bgHead.clone().addScaledVector(camRight, -sideSign * panDist);
+                target.y = targetY;
+
+                cam.position.copy(candPos);
+                cam.lookAt(target);
+                cam.updateMatrixWorld(true);
+
+                const fgNdc = fgHead.clone().project(cam);
+                const bgNdc = bgHead.clone().project(cam);
+                if (fgNdc.z > 1 || bgNdc.z > 1 || fgNdc.z < -1 || bgNdc.z < -1) continue;
+
+                const fgAbsX = Math.abs(fgNdc.x);
+                const bgAbsX = Math.abs(bgNdc.x);
+                if (fgAbsX < 0.44 || fgAbsX > 0.84) continue;
+                if (fgNdc.y < -0.62 || fgNdc.y > 0.85) continue;
+                if (bgAbsX > 0.78 || bgNdc.y < -0.70 || bgNdc.y > 0.82) continue;
+                if (Math.sign(fgNdc.x) === Math.sign(bgNdc.x) && Math.abs(fgNdc.x - bgNdc.x) < 0.45) continue;
+
+                const fgScr = projectBoxNdc(fgBox, cam);
+                const bgScr = projectBoxNdc(bgBox, cam);
+                if (fgScr.inFront < 4 || bgScr.inFront < 4) continue;
+                const fgBoxCenterX = (fgScr.minX + fgScr.maxX) * 0.5;
+                if (Math.abs(fgBoxCenterX) < 0.42) continue;
+
+                const overlap = boxOverlapRatio(fgScr, bgScr);
+                let behindCount = 0;
+                for (const other of allCast) {
+                  const pCam = (other.headWorld || other.position).clone().applyMatrix4(cam.matrixWorldInverse);
+                  if (pCam.z >= -0.20) behindCount++;
+                }
+
+                if (overlap + behindCount * 0.5 < fallbackOverlap) {
+                  fallbackOverlap = overlap + behindCount * 0.5;
+                  fallbackBest = { position: candPos.clone(), target: target.clone(), fov };
+                }
+                if (overlap >= 0.16) continue;
+
+                const insideBonus = isInsideInteriorRoom(candPos, setSpec, 0.22) ? 0 : 50;
+                const fgTargetDist = Math.abs(fgAbsX - 0.55);
+                const bgTargetDist = Math.abs(bgNdc.x - (-Math.sign(fgNdc.x) * 0.20));
+                const score =
+                  insideBonus +
+                  behindCount * 25 +
+                  overlap * 20 +
+                  fgTargetDist * 3 +
+                  bgTargetDist * 2 +
+                  (azDeg - 26) * 0.03 +
+                  (lens !== baseLens ? 1.5 : 0);
+
+                if (score < bestScore) {
+                  bestScore = score;
+                  best = { position: candPos.clone(), target: target.clone(), fov };
+                }
+              }
             }
           }
         }
       }
     }
-    if (best && bestScore < 5) break;
+    if (best && bestScore < 6) break;
   }
 
   return best || fallbackBest;
+}
+
+function getCastRequiredBox(entry, shotLower, castCount) {
+  const full = estimateCastBox(entry);
+  const isWide = shotLower === 'wide' || shotLower === 'extreme wide';
+  if (isWide) return full;
+  const isTight = shotLower === 'close-up' || shotLower === 'medium close-up' || shotLower === 'extreme close-up';
+  if (isTight) {
+    const head = entry.headWorld || entry.position.clone().add(new THREE.Vector3(0, 1.4, 0));
+    return new THREE.Box3(
+      new THREE.Vector3(head.x - 0.16, Math.max(full.min.y, head.y - 0.24), head.z - 0.16),
+      new THREE.Vector3(head.x + 0.16, Math.min(full.max.y, head.y + 0.14), head.z + 0.16)
+    );
+  }
+  // Medium and two-shots: head to waist.
+  const waistY = entry.hipsWorld
+    ? Math.max(full.min.y, entry.hipsWorld.y - 0.08)
+    : Math.max(full.min.y, entry.position.y + 0.78);
+  const topY = Math.max(waistY + 0.25, full.max.y);
+  return new THREE.Box3(
+    new THREE.Vector3(full.min.x, waistY, full.min.z),
+    new THREE.Vector3(full.max.x, topY, full.max.z)
+  );
+}
+
+function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = null) {
+  cam.updateMatrixWorld(true);
+  const isTight = shotLower === 'close-up' || shotLower === 'medium close-up' || shotLower === 'extreme close-up';
+  const isOts = shotLower === 'over the shoulder';
+
+  for (const c of castList) {
+    const headPt = c.headWorld || c.position.clone().add(new THREE.Vector3(0, 1.35, 0));
+    const headCam = headPt.clone().applyMatrix4(cam.matrixWorldInverse);
+    if (headCam.z >= -0.22) return false;
+    const posCam = c.position.clone().applyMatrix4(cam.matrixWorldInverse);
+    if (posCam.z >= -0.15) return false;
+
+    if (isOts) {
+      // In OTS, foreground shoulder may extend past edge; require foreground head & background upper body in frame.
+      if (c.id === fgBehindId) {
+        const hp = headPt.clone().project(cam);
+        if (Math.abs(hp.x) > 0.94 || Math.abs(hp.y) > 0.92) return false;
+      } else if (primaryIds.has(c.id)) {
+        const head = c.headWorld || c.position.clone().add(new THREE.Vector3(0, 1.4, 0));
+        const chest = c.chestWorld || c.position.clone().add(new THREE.Vector3(0, 1.0, 0));
+        for (const pt of [head, chest]) {
+          const p = pt.clone().project(cam);
+          if (p.z < -1 || p.z > 1 || Math.abs(p.x) > 0.94 || Math.abs(p.y) > 0.94) return false;
+        }
+      } else {
+        // Non-primary cast (e.g. spot-targeted OTS like bw_08): ensure head is inside frustum.
+        const hp = headPt.clone().project(cam);
+        if (hp.z < -1 || hp.z > 1 || Math.abs(hp.x) > 0.96 || Math.abs(hp.y) > 0.96) return false;
+      }
+      continue;
+    }
+
+    if (isTight) {
+      const distClose = c.position.distanceTo(headPt) + 0.1;
+      if (primaryIds.has(c.id)) {
+        if (headCam.length() < (shotLower === 'extreme close-up' ? 0.45 : 0.65)) return false;
+        const reqBox = getCastRequiredBox(c, shotLower, castList.length);
+        const scr = projectBoxNdc(reqBox, cam);
+        if (scr.inFront < 8 || scr.minX < -0.96 || scr.maxX > 0.96 || scr.minY < -0.96 || scr.maxY > 0.96) {
+          return false;
+        }
+      } else if (c.headWorld) {
+        // Secondary cast near the primary subject shouldn't sit just outside the bottom/side frustum edge.
+        const hp = headPt.clone().project(cam);
+        if (Math.abs(hp.x) > 0.98 || Math.abs(hp.y) > 0.98) {
+          if (distClose > 0 && headCam.length() < 2.2) return false;
+        }
+      }
+      continue;
+    }
+
+    if (headCam.length() < 0.62) return false;
+    const reqBox = getCastRequiredBox(c, shotLower, castList.length);
+    const scr = projectBoxNdc(reqBox, cam);
+    if (scr.inFront < 8) return false;
+    const isThroughCast = Boolean(c.spec?.facing?.through);
+    const pad = (shotLower === 'wide' || shotLower === 'extreme wide') ? (isThroughCast ? 1.05 : 1.015) : 0.995;
+    if (scr.minX < -pad || scr.maxX > pad || scr.minY < -pad || scr.maxY > pad) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function enforceFramingRequirements({ position, target, fov, aspect, castMap, setSpec, spec, anchorSubject }) {
+  const castList = Array.from(castMap.values());
+  if (!castList.length) return { position, target, fov };
+  const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
+  if (shotLower === 'pov') return { position, target, fov };
+
+  const fgBehindId = spec.from?.behind || null;
+  const primaryIds = new Set();
+  if (anchorSubject) primaryIds.add(anchorSubject.id);
+  if (typeof spec.look_at === 'string' && !spec.look_at.startsWith('spot:')) {
+    const cid = spec.look_at.split('.')[0];
+    if (castMap.has(cid)) primaryIds.add(cid);
+  }
+  if (!primaryIds.size) primaryIds.add(castList[0].id);
+
+  const testCam = new THREE.PerspectiveCamera(fov, aspect, 0.05, 60);
+  testCam.position.copy(position);
+  testCam.lookAt(target);
+  if (isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) {
+    return { position, target, fov };
+  }
+
+  const isCar = setSpec?.id === 'set.car_interior';
+  const isTight = shotLower === 'close-up' || shotLower === 'medium close-up' || shotLower === 'extreme close-up';
+
+  // Check if any cast member is currently behind the camera.
+  let anyBehind = false;
+  for (const c of castList) {
+    const hc = (c.headWorld || c.position).clone().applyMatrix4(testCam.matrixWorldInverse);
+    if (hc.z >= -0.22) {
+      anyBehind = true;
+      break;
+    }
+  }
+
+  const frameList = (isTight && !anyBehind && castList.some((c) => primaryIds.has(c.id)))
+    ? castList.filter((c) => primaryIds.has(c.id) || (c.headWorld && c.headWorld.distanceTo((anchorSubject || castList[0]).headWorld || new THREE.Vector3()) < 1.5))
+    : castList;
+
+  const centroid = new THREE.Vector3();
+  for (const c of frameList) {
+    const reqBox = getCastRequiredBox(c, shotLower === 'over the shoulder' ? 'medium' : shotLower, castList.length);
+    centroid.add(reqBox.getCenter(new THREE.Vector3()));
+  }
+  centroid.divideScalar(Math.max(1, frameList.length));
+
+  const allCentroid = new THREE.Vector3();
+  for (const c of castList) {
+    allCentroid.add((c.headWorld || c.position).clone());
+  }
+  allCentroid.divideScalar(castList.length);
+
+  const pivot = anyBehind ? allCentroid : centroid;
+  const origDir = position.clone().sub(pivot);
+  const origHoriz = new THREE.Vector3(origDir.x, 0, origDir.z);
+  if (origHoriz.lengthSq() < 1e-4) origHoriz.set(0, 0, 1);
+  const baseDist = Math.max(1.2, origHoriz.length());
+  const baseUnit = origHoriz.clone().normalize();
+  const maxY = setSpec?.interior && setSpec?.size ? setSpec.size[1] - 0.25 : 4.5;
+
+  const targetChoices = anyBehind
+    ? [allCentroid.clone(), centroid.clone(), target.clone().lerp(allCentroid, 0.6)]
+    : [target.clone(), target.clone().lerp(centroid, 0.5), centroid.clone(), allCentroid.clone()];
+
+  const azGroups = isCar
+    ? [[0], [8, -8, 18, -18, 180]]
+    : [[0], [20, -20, 42, -42, 68, -68, 95, -95, 125, -125, 155, -155, 180]];
+  const distScales = isCar
+    ? [1.0, 1.3, 1.7]
+    : (anyBehind ? [0.75, 1.0, 1.28, 1.6, 2.1, 2.8] : [1.0, 1.28, 1.6, 2.0, 2.6, 3.3]);
+  const dyList = isCar ? [0, -0.18, 0.12] : [0, 0.18, -0.18];
+  const fovList = [...new Set([
+    fov,
+    Math.min(64, fov + 8),
+    Math.max(fov, 54),
+    Math.max(fov, 64),
+  ])];
+
+  let best = null;
+  let bestScore = Infinity;
+
+  // Prefer keeping the original azimuth (group 0: azDeg === 0) by widening FOV or stepping back before orbiting.
+  for (const azList of azGroups) {
+    for (const candFov of fovList) {
+      testCam.fov = candFov;
+      testCam.updateProjectionMatrix();
+      for (const candTarget of targetChoices) {
+        for (const dScale of distScales) {
+          for (const dy of dyList) {
+            for (const azDeg of azList) {
+              const dir = baseUnit.clone().applyAxisAngle(WORLD_UP, azDeg * DEG2RAD);
+              let candPos = new THREE.Vector3(
+                pivot.x + dir.x * baseDist * dScale,
+                THREE.MathUtils.clamp(position.y + dy, 0.45, maxY),
+                pivot.z + dir.z * baseDist * dScale
+              );
+              if (isCar) {
+                candPos.x = THREE.MathUtils.clamp(candPos.x, -0.48, 0.48);
+                candPos.y = THREE.MathUtils.clamp(candPos.y, 0.72, 1.25);
+                candPos.z = THREE.MathUtils.clamp(candPos.z, -0.78, 1.28);
+              } else if (setSpec?.interior) {
+                candPos = clampInsideRoom(candPos, setSpec, 0.28);
+                if (setSpec.id === 'set.bar' && candPos.z < -2.05) continue;
+              }
+
+              testCam.position.copy(candPos);
+              testCam.lookAt(candTarget);
+              if (!isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) continue;
+
+              const score =
+                (candFov - fov) * 0.04 +
+                Math.abs(azDeg) * 0.05 +
+                candTarget.distanceTo(target) * 1.1 +
+                Math.abs(dScale - 1.0) * 0.9;
+              if (score < bestScore) {
+                bestScore = score;
+                best = { position: candPos.clone(), target: candTarget.clone(), fov: candFov };
+              }
+            }
+          }
+        }
+        if (best && bestScore < 1.5) break;
+      }
+      if (best && bestScore < 2.0) break;
+    }
+    if (best) break;
+  }
+
+  // Fallback for interior sets where one cast member stepped just outside a room wall (e.g. doorway).
+  if (!best && anyBehind && setSpec?.interior && !isCar && Array.isArray(setSpec?.size)) {
+    const hw = Math.max(1.2, setSpec.size[0] * 0.5 - 0.32);
+    const hd = Math.max(1.2, setSpec.size[2] * 0.5 - 0.32);
+    const corners = [
+      new THREE.Vector3(-hw, 1.45, -hd),
+      new THREE.Vector3(hw, 1.45, -hd),
+      new THREE.Vector3(-hw, 1.45, hd),
+      new THREE.Vector3(hw, 1.45, hd),
+      new THREE.Vector3(-hw, 1.45, 0),
+      new THREE.Vector3(hw, 1.45, 0),
+    ];
+    for (const candFov of [Math.max(fov, 54), 64, 72]) {
+      testCam.fov = candFov;
+      testCam.updateProjectionMatrix();
+      for (const candPos of corners) {
+        for (const candTarget of [allCentroid.clone(), allCentroid.clone().setY(1.15)]) {
+          testCam.position.copy(candPos);
+          testCam.lookAt(candTarget);
+          if (isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId)) {
+            return { position: candPos, target: candTarget, fov: candFov };
+          }
+        }
+      }
+    }
+  }
+
+  return best || { position, target, fov };
 }
 
 /**
@@ -1011,7 +1276,11 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
 
     let dirVec;
     if (dirKey === 'behind') {
-      const az = preset.behindAzimuthDeg * DEG2RAD;
+      const hasRightHold = Boolean(anchorSubject.spec?.hold?.right || anchorSubject.spec?.hold?.both);
+      const azDeg = (!isThrough && !isAtDoor && shotLower === 'wide' && hasRightHold)
+        ? 54
+        : preset.behindAzimuthDeg;
+      const az = azDeg * DEG2RAD;
       dirVec = forward.clone().negate().multiplyScalar(Math.cos(az)).addScaledVector(right, Math.sin(az));
     } else if (dirKey === 'front') {
       const az = 12 * DEG2RAD;
@@ -1072,6 +1341,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           baseLens,
           setSpec,
           aspect,
+          allCast: Array.from(castMap.values()),
         });
         if (ots) {
           position.copy(ots.position);
@@ -1157,7 +1427,59 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   }
 
   if (applyFramingFixes && setSpec?.interior && setSpec.id !== 'set.car_interior' && !Array.isArray(from.position)) {
+    const preClamp = position.clone();
     position = clampInsideRoom(position, setSpec, 0.28);
+    const clampAmt = preClamp.distanceTo(position);
+    if (dirKey && anchorSubject && shotLower !== 'over the shoulder' && shotLower !== 'pov') {
+      const baseDist = Math.max(0.85, (from.distance ?? 2.6) * preset.distScale);
+      const anchorPos = anchorSubject.position;
+      const horizDist = Math.hypot(position.x - anchorPos.x, position.z - anchorPos.z);
+      const nearBackbar = setSpec.id === 'set.bar' && position.z < -2.3;
+      const sideClamped = (dirKey === 'left' || dirKey === 'right') && clampAmt > 0.25;
+      if (horizDist < Math.min(1.15, baseDist * 0.72) || nearBackbar || sideClamped) {
+        const origOffset = preClamp.clone().sub(anchorPos);
+        origOffset.y = 0;
+        const unit = origOffset.lengthSq() > 1e-4 ? origOffset.normalize() : new THREE.Vector3(0, 0, 1);
+        const tryAngles = (dirKey === 'left' || dirKey === 'right')
+          ? [180, 150, -150, 120, -120, 90, -90]
+          : [180, 150, -150, 120, -120, 90, -90, 60, -60];
+        let bestAlt = null;
+        let bestScoreAlt = -Infinity;
+        for (const aDeg of tryAngles) {
+          const rot = unit.clone().applyAxisAngle(WORLD_UP, aDeg * DEG2RAD);
+          const rawCand = new THREE.Vector3(anchorPos.x + rot.x * baseDist, position.y, anchorPos.z + rot.z * baseDist);
+          const cand = clampInsideRoom(rawCand, setSpec, 0.28);
+          if (setSpec.id === 'set.bar' && cand.z < -2.1) continue;
+          const hd = Math.hypot(cand.x - anchorPos.x, cand.z - anchorPos.z);
+          const cAmt = rawCand.distanceTo(cand);
+          const scoreAlt = hd - cAmt * 1.5;
+          if (scoreAlt > bestScoreAlt) {
+            bestScoreAlt = scoreAlt;
+            bestAlt = cand;
+          }
+        }
+        const curScore = horizDist - clampAmt * 1.5;
+        if (bestAlt && (nearBackbar || bestScoreAlt > curScore + 0.15)) {
+          position.copy(bestAlt);
+        }
+      }
+    }
+  }
+
+  if (applyFramingFixes && !Array.isArray(from.position)) {
+    const enforced = enforceFramingRequirements({
+      position,
+      target,
+      fov,
+      aspect,
+      castMap,
+      setSpec,
+      spec,
+      anchorSubject,
+    });
+    position.copy(enforced.position);
+    target.copy(enforced.target);
+    fov = enforced.fov;
   }
 
   return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)) };

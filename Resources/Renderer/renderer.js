@@ -14,15 +14,16 @@ import {
   getPosedBounds,
 } from './pose.js';
 import {
-  clampInsideRoom,
   computeYawToward,
-  hideOccludingWalls,
   normalizeFacingAndAt,
   resolveAtPlacement,
   resolveCamera as resolveCameraGeometry,
   resolveCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
+import { settleCastPositions, settleLayout } from './settle.js';
+import { resolveCameraAndHideOccluders } from './occluders.js';
+import { setupSceneLighting } from './lighting.js';
 
 const DEG2RAD = Math.PI / 180;
 
@@ -49,71 +50,6 @@ function getOrCreateRenderer(width, height) {
   sharedRenderer.setPixelRatio(1);
   sharedRenderer.setSize(width, height, false);
   return sharedRenderer;
-}
-
-function setupLighting(scene, setCfg, lamps, setSpec, backgroundMode) {
-  const isNight = (setCfg.time || 'night') === 'night';
-  const lampsOn = ['lamp_on', 'candlelight', 'fluorescent_on', 'overhead_on'].includes(setCfg.lights);
-  const isTransparent = backgroundMode === 'transparent';
-
-  for (const lamp of lamps) {
-    if (lamp.bulb) lamp.bulb.visible = lampsOn;
-  }
-
-  if (setSpec?.lights?.day && setSpec?.lights?.night) {
-    const cfg = isNight ? setSpec.lights.night : setSpec.lights.day;
-    if (!isTransparent) {
-      scene.background = new THREE.Color(cfg.background || (isNight ? '#22314d' : '#ebe7dd'));
-      if (isNight) {
-        scene.fog = new THREE.Fog(cfg.background || '#22314d', 18, 38);
-      }
-    }
-    const amb = cfg.ambient || { color: '#ffffff', intensity: 0.7 };
-    scene.add(new THREE.HemisphereLight(amb.color, '#4a505c', amb.intensity));
-    if (cfg.key) {
-      const key = new THREE.DirectionalLight(cfg.key.color, cfg.key.intensity);
-      key.position.set(cfg.key.position[0], cfg.key.position[1], cfg.key.position[2]);
-      key.castShadow = true;
-      key.shadow.mapSize.set(2048, 2048);
-      key.shadow.camera.near = 1;
-      key.shadow.camera.far = 32;
-      key.shadow.camera.left = -10;
-      key.shadow.camera.right = 10;
-      key.shadow.camera.top = 10;
-      key.shadow.camera.bottom = -10;
-      key.shadow.bias = -0.0005;
-      key.shadow.normalBias = 0.025;
-      scene.add(key);
-    }
-    if (cfg.fill) {
-      const fill = new THREE.DirectionalLight(cfg.fill.color, cfg.fill.intensity);
-      fill.position.set(cfg.fill.position[0], cfg.fill.position[1], cfg.fill.position[2]);
-      scene.add(fill);
-    }
-    if (isNight && Array.isArray(cfg.lamps) && (lampsOn || setCfg.lights !== 'dark_powercut')) {
-      const warmAmbient = new THREE.AmbientLight(0xffddb0, lampsOn ? 0.42 : 0.24);
-      scene.add(warmAmbient);
-      for (const lp of cfg.lamps) {
-        const pt = new THREE.PointLight(lp.color || '#ffd28e', (lp.intensity || 0.9) * (lampsOn ? 1.0 : 0.55), 8, 1.5);
-        pt.position.set(lp.position[0], lp.position[1], lp.position[2]);
-        scene.add(pt);
-      }
-    }
-    return;
-  }
-
-  if (!isTransparent) {
-    scene.background = new THREE.Color(isNight ? '#283854' : '#ebe7dd');
-    if (isNight) scene.fog = new THREE.Fog('#283854', 15, 32);
-  }
-  scene.add(new THREE.HemisphereLight(isNight ? 0x80a8e0 : 0xfffaf0, isNight ? 0x3b485e : 0x8c8478, isNight ? 0.48 : 0.95));
-  const key = new THREE.DirectionalLight(isNight ? 0xcbe0ff : 0xfff5e4, isNight ? 1.45 : 1.35);
-  key.position.set(-4.5, 8.5, -9.0);
-  key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.bias = -0.0005;
-  key.shadow.normalBias = 0.025;
-  scene.add(key);
 }
 
 function projectScreenBox(charRoot, camera, width, height) {
@@ -197,118 +133,6 @@ function disposeTempScene(scene) {
   });
 }
 
-function collectOccluderMeshes(setGroup, staticPropGroups) {
-  const meshes = [];
-  const collectFrom = (root) => {
-    root.traverse((obj) => {
-      if (!obj.isMesh || obj.userData?.isOutline) return;
-      const n = (obj.name || '').toLowerCase();
-      const mn = (obj.material?.name || '').toLowerCase();
-      if (n.includes('glass') || n.includes('ceiling') || mn.includes('glass') || obj.material?.transparent) return;
-      if (!isHierarchyVisible(obj)) return;
-      meshes.push(obj);
-    });
-  };
-  collectFrom(setGroup);
-  for (const p of staticPropGroups) collectFrom(p);
-  return meshes;
-}
-
-function isSightlineClear(camPos, checkPoints, occluders, raycaster) {
-  for (const pt of checkPoints) {
-    const dir = pt.clone().sub(camPos);
-    const dist = dir.length();
-    if (dist < 0.15) continue;
-    dir.normalize();
-    raycaster.set(camPos, dir);
-    raycaster.near = 0.02;
-    raycaster.far = dist - 0.18;
-    const hits = raycaster.intersectObjects(occluders, false);
-    if (hits.length > 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function avoidCameraObstruction(camera, finalCam, camSpec, castList, setGroup, staticPropGroups, walls, setSpec) {
-  const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
-  if (shotLower === 'pov' || shotLower === 'over the shoulder') {
-    return hideOccludingWalls(camera, castList, walls);
-  }
-
-  let hiddenWalls = hideOccludingWalls(camera, castList, walls);
-  const raycaster = new THREE.Raycaster();
-
-  // Pick primary sightline points (subject head & chest, or look_at target when empty cast).
-  const checkPoints = [];
-  if (castList.length > 0) {
-    let primary = castList[0];
-    if (typeof camSpec?.look_at === 'string' && !camSpec.look_at.startsWith('spot:')) {
-      const cid = camSpec.look_at.split('.')[0];
-      const found = castList.find((c) => c.id === cid);
-      if (found) primary = found;
-    }
-    checkPoints.push(primary.headWorld.clone());
-    checkPoints.push(primary.chestWorld.clone());
-  } else {
-    checkPoints.push(finalCam.target.clone());
-  }
-
-  let occluders = collectOccluderMeshes(setGroup, staticPropGroups);
-  if (isSightlineClear(camera.position, checkPoints, occluders, raycaster)) {
-    return hiddenWalls;
-  }
-
-  const pivot = castList.length > 0 ? checkPoints[0] : finalCam.target;
-  const origOffset = camera.position.clone().sub(pivot);
-  const origHoriz = new THREE.Vector3(origOffset.x, 0, origOffset.z);
-  const horizDist = Math.max(0.9, origHoriz.length());
-  const isCar = setSpec?.id === 'set.car_interior';
-  const maxY = setSpec?.interior && setSpec?.size ? setSpec.size[1] - 0.25 : 5.0;
-
-  const azDeltas = [0, 22, -22, 42, -42, 65, -65, 92, -92, 125, -125, 165];
-  const dyList = [0, 0.35, 0.70, -0.20];
-  const distScales = [1.0, 0.72];
-
-  for (const distScale of distScales) {
-    for (const dy of dyList) {
-      for (const azDeg of azDeltas) {
-        if (azDeg === 0 && dy === 0 && distScale === 1.0) continue;
-        const rot = origHoriz.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), azDeg * DEG2RAD).multiplyScalar(distScale);
-        let candPos = new THREE.Vector3(
-          pivot.x + rot.x,
-          THREE.MathUtils.clamp(camera.position.y + dy, 0.35, maxY),
-          pivot.z + rot.z
-        );
-        if (horizDist < 0.9) {
-          candPos.x = pivot.x + rot.x;
-          candPos.z = pivot.z + rot.z;
-        }
-        if (!isCar && setSpec?.interior) {
-          candPos = clampInsideRoom(candPos, setSpec, 0.28);
-        }
-
-        camera.position.copy(candPos);
-        camera.lookAt(finalCam.target);
-        camera.updateMatrixWorld(true);
-
-        hiddenWalls = hideOccludingWalls(camera, castList, walls);
-        occluders = collectOccluderMeshes(setGroup, staticPropGroups);
-        if (isSightlineClear(camera.position, checkPoints, occluders, raycaster)) {
-          return hiddenWalls;
-        }
-      }
-    }
-  }
-
-  // Restore original if no clearer angle found.
-  camera.position.copy(finalCam.position);
-  camera.lookAt(finalCam.target);
-  camera.updateMatrixWorld(true);
-  return hideOccludingWalls(camera, castList, walls);
-}
-
 function buildSyncCastMap(sceneJson, setSpec, warnings) {
   const castMap = new Map();
   const castList = [];
@@ -375,6 +199,14 @@ export function resolveCamera(scene, options = {}) {
     ? sceneCopy.camera
     : resolveCameraSpec(sceneCopy, store.sets, sceneCopy.shot_type, sceneCopy.focus);
   const castMap = buildSyncCastMap(sceneCopy, setSpec, []);
+  const castArr = Array.from(castMap.values());
+  settleCastPositions(castArr, setSpec, {});
+  for (const entry of castArr) {
+    const tw = entry.spec.facing?.toward;
+    if (typeof tw === 'string' && tw !== 'camera' && !tw.startsWith('spot:')) {
+      entry.yaw = computeYawToward(entry.position, resolveLookAtPoint(tw, castMap, setSpec));
+    }
+  }
   const res = resolveCameraGeometry(camSpec, castMap, setSpec, options);
   return {
     position: res.position.toArray(),
@@ -382,6 +214,23 @@ export function resolveCamera(scene, options = {}) {
     lens_mm: res.lens_mm,
     fovDeg: Math.round(res.fov * 100) / 100,
   };
+}
+
+function updateCastWorldTelemetry(entry) {
+  entry.charRoot.updateWorldMatrix(true, true);
+  const headBone = getBone(entry.bones, 'head');
+  const chestBone = getBone(entry.bones, 'spine_02', 'chest');
+  const hipsBone = getBone(entry.bones, 'pelvis', 'hips');
+  if (headBone) headBone.getWorldPosition(entry.headBoneWorld);
+  entry.headWorld = getEyeCenterWorld(entry.charRoot, entry.bones);
+  entry.eyeCenterWorld = entry.headWorld.clone();
+  if (chestBone) chestBone.getWorldPosition(entry.chestWorld);
+  if (hipsBone) hipsBone.getWorldPosition(entry.hipsWorld);
+
+  entry.palmLeftWorld = getPalmWorldPos(entry.bones, 'l');
+  entry.palmRightWorld = getPalmWorldPos(entry.bones, 'r');
+  entry.handTargetWorld = entry.palmLeftWorld.clone().add(entry.palmRightWorld).multiplyScalar(0.5);
+  entry.bounds = getPosedBounds(entry.charRoot);
 }
 
 export async function render(sceneInput, options = {}) {
@@ -412,10 +261,11 @@ export async function render(sceneInput, options = {}) {
 
   const { setGroup, walls, lamps } = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
   scene.add(setGroup);
-  setupLighting(scene, setCfg, lamps, setSpec, backgroundMode);
 
-  // Place static props.
+  // Place static props and measure bounds for settling.
   const staticPropGroups = [];
+  const propEntries = [];
+  let propIdx = 0;
   for (const propItem of sceneJson.props || []) {
     if (!propItem || !propItem.id) continue;
     try {
@@ -436,8 +286,24 @@ export async function render(sceneInput, options = {}) {
         }
       });
       applyPencilToonAndOutlines(propObj, { outlineThickness: 0.008, saturation: 0.42, lift: 0.1 });
+      propObj.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(propObj);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const volume = Math.max(1e-5, size.x * size.y * size.z);
       scene.add(propObj);
       staticPropGroups.push(propObj);
+      propEntries.push({
+        idx: propIdx++,
+        id: propItem.id,
+        spec: propSpec,
+        obj: propObj,
+        box,
+        volume,
+        atSpot: propItem.at?.spot || null,
+        pinned: Boolean(propItem.pinned),
+        position: position.clone(),
+      });
     } catch (err) {
       warnings.push(`Failed prop "${propItem.id}": ${err.message}`);
     }
@@ -501,6 +367,15 @@ export async function render(sceneInput, options = {}) {
         palmLeftWorld: null,
         palmRightWorld: null,
       };
+      // Preliminary pose application so settling has accurate posed bounds.
+      applyPose(charRoot, poseDef, {
+        seatY,
+        basePosition: position,
+        lookPitchDeg: 0,
+        poseId: poseEntry.id,
+      });
+      updateCastWorldTelemetry(entry);
+
       castMap.set(member.id, entry);
       castList.push(entry);
       scene.add(charRoot);
@@ -509,13 +384,25 @@ export async function render(sceneInput, options = {}) {
     }
   }
 
-  // Initial camera pass so `facing: { toward: "camera" }` resolves cleanly.
+  // Settle layout before camera resolution and final posing.
+  const settled = settleLayout({ castList, propEntries, setGroup, setSpec });
+
+  // Refresh inter-cast facing after settling, then compute initial camera for `toward: "camera"`.
+  for (const entry of castList) {
+    const facing = entry.spec.facing || {};
+    if (typeof facing.toward === 'string' && facing.toward !== 'camera' && !facing.toward.startsWith('spot:')) {
+      const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
+      entry.yaw = computeYawToward(entry.position, targetPt);
+      entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
+    }
+  }
+
   const camSpec = sceneJson.camera && Object.keys(sceneJson.camera).length
     ? sceneJson.camera
     : resolveCameraSpec(sceneJson, store.sets, sceneJson.shot_type, sceneJson.focus);
   const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
 
-  // Apply facing, poses, toon outlines, and held props.
+  // Apply final facing, poses, toon outlines, and held props.
   for (const entry of castList) {
     const facing = entry.spec.facing || {};
     if (facing.toward === 'camera') {
@@ -551,20 +438,7 @@ export async function render(sceneInput, options = {}) {
       lift: 0.07,
     });
 
-    entry.charRoot.updateWorldMatrix(true, true);
-    const headBone = getBone(entry.bones, 'head');
-    const chestBone = getBone(entry.bones, 'spine_02', 'chest');
-    const hipsBone = getBone(entry.bones, 'pelvis', 'hips');
-    if (headBone) headBone.getWorldPosition(entry.headBoneWorld);
-    entry.headWorld = getEyeCenterWorld(entry.charRoot, entry.bones);
-    entry.eyeCenterWorld = entry.headWorld.clone();
-    if (chestBone) chestBone.getWorldPosition(entry.chestWorld);
-    if (hipsBone) hipsBone.getWorldPosition(entry.hipsWorld);
-
-    entry.palmLeftWorld = getPalmWorldPos(entry.bones, 'l');
-    entry.palmRightWorld = getPalmWorldPos(entry.bones, 'r');
-    entry.handTargetWorld = entry.palmLeftWorld.clone().add(entry.palmRightWorld).multiplyScalar(0.5);
-    entry.bounds = getPosedBounds(entry.charRoot);
+    updateCastWorldTelemetry(entry);
 
     const hold = entry.spec.hold || {};
     for (const handKey of ['both', 'right', 'left']) {
@@ -604,14 +478,43 @@ export async function render(sceneInput, options = {}) {
     }
   }
 
-  // Final camera resolution using posed character coordinates and bounds.
+  // Final camera resolution using settled, posed character coordinates and bounds.
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
+  if (initCam.position.distanceTo(finalCam.position) > 0.25) {
+    for (const entry of castList) {
+      if (entry.spec.facing?.toward === 'camera') {
+        entry.yaw = computeYawToward(entry.position, finalCam.position);
+        entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
+        applyPose(entry.charRoot, entry.poseDef, {
+          seatY: entry.seatY,
+          basePosition: entry.position,
+          lookPitchDeg: 0,
+          poseId: entry.poseEntry.id,
+        });
+        updateCastWorldTelemetry(entry);
+      }
+    }
+  }
+  if (castList.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
+    const spotId = camSpec.look_at.slice(5);
+    const nearProps = propEntries.filter((p) => p.atSpot === spotId);
+    if (nearProps.length > 0) {
+      let avgY = 0;
+      const center = new THREE.Vector3();
+      for (const p of nearProps) {
+        p.box.getCenter(center);
+        avgY += center.y;
+      }
+      finalCam.target.y = Math.max(0.2, Math.min(finalCam.target.y, avgY / nearProps.length + 0.12));
+    }
+  }
+
   const camera = new THREE.PerspectiveCamera(finalCam.fov, width / height, 0.05, 60);
   camera.position.copy(finalCam.position);
   camera.lookAt(finalCam.target);
   camera.updateMatrixWorld(true);
 
-  const hiddenWalls = avoidCameraObstruction(
+  const { hiddenWalls, hiddenObjects, subjectCoverage } = resolveCameraAndHideOccluders({
     camera,
     finalCam,
     camSpec,
@@ -619,8 +522,13 @@ export async function render(sceneInput, options = {}) {
     setGroup,
     staticPropGroups,
     walls,
-    setSpec
-  );
+    setSpec,
+  });
+
+  setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode, {
+    setGroup,
+    cameraPos: camera.position,
+  });
 
   const renderer = getOrCreateRenderer(width, height);
   renderer.setClearColor(0x000000, backgroundMode === 'transparent' ? 0 : 1);
@@ -631,28 +539,11 @@ export async function render(sceneInput, options = {}) {
   const png = dataUrl.split(',')[1] || '';
 
   // Diagnostics.
-  const raycaster = new THREE.Raycaster();
-  const visibleWallMeshes = [];
-  for (const wallGroup of walls.values()) {
-    if (!wallGroup.visible) continue;
-    wallGroup.traverse((obj) => {
-      if (obj.isMesh && !obj.userData.isOutline) visibleWallMeshes.push(obj);
-    });
-  }
-
   const castDiagnostics = castList.map((entry) => {
     const screenBox = projectScreenBox(entry.charRoot, camera, width, height);
     const inFrustum = isScreenBoxInFrustum(screenBox, width, height);
-
-    const dir = entry.headBoneWorld.clone().sub(camera.position);
-    const dist = dir.length();
-    let occluded = false;
-    if (dist > 1e-4 && visibleWallMeshes.length > 0) {
-      raycaster.set(camera.position, dir.normalize());
-      raycaster.near = 0.02;
-      raycaster.far = dist - 0.05;
-      occluded = raycaster.intersectObjects(visibleWallMeshes, false).length > 0;
-    }
+    const cov = subjectCoverage.get(entry.id) || { headVisible: inFrustum ? 1 : 0, torsoVisible: inFrustum ? 1 : 0 };
+    const occluded = inFrustum && cov.headVisible < 0.85 && cov.torsoVisible < 0.85;
 
     const yawRad = entry.yaw * DEG2RAD;
     const charFwdXZ = new THREE.Vector2(-Math.sin(yawRad), -Math.cos(yawRad)).normalize();
@@ -667,13 +558,15 @@ export async function render(sceneInput, options = {}) {
       occluded,
       screenBox,
       facingCamera,
+      headVisible: cov.headVisible,
+      torsoVisible: cov.torsoVisible,
     };
   });
 
   if (lastRenderState?.scene) {
     disposeTempScene(lastRenderState.scene);
   }
-  lastRenderState = { scene, camera, width, height, castList, setSpec };
+  lastRenderState = { scene, camera, width, height, castList, setSpec, settled, hiddenObjects };
 
   const ms = Math.round((performance.now() - t0) * 100) / 100;
   const result = { png, ms };
@@ -682,6 +575,8 @@ export async function render(sceneInput, options = {}) {
       substitutions,
       cast: castDiagnostics,
       hiddenWalls,
+      hiddenObjects,
+      settled,
       camera: {
         position: camera.position.toArray(),
         target: finalCam.target.toArray(),
@@ -753,6 +648,7 @@ export const SceneSketchRenderer = {
       cameraProjectionMatrix: camera.projectionMatrix.elements.slice(),
       cast: (castList || []).map((e) => ({
         id: e.id,
+        position: e.position?.toArray() || null,
         eyeCenter: e.eyeCenterWorld?.toArray() || null,
         palmLeft: e.palmLeftWorld?.toArray() || null,
         palmRight: e.palmRightWorld?.toArray() || null,

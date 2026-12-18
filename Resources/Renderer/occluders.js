@@ -1,0 +1,508 @@
+import * as THREE from './vendor/three/build/three.module.js';
+import { clampInsideRoom, hideOccludingWalls } from './cameraResolver.js';
+
+const DEG2RAD = Math.PI / 180;
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+const IGNORED_SET_OBJ_RE =
+  /^(floor|exterior_ground|yard_grass|forest_ground|trail_path|street_base|road_|sidewalk_|cabin_floor|hall_floor|house_interior_floor|store_interior_floor|foundation_skirt|bar_wood_floor|plank_|rug_|living_rug|wall_ceiling|ceiling)/i;
+
+const SEAT_OBJ_RE = /(chair|stool|bench|couch|armchair|bed|booth|bucket|boulder|porch_step|rock|crate|cushion)/i;
+const LEAN_OBJ_RE = /(counter|bar_top|bar_front|desk|wall|ladder|window|door)/i;
+const CAR_PROTECTED_NO_PROX_RE = /(dashboard_body|center_stack|driver_bucket|passenger_bucket|rear_bench|steering_wheel)/i;
+const SOFT_ARC_FURN_RE = /^(couch|kitchen_table|bed_single|building_north|building_south|building_east)$/i;
+
+function isHierarchyVisible(obj) {
+  let cur = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function collectMeshesAndBox(node) {
+  const meshes = [];
+  const box = new THREE.Box3();
+  node.updateMatrixWorld(true);
+  node.traverse((obj) => {
+    if (!obj.isMesh || obj.userData?.isOutline) return;
+    const n = (obj.name || '').toLowerCase();
+    const mn = (obj.material?.name || '').toLowerCase();
+    if (n.includes('glass') || n.includes('ceiling') || mn.includes('glass') || obj.material?.transparent) return;
+    meshes.push(obj);
+    if (obj.geometry) {
+      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+      const b = obj.geometry.boundingBox.clone();
+      b.applyMatrix4(obj.matrixWorld);
+      box.union(b);
+    }
+  });
+  return { meshes, box };
+}
+
+function isObjectProtectedByCast(id, box, castList, setSpec) {
+  const isCar = setSpec?.id === 'set.car_interior';
+  for (const c of castList) {
+    const hold = c.spec?.hold || {};
+    for (const pid of Object.values(hold)) {
+      if (pid && id === pid) return true;
+    }
+
+    const pose = String(c.poseEntry?.id || c.spec?.pose || '').toLowerCase();
+    const rawPose = String(c.spec?.pose || '').toLowerCase();
+
+    if (pose.startsWith('pose.sit_') || rawPose.startsWith('pose.sit_') ||
+        pose.startsWith('pose.lie_') || rawPose.startsWith('pose.lie_')) {
+      if (isCar && /^(driver_bucket|passenger_bucket|rear_bench|steering_wheel)$/i.test(id)) {
+        return true;
+      }
+      if (SEAT_OBJ_RE.test(id)) {
+        const dXZ = box.distanceToPoint(new THREE.Vector3(c.position.x, box.min.y, c.position.z));
+        if (dXZ < 0.35 && box.min.y <= c.position.y + (c.seatY ?? 0.5) + 0.20) {
+          return true;
+        }
+      }
+    }
+
+    if (pose.startsWith('pose.lean_') || rawPose.startsWith('pose.lean_') ||
+        pose.startsWith('pose.climb_') || rawPose.startsWith('pose.climb_')) {
+      if (LEAN_OBJ_RE.test(id)) {
+        const dXZ = box.distanceToPoint(new THREE.Vector3(c.position.x, box.min.y, c.position.z));
+        if (dXZ < 0.55) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Collect all non-cast, non-floor candidate occluder objects from the set and static props.
+ */
+export function collectCandidateOccluders(setGroup, staticPropGroups, castList, setSpec) {
+  const candidates = [];
+  const usedIds = new Set();
+
+  const pushCandidate = (idBase, node, isStaticProp) => {
+    if (!node) return;
+    const { meshes, box } = collectMeshesAndBox(node);
+    if (!meshes.length || box.isEmpty()) return;
+    if (!isStaticProp && box.max.y <= 0.06) return;
+
+    let uid = idBase;
+    if (usedIds.has(uid)) {
+      let idx = 2;
+      while (usedIds.has(`${idBase}#${idx}`)) idx++;
+      uid = `${idBase}#${idx}`;
+    }
+    usedIds.add(uid);
+
+    for (const m of meshes) {
+      m.userData._occluderId = uid;
+    }
+
+    candidates.push({
+      id: uid,
+      reportId: idBase,
+      node,
+      meshes,
+      box,
+      isStaticProp,
+      protectedByCast: isObjectProtectedByCast(idBase, box, castList, setSpec),
+    });
+  };
+
+  for (const propObj of staticPropGroups || []) {
+    pushCandidate(propObj.name || 'prop', propObj, true);
+  }
+
+  if (setGroup) {
+    const furn = setGroup.getObjectByName('furniture');
+    if (furn) {
+      for (const ch of furn.children) {
+        if (IGNORED_SET_OBJ_RE.test(ch.name || '')) continue;
+        pushCandidate(ch.name || 'furniture', ch, false);
+      }
+    }
+    const ext = setGroup.getObjectByName('floor_and_exterior');
+    if (ext) {
+      for (const ch of ext.children) {
+        if (IGNORED_SET_OBJ_RE.test(ch.name || '')) continue;
+        pushCandidate(ch.name || 'exterior', ch, false);
+      }
+    }
+    const lamps = setGroup.getObjectByName('lamps');
+    if (lamps) {
+      for (const ch of lamps.children) {
+        pushCandidate(ch.name || 'lamp', ch, false);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function buildSubjectSamplePoints(entry, camera) {
+  const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+  const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+
+  const headCenter = (entry.headBoneWorld || entry.headWorld || entry.position.clone().add(new THREE.Vector3(0, 1.45, 0))).clone();
+  const hipsCenter = (entry.hipsWorld || entry.position.clone().add(new THREE.Vector3(0, 0.85, 0))).clone();
+  const chestCenter = (entry.chestWorld || headCenter.clone().lerp(hipsCenter, 0.5)).clone();
+
+  const headPoints = [];
+  for (let ix = -1.5; ix <= 1.5; ix += 1) {
+    for (let iy = -1.5; iy <= 1.5; iy += 1) {
+      headPoints.push(
+        headCenter.clone()
+          .addScaledVector(camRight, ix * 0.055)
+          .addScaledVector(camUp, iy * 0.06 + 0.015)
+      );
+    }
+  }
+
+  const torsoPoints = [];
+  const torsoTop = headCenter.clone().add(new THREE.Vector3(0, -0.14, 0));
+  const torsoBot = hipsCenter.clone();
+  // For prone/lying poses where torsoTop and torsoBot are horizontally separated, interpolate in 3D.
+  if (torsoTop.distanceTo(torsoBot) < 0.15) {
+    torsoTop.copy(chestCenter).add(new THREE.Vector3(0, 0.15, 0));
+  }
+  for (let it = 0; it < 5; it++) {
+    const t = it / 4;
+    const spinePt = torsoBot.clone().lerp(torsoTop, t);
+    for (let ix = -1.5; ix <= 1.5; ix += 1) {
+      torsoPoints.push(spinePt.clone().addScaledVector(camRight, ix * 0.085));
+    }
+  }
+
+  return { headPoints, torsoPoints };
+}
+
+function evaluateOccluders(camera, castList, candidates, setSpec, target) {
+  camera.updateMatrixWorld(true);
+  const projScreenMatrix = new THREE.Matrix4().multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse
+  );
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(projScreenMatrix);
+  const isCar = setSpec?.id === 'set.car_interior';
+
+  const activeMeshes = [];
+  const proximityFlagged = new Set();
+
+  for (const cand of candidates) {
+    if (!isHierarchyVisible(cand.node)) continue;
+    const camDist = cand.box.distanceToPoint(camera.position);
+    const inFrustum = frustum.intersectsBox(cand.box);
+    if (!inFrustum && camDist >= 0.35) continue;
+
+    if (camDist < 0.6) {
+      if (!(isCar && CAR_PROTECTED_NO_PROX_RE.test(cand.reportId))) {
+        proximityFlagged.add(cand.id);
+      }
+    }
+    if (inFrustum) {
+      activeMeshes.push(...cand.meshes);
+    }
+  }
+
+  const raycaster = new THREE.Raycaster();
+  const flagged = new Set(proximityFlagged);
+  const coverageBySubject = new Map();
+
+  if (castList.length > 0) {
+    for (const entry of castList) {
+      const headCam = (entry.headWorld || entry.position).clone().applyMatrix4(camera.matrixWorldInverse);
+      if (headCam.z >= -0.05) {
+        coverageBySubject.set(entry.id, { headBlocked: 0, torsoBlocked: 0, inFront: false });
+        continue;
+      }
+
+      const { headPoints, torsoPoints } = buildSubjectSamplePoints(entry, camera);
+      const headHitsByCand = new Map();
+      const torsoHitsByCand = new Map();
+      let headBlockedAny = 0;
+      let torsoBlockedAny = 0;
+
+      const castRayBatch = (points, hitsMap) => {
+        let blockedAny = 0;
+        for (const pt of points) {
+          const dir = pt.clone().sub(camera.position);
+          const dist = dir.length();
+          if (dist < 0.12) continue;
+          dir.normalize();
+          raycaster.set(camera.position, dir);
+          raycaster.near = 0.02;
+          raycaster.far = dist - 0.08;
+          const hits = raycaster.intersectObjects(activeMeshes, false);
+          if (hits.length > 0) {
+            blockedAny++;
+            const seenThisRay = new Set();
+            for (const h of hits) {
+              const cid = h.object.userData?._occluderId;
+              if (cid && !seenThisRay.has(cid)) {
+                seenThisRay.add(cid);
+                hitsMap.set(cid, (hitsMap.get(cid) || 0) + 1);
+              }
+            }
+          }
+        }
+        return blockedAny;
+      };
+
+      headBlockedAny = castRayBatch(headPoints, headHitsByCand);
+      torsoBlockedAny = castRayBatch(torsoPoints, torsoHitsByCand);
+
+      for (const [cid, cnt] of headHitsByCand.entries()) {
+        if (cnt / headPoints.length > 0.15) flagged.add(cid);
+      }
+      for (const [cid, cnt] of torsoHitsByCand.entries()) {
+        if (cnt / torsoPoints.length > 0.15) flagged.add(cid);
+      }
+
+      coverageBySubject.set(entry.id, {
+        headBlocked: headBlockedAny / headPoints.length,
+        torsoBlocked: torsoBlockedAny / torsoPoints.length,
+        inFront: true,
+      });
+    }
+  } else if (target) {
+    // Empty-cast scene: flag objects blocking the sightline cone to target.
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+    const coneHits = new Map();
+    const totalRays = 25;
+    for (let ix = -2; ix <= 2; ix++) {
+      for (let iy = -2; iy <= 2; iy++) {
+        const pt = target.clone().addScaledVector(camRight, ix * 0.12).addScaledVector(camUp, iy * 0.10);
+        const dir = pt.sub(camera.position);
+        const dist = dir.length();
+        if (dist < 0.2) continue;
+        dir.normalize();
+        raycaster.set(camera.position, dir);
+        raycaster.near = 0.02;
+        raycaster.far = Math.max(0.1, dist - 0.35);
+        const hits = raycaster.intersectObjects(activeMeshes, false);
+        const seen = new Set();
+        for (const h of hits) {
+          const cid = h.object.userData?._occluderId;
+          if (cid && !seen.has(cid)) {
+            seen.add(cid);
+            coneHits.set(cid, (coneHits.get(cid) || 0) + 1);
+          }
+        }
+      }
+    }
+    for (const [cid, cnt] of coneHits.entries()) {
+      if (cnt / totalRays > 0.28) {
+        flagged.add(cid);
+      }
+    }
+  }
+
+  return { flagged, coverageBySubject };
+}
+
+function isCastInViewAndClear(camera, castList, shotLower) {
+  camera.updateMatrixWorld(true);
+  for (const c of castList) {
+    const camPt = (c.headWorld || c.position).clone().applyMatrix4(camera.matrixWorldInverse);
+    if (camPt.z >= -0.22) return false;
+    if (shotLower === 'wide' || shotLower === 'extreme wide' || shotLower === 'medium') {
+      const p = c.headWorld.clone().project(camera);
+      if (Math.abs(p.x) > 0.94 || Math.abs(p.y) > 0.94) return false;
+    }
+  }
+  return true;
+}
+
+function measurePostHideCoverage(camera, castList, candidates, walls) {
+  const activeMeshes = [];
+  for (const cand of candidates) {
+    if (!isHierarchyVisible(cand.node)) continue;
+    activeMeshes.push(...cand.meshes);
+  }
+  for (const w of walls.values()) {
+    if (!w.visible) continue;
+    w.traverse((obj) => {
+      if (obj.isMesh && !obj.userData?.isOutline) activeMeshes.push(obj);
+    });
+  }
+
+  const raycaster = new THREE.Raycaster();
+  const out = new Map();
+  for (const entry of castList) {
+    const headCam = (entry.headWorld || entry.position).clone().applyMatrix4(camera.matrixWorldInverse);
+    if (headCam.z >= -0.05) {
+      out.set(entry.id, { headVisible: 0, torsoVisible: 0 });
+      continue;
+    }
+    const { headPoints, torsoPoints } = buildSubjectSamplePoints(entry, camera);
+    let headClear = 0;
+    for (const pt of headPoints) {
+      const dir = pt.clone().sub(camera.position);
+      const dist = dir.length();
+      if (dist < 0.12) { headClear++; continue; }
+      raycaster.set(camera.position, dir.normalize());
+      raycaster.near = 0.02;
+      raycaster.far = dist - 0.08;
+      if (raycaster.intersectObjects(activeMeshes, false).length === 0) headClear++;
+    }
+    let torsoClear = 0;
+    for (const pt of torsoPoints) {
+      const dir = pt.clone().sub(camera.position);
+      const dist = dir.length();
+      if (dist < 0.12) { torsoClear++; continue; }
+      raycaster.set(camera.position, dir.normalize());
+      raycaster.near = 0.02;
+      raycaster.far = dist - 0.08;
+      if (raycaster.intersectObjects(activeMeshes, false).length === 0) torsoClear++;
+    }
+    out.set(entry.id, {
+      headVisible: Math.round((headClear / headPoints.length) * 1000) / 1000,
+      torsoVisible: Math.round((torsoClear / torsoPoints.length) * 1000) / 1000,
+    });
+  }
+  return out;
+}
+
+/**
+ * Resolve sightline obstructions:
+ * - Hide walls via `hideOccludingWalls`.
+ * - Identify non-cast objects covering > 15% of subject head/torso or within 0.6 m of camera.
+ * - If hiding would remove something a cast member holds, sits on, or leans on, move camera along its arc.
+ * - Hide flagged non-protected objects and return `{ hiddenWalls, hiddenObjects, subjectCoverage }`.
+ */
+export function resolveCameraAndHideOccluders({
+  camera,
+  finalCam,
+  camSpec,
+  castList,
+  setGroup,
+  staticPropGroups,
+  walls,
+  setSpec,
+}) {
+  const candidates = collectCandidateOccluders(setGroup, staticPropGroups, castList, setSpec);
+  const candById = new Map(candidates.map((c) => [c.id, c]));
+  for (const c of candidates) c.node.visible = true;
+
+  const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
+  const isCar = setSpec?.id === 'set.car_interior';
+  const origPos = finalCam.position.clone();
+  const target = finalCam.target.clone();
+
+  let hiddenWalls = hideOccludingWalls(camera, castList, walls);
+  let evalRes = evaluateOccluders(camera, castList, candidates, setSpec, target);
+
+  const hasProtectedFlagged = (flaggedSet) => {
+    for (const cid of flaggedSet) {
+      if (candById.get(cid)?.protectedByCast) return true;
+    }
+    return false;
+  };
+
+  const hasSoftArcFlagged = (flaggedSet) => {
+    for (const cid of flaggedSet) {
+      const c = candById.get(cid);
+      if (c && SOFT_ARC_FURN_RE.test(c.reportId)) return true;
+    }
+    return false;
+  };
+
+  // If hiding would remove a held/sat-on/leaned-on object (or key room landmark furniture), move camera along its arc.
+  if ((hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && shotLower !== 'pov') {
+    const needStrict = hasProtectedFlagged(evalRes.flagged);
+    const pivot = target.clone();
+    const offset = origPos.clone().sub(pivot);
+    const horiz = new THREE.Vector3(offset.x, 0, offset.z);
+    const maxY = setSpec?.interior && setSpec?.size ? setSpec.size[1] - 0.25 : 5.0;
+    const azDeltas = [18, -18, 36, -36, 56, -56, 82, -82, 110, -110, 140, -140, 170];
+    const dyList = [0, 0.28, 0.55, -0.15];
+    const distScales = hasSoftArcFlagged(evalRes.flagged) && !needStrict ? [1.0, 0.78, 1.25] : [1.0];
+
+    let chosenPos = null;
+    let chosenWalls = hiddenWalls;
+    let chosenEval = evalRes;
+    let bestFacingSum = -Infinity;
+
+    for (const distScale of distScales) {
+      for (const dy of dyList) {
+        for (const azDeg of azDeltas) {
+          const rot = horiz.clone().applyAxisAngle(WORLD_UP, azDeg * DEG2RAD).multiplyScalar(distScale);
+          let candPos = new THREE.Vector3(
+            pivot.x + rot.x,
+            THREE.MathUtils.clamp(origPos.y + dy, 0.35, maxY),
+            pivot.z + rot.z
+          );
+          if (!isCar && setSpec?.interior) {
+            candPos = clampInsideRoom(candPos, setSpec, 0.28);
+          }
+          camera.position.copy(candPos);
+          camera.lookAt(target);
+          camera.updateMatrixWorld(true);
+
+          if (castList.length > 0 && !isCastInViewAndClear(camera, castList, shotLower)) {
+            continue;
+          }
+
+          const candWalls = hideOccludingWalls(camera, castList, walls);
+          const candEval = evaluateOccluders(camera, castList, candidates, setSpec, target);
+          const ok = needStrict
+            ? !hasProtectedFlagged(candEval.flagged)
+            : (!hasProtectedFlagged(candEval.flagged) && !hasSoftArcFlagged(candEval.flagged));
+          if (ok) {
+            let fSum = 0;
+            for (const c of castList) {
+              const yawRad = (c.yaw || 0) * DEG2RAD;
+              const fwdX = -Math.sin(yawRad);
+              const fwdZ = -Math.cos(yawRad);
+              const dx = candPos.x - c.position.x;
+              const dz = candPos.z - c.position.z;
+              const d = Math.hypot(dx, dz) || 1;
+              fSum += (fwdX * dx + fwdZ * dz) / d;
+            }
+            if (!chosenPos || (needStrict && fSum > bestFacingSum + 0.35)) {
+              chosenPos = candPos;
+              chosenWalls = candWalls;
+              chosenEval = candEval;
+              bestFacingSum = fSum;
+            }
+            if (!needStrict || bestFacingSum > 0.4) break;
+          }
+        }
+        if (chosenPos && (!needStrict || bestFacingSum > 0.4)) break;
+      }
+      if (chosenPos && (!needStrict || bestFacingSum > 0.4)) break;
+    }
+
+    if (chosenPos) {
+      camera.position.copy(chosenPos);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      hiddenWalls = chosenWalls;
+      evalRes = chosenEval;
+    } else {
+      camera.position.copy(origPos);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      hiddenWalls = hideOccludingWalls(camera, castList, walls);
+      evalRes = evaluateOccluders(camera, castList, candidates, setSpec, target);
+    }
+  }
+
+  // Hide all non-protected flagged occluders.
+  const hiddenObjects = [];
+  for (const cid of [...evalRes.flagged].sort()) {
+    const cand = candById.get(cid);
+    if (!cand || cand.protectedByCast) continue;
+    cand.node.visible = false;
+    hiddenObjects.push(cand.reportId);
+  }
+
+  const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
+  return { hiddenWalls, hiddenObjects, subjectCoverage };
+}
