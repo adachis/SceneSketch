@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct SceneSketchSettings: View {
+    @AppStorage(SceneDrawOver.preferenceKey) private var drawOver = SceneDrawOver.defaultEnabled
     @AppStorage("promptCleanupEnabled") private var promptCleanup = true
     @AppStorage("exportPaper") private var paper = ""
     @AppStorage("exportOrientation") private var orientation = ExportOrientation.landscape.rawValue
@@ -15,6 +16,7 @@ struct SceneSketchSettings: View {
                     ForEach(Localization.languages) { Text($0.displayName).tag($0.code) }
                 }
                 Toggle(L("Clean up short frame descriptions before rendering"), isOn: $promptCleanup)
+                Toggle(L("Draw over 3D scenes automatically"), isOn: $drawOver)
                 Section(L("Export defaults")) {
                     Picker(L("Paper"), selection: $paper) {
                         Text(L("Ask when exporting")).tag("")

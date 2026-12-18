@@ -139,6 +139,7 @@ struct FrameEditor: View {
     let status: String
     @Binding var showHistory: Bool
     let generate: () -> Void
+    var drawOverAvailable = false
     var catalogInstalledOverride: Bool? = nil
     var previewImage: Data? = nil
 
@@ -206,6 +207,9 @@ struct FrameEditor: View {
                             Spacer()
                             Button(L("History…")) { showHistory = true }
                                 .disabled(document.frames[index].image == nil)
+                        }
+                        if document.isImageStale(for: frame), frame.renderedKind == .drawOver {
+                            Text(L("Drawing is out of date")).font(.callout).foregroundStyle(.secondary)
                         }
                         Picker(L("Scene"), selection: $document.frames[index].sceneID) {
                             ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) }
@@ -292,9 +296,12 @@ struct FrameEditor: View {
                             )
                             .padding(.top, 4)
                         }
-                        Button(action: generate) {
+                        Button {
+                            if hasScene3D { viewMode = .image }
+                            generate()
+                        } label: {
                             Label(
-                                busy ? L("Generating…") : (document.frames[index].image == nil ? L("Generate frame") : L("Generate another")),
+                                generationLabel(frame: frame, sceneAvailable: hasScene3D && catalogReady),
                                 systemImage: "pencil.and.outline"
                             )
                             .frame(maxWidth: .infinity)
@@ -307,6 +314,9 @@ struct FrameEditor: View {
                 }
                 .frame(minWidth: 310, idealWidth: 350, maxWidth: 400)
                 .disabled(busy)
+            }
+            .onAppear {
+                if frame.renderedKind == .drawOver || frame.renderedKind == .pencil { viewMode = .image }
             }
             .onChange(of: frameID) {
                 selectedItemID = nil
@@ -330,6 +340,15 @@ struct FrameEditor: View {
                 Button(L("Remove reference"), role: .destructive) { if let id = removing { document.frames[index].referenceIDs.removeAll { $0 == id }; document.removeUnusedReferences() }; removing = nil }
             }
         }
+    }
+
+    private func generationLabel(frame: StoryboardFrame, sceneAvailable: Bool) -> String {
+        if busy { return L("Generating…") }
+        if sceneAvailable {
+            if !drawOverAvailable { return L("Render pencil panel") }
+            return frame.renderedKind == .drawOver ? L("Redraw panel") : L("Draw over 3D scene")
+        }
+        return frame.image == nil ? L("Generate frame") : L("Generate another")
     }
 
     @ViewBuilder
