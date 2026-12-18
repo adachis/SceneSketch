@@ -40,7 +40,7 @@ extension SceneLayout {
                                                 action: shotText, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop in the hands of the actor visibly passing or receiving it.  An object put down before the moment ends is no longer held.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
+        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  An object put down before the moment ends is no longer held.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
         Set: \(set.name)
         People: \(zip(codes, characters).map { "\($0): \($1.name)" }.joined(separator: ", "))
         Shot: \(shotText)
@@ -72,11 +72,26 @@ extension SceneLayout {
             let seatNote = seatCue || previousStance == "sitting"
                 ? "Consider staying seated if \(character.name) keeps using the seat or is still driving." : ""
             let postureNote = upwardCue ? "Consider standing if \(character.name) gets to their feet." : seatNote
+            let peers = codes.indices.filter { $0 != index }
+            let gaze = #"\b(?:looks?|looked|glanc\w*|turns?|stares?|gazes?|faces?|watches|peers?) (?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
+            let peerGaze = peers.compactMap { peer -> (String, String.Index)? in
+                let pattern = gaze + SceneLayoutRules.namePattern(names[peer], among: names) + #"(?!['’]s)"#
+                return activity.range(of: pattern, options: [.regularExpression, .backwards])
+                    .map { (codes[peer], $0.lowerBound) }
+            }.max { $0.1 < $1.1 }?.0
+            let possibleAim = facingSpots.enumerated().first { _, spot in
+                let mark = spot.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "_", with: " ")
+                return SceneLayoutRules.matches(#"\b(?:look\w*|peer\w*|gaz\w*|star\w*)[^.!?]{0,65}\b"# +
+                    NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
+            }.map { facingMarks[$0.offset] }
+            let facingHint = peerGaze ?? possibleAim
+            let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
             Actor's relevant action: \(String(activity.prefix(420))).
             Previous posture: \(previousStance). Previous pose: \(previousPose?.displayName ?? "unknown"). Previous mark: \(previousMark). Previous prop: \(holding.isEmpty ? "nothing" : holding).
-            \(postureNote)
+            \(postureNote) \(gazeNote)
             """
 
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?",
@@ -90,7 +105,8 @@ extension SceneLayout {
             ]
             let localProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props).map(\.id)
             var seenProps = Set<String>()
-            let candidates = (localProps + mentions.map(\.id) + previousProps + rankedProps)
+            let namedProps = Array(localProps.reversed()) + mentions.map(\.id)
+            let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
                 silent ? [previousProps.first ?? "none"] : ["none"] + Array(candidates.prefix(8)))
@@ -121,7 +137,7 @@ extension SceneLayout {
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
-            var facingOptions = ["camera", "away_from_camera"] + others.map { codes[$0] } +
+            var facingOptions = [facingHint].compactMap { $0 } + ["camera", "away_from_camera"] + others.map { codes[$0] } +
                 unmarkedOpenings.map { "opening:" + $0.id } + facingMarks
             if silent {
                 let target = prior?["facing"]?["toward"]?.stringValue ?? "camera"
@@ -140,12 +156,12 @@ extension SceneLayout {
             for (token, spot) in zip(facingMarks, facingSpots) {
                 facing.labels[token] = Scene3DHelper.humanLabel(spot.id, droppingPrefix: "")
             }
-            let movementText = activity.isEmpty ? lowerAction : activity
+            let movementText = activity.isEmpty && (characters.count == 1 || namesInAction[index]) ? lowerAction : activity
             let exits = SceneLayoutRules.matches(
                 #"\b(?:leav\w*|left|exit\w*|depart\w*|offscreen|out of sight|(?:walk|run|sprint|stride|rush|head|go|goes|went|mov|storm|push)\w* (?:straight |back )?(?:out|off|away)|(?:go|leave)\b)\b"#,
                 movementText)
             let follows = SceneLayoutRules.matches(
-                #"\b(?:follow\w*|pursu\w*|chas\w*|trail\w*|lags? behind|(?:walk|run|march|hurry)\w* (?:behind|after))\b"#,
+                #"\b(?:follow\w*|pursu\w*|chas\w*|trail\w*|lag(?:s|ged|ging)?(?: behind)?|(?:walk|run|march|hurry)\w* (?:behind|after))\b"#,
                 movementText)
             let escapes = SceneLayoutRules.matches(
                 #"\b(?:flee\w*|escap\w*|bolts?|(?:run|rush|sprint|break)\w* [^.!?]{0,42}\baway\b|(?:run|rush|sprint)\w* for (?:the |an? )?(?:exit|door))\b"#,
@@ -154,9 +170,9 @@ extension SceneLayout {
                 #"\b(?:arriv\w*|enter\w*|emerg\w*|bursts? (?:in|out)|comes? in|return\w*|steps? (?:in|into|inside))\b"#, movementText)
             var possibleMovement: [LayoutMovement] = [.staying]
             if !silent {
+                if follows { possibleMovement.append(.following) }
                 possibleMovement.append(.approaching)
                 if enters { possibleMovement.append(.arriving) }
-                if follows { possibleMovement.append(.following) }
                 if exits || escapes { possibleMovement += [.withdrawing, .leaving] }
                 if escapes { possibleMovement.append(.fleeing) }
             }
@@ -167,10 +183,11 @@ extension SceneLayout {
                 "leaving": "physically leaves the scene or is going out of sight",
                 "approaching": "physically walks or runs toward a place or another person in the scene",
                 "withdrawing": "physically moves away from someone while remaining in the scene",
-                "following": "travels behind or pursues another person",
+                "following": "keeps moving behind a person, including trailing or lagging behind them",
                 "fleeing": "runs away from danger or pursuit",
             ]
-            groups.append(LayoutQuestionGroup(context: priorContext, slots: [movement, posture, held, facing, pose]))
+            let motionNote = follows ? "\nConsider following if this actor is physically behind someone in motion." : ""
+            groups.append(LayoutQuestionGroup(context: priorContext + motionNote, slots: [movement, posture, held, facing, pose]))
         }
 
         let selections = try await model.chooseForCast(scene: context, groups: groups)

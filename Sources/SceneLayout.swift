@@ -418,6 +418,14 @@ struct SceneLayout: Sendable {
         let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
         let namedEyes = cue?.size == .pov ? cue?.anchor : nil
+        let pronounViewer: Int? = {
+            let sex: String
+            if SceneLayoutRules.matches(#"^\s*her (?:pov|point of view)\s*(?:--|—|:)"#, lowered) { sex = "female" }
+            else if SceneLayoutRules.matches(#"^\s*his (?:pov|point of view)\s*(?:--|—|:)"#, lowered) { sex = "male" }
+            else { return nil }
+            let matches = characters.indices.filter { looks[characters[$0].id]?["sex"] == .string(sex) }
+            return matches.count == 1 ? matches.first : nil
+        }()
         let statedSize: CameraShot? = cue?.explicit == true ? cue?.size : nil
         let sizes = (frame.layoutShotSize ?? statedSize).map { [$0] } ?? (characters.isEmpty
             ? [.wide, .close, .medium, .extremeWide]
@@ -430,7 +438,7 @@ struct SceneLayout: Sendable {
         else if sizes == [.shoulder], !codes.isEmpty {
             sideOptions = namedShoulder.map { ["over_shoulder:" + codes[$0]] } ?? codes.map { "over_shoulder:" + $0 }
         } else if sizes == [.pov], !codes.isEmpty {
-            sideOptions = namedEyes.map { ["pov:" + codes[$0]] } ?? codes.map { "pov:" + $0 }
+            sideOptions = (namedEyes ?? pronounViewer).map { ["pov:" + codes[$0]] } ?? codes.map { "pov:" + $0 }
         } else if characters.count == 1 && lookingOut.first == true && !windows.isEmpty {
             sideOptions = ["through_window"]
         } else {
@@ -445,7 +453,7 @@ struct SceneLayout: Sendable {
         ]
         let spotContext = spots.map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
         let context = """
-        Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  Use an interior view for indoor action.
+        Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  A pronoun in the POV heading identifies the viewer.  Choose the performer or object visible to that viewer as the camera subject.  Use an interior view for indoor action.
         Period: \(period.rawValue)
         Set: \(set.name)
         Spots: \(spotContext)
@@ -630,10 +638,12 @@ struct SceneLayout: Sendable {
             }
             if let targetSpot { subject = "spot:" + targetSpot }
             else if let target = cue?.target { subject = codes[target] }
-            else if gaze.hasPrefix("spot:") { subject = gaze }
-            else if let target = codes.first(where: { $0 != codes[anchor] && id(for: $0) == gaze }) { subject = target }
-            else if codes.count == 2 && (subject == "set" || subject == codes[anchor] || subject == codes[anchor] + ".hands"),
-                    let peer = codes.first(where: { $0 != codes[anchor] }) { subject = peer }
+            else if !codes.contains(subject) || subject == codes[anchor] {
+                if gaze.hasPrefix("spot:") { subject = gaze }
+                else if let target = codes.first(where: { $0 != codes[anchor] && id(for: $0) == gaze }) { subject = target }
+                else if codes.count == 2 && (subject == "set" || subject == codes[anchor] || subject == codes[anchor] + ".hands"),
+                        let peer = codes.first(where: { $0 != codes[anchor] }) { subject = peer }
+            }
             if subject == cast[anchor]["at"]?["spot"]?.stringValue.map({ "spot:" + $0 }) {
                 subject = codes[anchor]
             }

@@ -296,6 +296,15 @@ enum SceneLayoutRules {
             let relative = clause.range(of: #",\s*(?:who|which)(?:[’']s)?\s+"#, options: .regularExpression)
             let main = relative.map { String(clause[..<$0.lowerBound]) } ?? clause
             let mainNames = mentions(in: main)
+            // A pronoun subject carries the previous actor into the next beat.
+            // A later name can be the recipient or object of that action.
+            if !active.isEmpty && matches(#"^\s*(?:he|she)\b"#, main) {
+                for index in active { actions[index].append(main) }
+                if let relative, let subject = mainNames.last?.index {
+                    actions[subject].append(String(clause[relative.upperBound...]))
+                }
+                continue
+            }
             let grouped = names.indices.filter { index in
                 let lower = names[index].lowercased()
                 guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return false }
@@ -315,7 +324,7 @@ enum SceneLayoutRules {
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
-                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
+                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
                                       String(main[next.range.upperBound...])) {
                         independent = next
                         break

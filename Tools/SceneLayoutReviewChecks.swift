@@ -162,6 +162,18 @@ enum SceneLayoutReviewChecks {
                            && id.map { current?["camera"]?["look_at"] == .string($0 + ".head") } == true,
                            "The POV anchor must respect occupied marks and refer to the exact pinned cast ID")
             }),
+            ("08 an explicit viewpoint pronoun identifies its one possible viewer", {
+                var draft = document("INT. KITCHEN", "HER POV — Bob slides the cup toward her.")
+                draft.frames[0].shot = .pov
+                draft.frames[0].hasExplicitShotSize = true
+                draft.characterLooks[alice.id] = .object(["sex": .string("female")])
+                draft.characterLooks[bob.id] = .object(["sex": .string("male")])
+                let result = try await layout(draft, Chooser(selections: ["camera side": "pov:person_2", "camera subject": "person_2"]))
+                let camera = result.shots.values.first?.scene["camera"]
+                try expect(camera?["from"]?["behind"]?.stringValue == alice.id.uuidString.lowercased()
+                           && camera?["look_at"]?.stringValue == bob.id.uuidString.lowercased() + ".head",
+                           "The explicit POV directive belongs to the viewer, and the camera aims at the other actor")
+            }),
             ("09 an unmentioned actor keeps continuity without a model question", {
                 let action = "Alice reaches for the door."
                 let prior = [bob.id.uuidString.lowercased(): actor(bob, "chair_1")]
@@ -180,6 +192,16 @@ enum SceneLayoutReviewChecks {
                                 && SceneLayoutRules.cameraCue(in: "  watches the Bob", names: [name, "Bob"]) == nil,
                                "Blank names must never anchor action or cameras")
                 }
+            }),
+            ("10 a pronoun subject stays with its preceding actor", {
+                let actions = SceneLayoutRules.actorActions(["Alice", "Bob"],
+                    in: "Alice sighs. She lifts the glass and hands it to Bob.")
+                try expect(actions[0].contains("lifts the glass") && !actions[1].contains("lifts the glass"),
+                           "The recipient of a handoff must not become its giver")
+                let group = SceneLayoutRules.actorActions(["Alice", "Bob"],
+                    in: "Alice heads toward the door, Bob lagging behind.")
+                try expect(!group[0].contains("lagging") && group[1].contains("lagging"),
+                           "A named trailing actor must own their own movement")
             }),
             ("13 posture cue counterexamples", {
                 let actions = [
@@ -279,7 +301,8 @@ enum SceneLayoutReviewChecks {
                 let described = StoryEntity(kind: .character, name: "Alice", description: "red, two braids")
                 let look = SceneLayoutRules.look(for: described, period: .modern)
                 try expect(look["hair"]?["color"] != .string("red"), "An outfit color is independent of hairstyle")
-                try expect(SceneLayoutBlocking.focusSpot(in: "treehouse", spots: trail.spots ?? []) == nil,
+                let marks = catalog.sets.flatMap { $0.spots ?? [] }.filter { $0.id.contains("ladder") }
+                try expect(!marks.isEmpty && SceneLayoutBlocking.focusSpot(in: "treehouse", spots: marks) == nil,
                            "A structure is not a synonym for a climbing mark")
             }),
             ("21 queued layout reads the catalog after waiting for the drawing batch", {
