@@ -105,7 +105,6 @@ struct ModelManagementView: View {
                 }.disabled(!models.canManage)
             }
             Divider()
-            Text(L("Sketch style included with the app")).font(.callout)
             HStack {
                 Text(models.folder).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                 Spacer()

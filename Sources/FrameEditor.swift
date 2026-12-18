@@ -483,6 +483,7 @@ struct FrameEditor: View {
         }
         nextDoc.frames[index].scene3D = result.scene
         document = nextDoc
+        viewMode = .scene3D
     }
 
     private func applyWebViewChange(_ updatedScene: JSONValue) {

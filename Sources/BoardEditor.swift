@@ -234,6 +234,8 @@ struct BoardEditor: View {
                         } header: {
                             Button { sceneID = scene.id; selectedID = nil } label: {
                                 HStack { Text(scene.title).lineLimit(2); Spacer(); Text(filter == .all ? "\(document.frames.filter { $0.sceneID == scene.id }.count)" : "\(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }.count) / \(document.frames.filter { $0.sceneID == scene.id }.count)").monospacedDigit() }
+                                    .padding(.trailing, 8)
+                                    .padding(.bottom, 8)
                             }.buttonStyle(.plain).foregroundColor(colorScheme == .dark ? .white : nil).contextMenu {
                                 Button(L("Edit scene")) { sceneID = scene.id; selectedID = nil }
                                 Button(L("Move scene up")) { moveScene(scene.id, offset: -1) }

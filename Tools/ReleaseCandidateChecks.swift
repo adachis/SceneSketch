@@ -65,6 +65,7 @@ enum ReleaseCandidateChecks {
         for (scheme, name) in themes {
             try await Scene3DChecks.renderHostedImage(
                 BoardEditor(document: board.binding, renderService: service, previewScheduler: scheduler)
+                    .background(.background)
                     .environment(\.colorScheme, scheme),
                 size: CGSize(width: 1350, height: 850), to: output.appendingPathComponent("board-\(name).png"),
                 beforeCapture: {
@@ -80,6 +81,7 @@ enum ReleaseCandidateChecks {
             try await Scene3DChecks.renderHostedImage(
                 FrameEditor(document: board.binding, frameID: first.id, busy: false, status: "",
                             showHistory: .constant(false), generate: {}, drawOverAvailable: true)
+                    .background(.background)
                     .environment(\.initialFrameViewMode, .scene3D)
                     .environment(\.colorScheme, scheme),
                 size: CGSize(width: 1200, height: 850), to: output.appendingPathComponent("editor-\(name).png"),

@@ -190,6 +190,17 @@ struct StoryboardCheck {
             try result.image.write(to: URL(fileURLWithPath: args[5]))
             print(result.prompt)
         } else if mode == "document" {
+            if args.count == 2 {
+                let saved = try Data(contentsOf: URL(fileURLWithPath: args[1]))
+                let reopened = try StoryboardDocument(data: saved)
+                precondition(!CatalogPaths.isInstalled())
+                precondition(reopened.frames.allSatisfy { $0.scene3D == nil })
+                precondition(reopened.frames.contains { $0.approved && reopened.currentImage(for: $0) != nil })
+                let resaved = try reopened.encodedData()
+                precondition(resaved == saved)
+                print("PASS: the legacy board reopened without a catalog and saved byte-for-byte.")
+                return
+            }
             var original = StoryboardDocument()
             original.frames[0].description = "Two hikers on a bridge"
             original.frames[0].image = Data([1, 2, 3])
