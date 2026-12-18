@@ -1423,12 +1423,7 @@ enum Scene3DChecks {
         precondition(host.hasLiveWebGLResources)
 
         // 1. 3D preview requested during a FLUX job waits for the FLUX job to finish.
-        actor Gate {
-            private var cont: CheckedContinuation<Void, Never>?
-            func wait() async { await withCheckedContinuation { cont = $0 } }
-            func release() { cont?.resume(); cont = nil }
-        }
-        let fluxGate = Gate()
+        let fluxGate = AsyncGate()
         let service1 = RenderService()
         var order1: [String] = []
         let fluxTask = Task {
@@ -1451,7 +1446,7 @@ enum Scene3DChecks {
         }
         try await Task.sleep(for: .milliseconds(80))
         precondition(order1 == ["flux-start"], "3D preview must wait while FLUX job is active: \(order1)")
-        await fluxGate.release()
+        await fluxGate.open()
         try await fluxTask.value
         try await previewDuringFlux.value
         precondition(order1 == ["flux-start", "flux-end", "preview-done"])
@@ -1459,10 +1454,10 @@ enum Scene3DChecks {
 
         // 2. FLUX job requested during a 3D preview waits for the preview and for teardown/WebGL release.
         try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
-        let previewGate = Gate()
-        let previewEntered = Gate()
+        let previewGate = AsyncGate()
+        let previewEntered = AsyncGate()
         let service2 = RenderService(before3DRender: {
-            await previewEntered.release()
+            await previewEntered.open()
             await previewGate.wait()
         })
         var order2: [String] = []
@@ -1488,7 +1483,7 @@ enum Scene3DChecks {
         }
         try await Task.sleep(for: .milliseconds(80))
         precondition(order2.isEmpty, "FLUX job must wait for active 3D preview")
-        await previewGate.release()
+        await previewGate.open()
         _ = try await previewTask.value
         try await fluxAfterPreview.value
         precondition(order2 == ["preview-done", "flux-start"])
@@ -1501,10 +1496,10 @@ enum Scene3DChecks {
         defer { try? fm.removeItem(at: tempCatRoot) }
         try Data("{}".utf8).write(to: tempCatRoot.appendingPathComponent("index.json"))
 
-        let catPreviewGate = Gate()
-        let catPreviewEntered = Gate()
+        let catPreviewGate = AsyncGate()
+        let catPreviewEntered = AsyncGate()
         let service3 = RenderService(before3DRender: {
-            await catPreviewEntered.release()
+            await catPreviewEntered.open()
             await catPreviewGate.wait()
         })
         var order3: [String] = []
@@ -1519,7 +1514,7 @@ enum Scene3DChecks {
         }
         try await Task.sleep(for: .milliseconds(80))
         precondition(order3.isEmpty && fm.fileExists(atPath: tempCatRoot.path), "Catalog removal must wait while 3D render is pending")
-        await catPreviewGate.release()
+        await catPreviewGate.open()
         try await catPreviewTask.value
         await removeTask.value
         precondition(order3 == ["render-done", "catalog-removed"])
