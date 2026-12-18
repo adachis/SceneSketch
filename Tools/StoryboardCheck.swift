@@ -22,6 +22,13 @@ struct StoryboardCheck {
         } else if mode == "drawover-screenshots" {
             try await DrawOverChecks.screenshots(Array(args.dropFirst()))
             return
+        } else if mode == "catalog-file-check" || mode == "release-board-check" {
+            guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            let input = URL(fileURLWithPath: args[1])
+            let output = URL(fileURLWithPath: args[2], isDirectory: true)
+            if mode == "catalog-file-check" { try await ReleaseCandidateChecks.catalog(zip: input, output: output) }
+            else { try await ReleaseCandidateChecks.board(script: input, output: output) }
+            return
         } else if mode == "layout3d-cases" {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return
