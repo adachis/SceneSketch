@@ -5,7 +5,6 @@ struct LayoutSlot: Sendable {
     let name: String
     let options: [String]
     var labels: [String: String] = [:]
-    var sharedMenu: String?
     var selector: String? = nil
     var optionsByAnswer: [String: [String]] = [:]
 
@@ -45,7 +44,6 @@ struct LayoutQuestionGroup: Sendable {
                 guard options.count != 1 else { return nil }
                 var resolved = LayoutSlot(slot.name, options)
                 resolved.labels = slot.labels
-                resolved.sharedMenu = slot.sharedMenu.map { $0 + " (" + answer + ")" }
                 return resolved
             }
             return slot.selector != nil || slot.options.count != 1 ? slot : nil
@@ -69,15 +67,10 @@ struct LayoutQuestionGroup: Sendable {
 
 protocol SceneLayoutChoosing: Sendable {
     func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String]
-    func choose(context: String, slots: [LayoutSlot], scratchpad: Bool, question: String) async throws -> [String]
     func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]]
 }
 
 extension SceneLayoutChoosing {
-    func choose(context: String, slots: [LayoutSlot], scratchpad: Bool, question: String) async throws -> [String] {
-        try await choose(context: context, slots: slots, scratchpad: scratchpad)
-    }
-
     func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]] {
         var values: [[String]] = []
         for group in groups {
@@ -87,27 +80,6 @@ extension SceneLayoutChoosing {
         }
         return values
     }
-}
-
-struct LayoutPromptContext: Equatable, Sendable {
-    let shotID: UUID
-    let scene: String
-    let shot: String
-
-    @TaskLocal static var current: LayoutPromptContext?
-
-    static let setRules = "Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures."
-    static let castRules = """
-    Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  Someone who lowers or raises a prop still holds it.  A released object is absent from the hands after it has been put down or passed.  When depicting the decisive moment of a throw, include the object as it leaves the hands.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
-    """
-    static let blockingRules = "Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  A pronoun in the POV heading identifies the viewer.  Choose the performer or object visible to that viewer as the camera subject.  Use an interior view for indoor action."
-
-    static let promptRules = """
-    Set: match the location's main use.  Use specialized sets for their intended activity.  Substitute spacious rooms for unavailable interiors, and respect the period outdoors.
-    Actor: stage the named actor at the decisive visible moment.  Use the actor's own action first, and the shot to resolve pronouns.  An observer can stay and face someone leaving.  Turns and looks do not move the actor.  Keep the previous mark unless they travel on the set.  Driving stays in the seat.  Following means traveling behind a companion, approaching means traveling toward a person or place, and fleeing means escaping danger.  Show props still held, being given or explicitly accepted, or leaving the hand in a throw.  Omit props already released.  Match the pose to the posture and action.
-    Blocking: keep a continuing position.  Frame involved actors unless a tight insert or viewpoint is specified.  Over-shoulder foregrounds the observer.  Explicit POV uses the off-camera viewer's eyes and frames what they see.  Use an interior view for indoor action.
-    """
-
 }
 
 enum SceneLayoutError: Error {
@@ -222,13 +194,9 @@ struct SceneLayout: Sendable {
         }
         var previous: [UUID: JSONValue] = [:]
         var firstFrames: [UUID: StoryboardFrame] = [:]
-        var sceneCast: [UUID: Set<UUID>] = [:]
         for frame in document.frames {
             let group = frame.sceneID ?? frame.id
             if firstFrames[group] == nil { firstFrames[group] = frame }
-            let linked = castByFrame[frame.id] ?? Set(EntityTokens.mentioned(frame.description, entities: document.entities)
-                .filter { $0.kind == .character }.map(\.id))
-            sceneCast[group, default: []].formUnion(linked)
         }
         func remember(_ scene: JSONValue, in group: UUID) {
             let current = scene["cast"]?.arrayValue ?? []
@@ -269,14 +237,6 @@ struct SceneLayout: Sendable {
                 let action = ShotEnrichmentPolicy.actionText(for: frame, entities: document.entities)
                 let locationName = location?.name ?? ""
                 let description = location?.description ?? ""
-                let sceneNames = document.entities.filter { sceneCast[group]?.contains($0.id) == true }.map(\.name)
-                let sceneContext = """
-                Period: \(period.rawValue)
-                Heading: \(heading)
-                Location: \(locationName)
-                Description: \(description)
-                Scene cast: \(sceneNames.joined(separator: ", "))
-                """
                 let outsideLookingIn = SceneLayoutRules.matches(#"\boutside\b[^.!?]{0,120}\b(?:look\w*|view\w*)\s+(?:inside|in)\b"#,
                                                                  description.lowercased())
                 let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog,
@@ -288,7 +248,7 @@ struct SceneLayout: Sendable {
                 else {
                     let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
                     let task = """
-                    \(LayoutPromptContext.setRules)
+                    Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
                     Period: \(period.rawValue)
                     Heading: \(heading)
                     Location: \(locationName)
@@ -316,12 +276,7 @@ struct SceneLayout: Sendable {
                         }
                         return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
                     })
-                    let promptContext = LayoutPromptContext(shotID: frame.id, scene: sceneContext, shot: "First shot: " + String(firstAction.prefix(900)))
-                    let values = try await LayoutPromptContext.$current.withValue(promptContext) {
-                        try await choices(context: task, slots: [slot], scratchpad: false,
-                                          question: outsideLookingIn ? "Choose a set. Consider showing the interior through an exterior opening." : "Choose a set.")
-                    }
-                    let selected = values[0]
+                    let selected = try await choices(context: task, slots: [slot], scratchpad: false)[0]
                     guard let chosen = candidates.options.first(where: { $0.id == selected }) else {
                         throw SceneLayoutError.invalidChoices
                     }
@@ -347,16 +302,10 @@ struct SceneLayout: Sendable {
                         result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
                     }
                 }
-                let cast = characters.enumerated().map { "person_\($0.offset + 1): \($0.element.name)" }.joined(separator: ", ")
-                let promptContext = LayoutPromptContext(shotID: frame.id, scene: "Set: \(set.name)\nPeople: \(cast)",
-                                                        shot: "Shot: \(String(action.prefix(1100)))")
-                let shot = try await LayoutPromptContext.$current.withValue(promptContext) {
-                    try await layoutShot(
-                        frame: frame, set: set, characters: characters, action: action, period: period,
-                        previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
-                        setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated }
-                    )
-                }
+                let shot = try await layoutShot(
+                    frame: frame, set: set, characters: characters, action: action, period: period,
+                    previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil, setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated }
+                )
                 try Task.checkCancellation()
                 let time = start.duration(to: .now).components
                 let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
@@ -368,10 +317,10 @@ struct SceneLayout: Sendable {
         return result
     }
 
-    func choices(context: String, slots: [LayoutSlot], scratchpad: Bool, question: String) async throws -> [String] {
+    func choices(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
         let group = LayoutQuestionGroup(context: context, slots: slots)
         let active = group.activeSlots
-        let values = active.isEmpty ? [] : try await model.choose(context: context, slots: active, scratchpad: scratchpad, question: question)
+        let values = active.isEmpty ? [] : try await model.choose(context: context, slots: active, scratchpad: scratchpad)
         return try group.resolving(values)
     }
 
@@ -551,7 +500,7 @@ struct SceneLayout: Sendable {
         ]
         let spotContext = spots.map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
         let context = """
-        \(LayoutPromptContext.blockingRules)
+        Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  A pronoun in the POV heading identifies the viewer.  Choose the performer or object visible to that viewer as the camera subject.  Use an interior view for indoor action.
         Period: \(period.rawValue)
         Set: \(set.name)
         Spots: \(spotContext)
@@ -559,8 +508,7 @@ struct SceneLayout: Sendable {
         \(castContext.joined(separator: "\n"))
         Action: \(String(action.prefix(1100)))
         """
-        let selected = try await choices(context: context, slots: slots, scratchpad: scratchpad,
-                                         question: "Block the shot.\nCast positions and intent:\n" + castContext.joined(separator: "\n"))
+        let selected = try await choices(context: context, slots: slots, scratchpad: scratchpad)
         var cast: [JSONValue] = []
         var props = pinnedProps
         var held = Set(pinnedCast.flatMap { ($0["hold"]?.objectValue ?? [:]).values.compactMap(\.stringValue) })
