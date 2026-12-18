@@ -219,7 +219,6 @@ enum ModelPaths {
                 try await ModelInstaller.shared.installCatalog(archive, into: destination) { fraction, text in
                     Task { @MainActor in self.progress = fraction; self.status = text }
                 }
-                await RenderService.shared.teardownSceneRenderer()
                 status = L("3D catalog ready"); progress = 1
             } catch is CancellationError { status = L("Download paused.  Resume when you’re ready.") }
             catch { message = ModelError.message(error); status = L("Download incomplete") }
@@ -228,19 +227,32 @@ enum ModelPaths {
     }
     func removeCatalog3D() {
         guard canManage, let destination = try? CatalogPaths.root() else { return }
+        isWorking = true; message = ""; progress = 0; status = L("Removing 3D catalog…")
+        operation = Task {
+            await performRemoveCatalog3D(at: destination)
+            isWorking = false; operation = nil; refresh()
+        }
+    }
+
+    func performRemoveCatalog3D(at destination: URL, service: RenderService = .shared) async {
+        let archivePath = catalog.catalog3D?.path
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            if let archive = catalog.catalog3D {
-                let partial = destination.deletingLastPathComponent().appendingPathComponent(archive.path + ".partial")
-                if FileManager.default.fileExists(atPath: partial.path) {
-                    try FileManager.default.removeItem(at: partial)
+            try await service.performCatalogChange {
+                let fm = FileManager.default
+                if fm.fileExists(atPath: destination.path) {
+                    try fm.removeItem(at: destination)
+                }
+                if let archivePath {
+                    let partial = destination.deletingLastPathComponent().appendingPathComponent(archivePath + ".partial")
+                    if fm.fileExists(atPath: partial.path) {
+                        try fm.removeItem(at: partial)
+                    }
                 }
             }
-            Task { await RenderService.shared.teardownSceneRenderer() }
-            status = L("3D catalog removed"); refresh()
-        } catch { message = L("The 3D catalog couldn’t be removed.  Check the folder’s permissions.") }
+            status = L("3D catalog removed")
+        } catch {
+            message = L("The 3D catalog couldn’t be removed.  Check the folder’s permissions.")
+        }
     }
 }
 
@@ -314,7 +326,9 @@ actor ModelInstaller {
         }
         progress(0.92, L("Verifying %@…", L("3D scenes")))
         do {
-            try Self.installVerifiedCatalogZip(at: partial, expectedSHA256: archive.sha256, into: destinationRoot)
+            try await RenderService.shared.performCatalogChange {
+                try Self.installVerifiedCatalogZip(at: partial, expectedSHA256: archive.sha256, into: destinationRoot)
+            }
         } catch {
             try? fm.removeItem(at: partial)
             throw error
@@ -343,6 +357,8 @@ actor ModelInstaller {
             throw ModelError.integrity
         }
 
+        try validateExtractedTree(at: staging)
+
         let nested = staging.appendingPathComponent(destinationRoot.lastPathComponent, isDirectory: true)
         let payloadRoot = CatalogPaths.isInstalled(at: staging) ? staging : nested
         guard CatalogPaths.isInstalled(at: payloadRoot) else {
@@ -364,6 +380,39 @@ actor ModelInstaller {
                 try? fm.moveItem(at: backup, to: destinationRoot)
             }
             throw error
+        }
+    }
+
+    private nonisolated static func validateExtractedTree(at root: URL) throws {
+        let fm = FileManager.default
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey],
+            options: []
+        ) else {
+            throw ModelError.integrity
+        }
+        for case let itemURL as URL in enumerator {
+            var st = stat()
+            guard lstat(itemURL.path, &st) == 0 else {
+                throw ModelError.integrity
+            }
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFLNK {
+                throw ModelError.integrity
+            }
+            guard fileType == S_IFREG || fileType == S_IFDIR else {
+                throw ModelError.integrity
+            }
+            if fileType == S_IFREG && st.st_nlink > 1 {
+                throw ModelError.integrity
+            }
+            let resolved = itemURL.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path == canonicalRoot.path || resolved.path.hasPrefix(rootPrefix) else {
+                throw ModelError.integrity
+            }
         }
     }
 }

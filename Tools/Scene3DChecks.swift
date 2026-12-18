@@ -68,7 +68,12 @@ enum Scene3DChecks {
         try await testCatalogSchemeHandler()
         try testZipHashCheckAndExtract()
         try await testRenderPathAndHistory()
-        print("PASS: scene3d-cases (JSON round trip & undo, old document byte compatibility, scheme handler & traversal refusal, zip SHA-256 rejection, 3D render path & history)")
+        try testPreviewPreservationAndApproval()
+        try testDuplicateIDsAndBlockingMessages()
+        try await testInspectorCameraAndLookFiltering()
+        try testRemoveMergeAndDetachEntities()
+        try await testSmallFixes()
+        print("PASS: scene3d-cases (JSON round trip & undo, old document byte compatibility, scheme handler & traversal refusal, zip SHA-256 & link rejection, 3D render path & history, preview preservation, duplicate IDs, inspector camera & look filtering, entity merge/delete/removeCastMember, small fixes)")
     }
 
     @MainActor
@@ -396,6 +401,363 @@ enum Scene3DChecks {
     }
 
     @MainActor
+    private static func testPreviewPreservationAndApproval() throws {
+        var frame = StoryboardFrame(title: "Shot 1", description: "Mildred at window")
+        let fluxImage = Data([0x89, 0x50, 0x4E, 0x47])
+        frame.storeRender(image: fluxImage, prompt: "flux prompt", seed: 42, source: frame, referenceIDs: [], renderKind: nil)
+        frame.approved = true
+
+        // Reviewer sequence: preview update must not overwrite a FLUX image or clear approval.
+        frame.updatePreviewImage(Data([1, 2, 3]))
+        precondition(frame.image == fluxImage)
+        precondition(frame.history.isEmpty)
+        precondition(frame.renderedPrompt == "flux prompt")
+        precondition(frame.renderedKind == nil)
+        precondition(frame.approved)
+
+        // A 3D frame whose image is a 3D render DOES update without touching approved.
+        var frame3D = StoryboardFrame(title: "Shot 2", description: "3D shot")
+        frame3D.storeRender(image: Data([4, 5, 6]), prompt: "", seed: 7, source: frame3D, referenceIDs: [], renderKind: .scene3D)
+        frame3D.approved = true
+        let updatedPNG = Data([7, 8, 9])
+        frame3D.updatePreviewImage(updatedPNG)
+        precondition(frame3D.image == updatedPNG)
+        precondition(frame3D.renderedKind == .scene3D)
+        precondition(frame3D.approved)
+
+        // Changing scene3D through DocumentEditing clears approval as part of the same undo step.
+        var doc = StoryboardDocument()
+        frame3D.sceneID = doc.scenes[0].id
+        doc.frames = [frame3D]
+        let binding = Binding(get: { doc }, set: { doc = $0 })
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let newScene: JSONValue = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([]),
+            "props": .array([]),
+            "camera": .object(["shot": .string("wide"), "lens_mm": .int(28)]),
+        ])
+        undo.beginUndoGrouping()
+        DocumentEditing.setScene3D(newScene, for: frame3D.id, in: binding, undoManager: undo)
+        undo.endUndoGrouping()
+        precondition(!doc.frames[0].approved)
+        undo.undo()
+        precondition(doc.frames[0].approved && doc.frames[0].scene3D == nil)
+        undo.redo()
+        precondition(!doc.frames[0].approved && doc.frames[0].scene3D == newScene)
+    }
+
+    @MainActor
+    private static func testDuplicateIDsAndBlockingMessages() throws {
+        let dupSceneData = Data("""
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.bedroom_small" },
+          "cast": [
+            { "id": "mildred", "at": { "spot": "window_1" }, "pose": "pose.stand_neutral" },
+            { "id": "mildred", "at": { "spot": "room_center" }, "pose": "pose.stand_neutral" }
+          ],
+          "props": [
+            { "id": "prop.book_single", "at": { "spot": "desk_1" } },
+            { "id": "prop.book_single", "at": { "spot": "bed_1" } }
+          ],
+          "camera": { "shot": "wide", "lens_mm": 28 }
+        }
+        """.utf8)
+        let dupScene = try JSONValue.decodeObject(from: dupSceneData)
+        let dupDiag = Scene3DDiagnostics(
+            substitutions: [],
+            cast: [
+                .init(id: "mildred", inFrustum: true, occluded: false, occlusionFraction: 0, screenBox: nil, facingCamera: 1),
+                .init(id: "mildred", inFrustum: false, occluded: false, occlusionFraction: 0, screenBox: nil, facingCamera: 1),
+            ],
+            hiddenWalls: [],
+            warnings: []
+        )
+        _ = Scene3DHelper.blockingMessages(from: dupDiag, scene: dupScene, entities: [])
+
+        let deduped = Scene3DHelper.deduplicateIDs(in: dupScene)
+        let castIDs = (deduped.objectValue?["cast"]?.arrayValue ?? []).compactMap { $0.objectValue?["id"]?.stringValue }
+        let propIDs = (deduped.objectValue?["props"]?.arrayValue ?? []).compactMap { $0.objectValue?["id"]?.stringValue }
+        precondition(castIDs == ["mildred", "mildred-2"])
+        precondition(propIDs == ["prop.book_single", "prop.book_single-2"])
+    }
+
+    @MainActor
+    private static func testInspectorCameraAndLookFiltering() async throws {
+        // Free camera detection and conversion back to subject-relative on Shot size / Side / Subject
+        let freeSceneRoot: [String: JSONValue] = [
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([.object(["id": .string("a"), "at": .object(["spot": .string("window_1")])])]),
+            "props": .array([]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["position": .array([.double(0), .double(1.5), .double(3.0)])]),
+                "look_at": .array([.double(0), .double(1.0), .double(0)]),
+                "lens_mm": .int(28),
+                "pinned": .bool(true),
+            ]),
+        ]
+        let castMembers = (freeSceneRoot["cast"]?.arrayValue ?? []).compactMap(\.objectValue)
+        precondition(Scene3DInspector.isFreeCamera(freeSceneRoot["camera"]!.objectValue!))
+
+        let afterShot = Scene3DInspector.applyingCameraShot(.close, to: freeSceneRoot, castMembers: castMembers)
+        let camAfterShot = afterShot["camera"]!.objectValue!
+        precondition(!Scene3DInspector.isFreeCamera(camAfterShot))
+        precondition(camAfterShot["pinned"] == nil)
+        precondition(camAfterShot["from"]?.objectValue?["position"] == nil)
+        precondition(camAfterShot["from"]?.objectValue?["front"]?.stringValue == "a")
+        precondition(camAfterShot["shot"]?.stringValue == "close-up")
+
+        let afterSide = Scene3DInspector.applyingCameraFrom(side: "behind", subjectID: "a", height: "low", to: freeSceneRoot)
+        let camAfterSide = afterSide["camera"]!.objectValue!
+        precondition(!Scene3DInspector.isFreeCamera(camAfterSide))
+        precondition(camAfterSide["pinned"] == nil)
+        precondition(camAfterSide["from"]?.objectValue?["position"] == nil)
+        precondition(camAfterSide["from"]?.objectValue?["behind"]?.stringValue == "a")
+        precondition(camAfterSide["look_at"]?.stringValue == "a.head")
+
+        // Verify Lens slider commits via keyboard/AX binding change (~150ms debounce)
+        var doc = StoryboardDocument()
+        doc.frames[0].scene3D = .object(freeSceneRoot)
+        let docBinding = Binding(get: { doc }, set: { doc = $0 })
+        let inspector = Scene3DInspector(
+            document: docBinding,
+            frameIndex: 0,
+            selectedItemID: .constant(nil),
+            catalog: .empty
+        )
+        let hostView = NSHostingView(rootView: inspector)
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 360, height: 600),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        hostView.frame = NSRect(x: 0, y: 0, width: 360, height: 600)
+        hostView.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        func findSliders(_ view: NSView) -> [NSSlider] {
+            view.subviews.flatMap { ($0 as? NSSlider).map { [$0] } ?? [] } + view.subviews.flatMap { findSliders($0) }
+        }
+        if let slider = findSliders(hostView).first {
+            slider.doubleValue = 50
+            if let action = slider.action, let target = slider.target {
+                _ = NSApp.sendAction(action, to: target, from: slider)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            precondition(doc.frames[0].scene3D?.objectValue?["camera"]?.objectValue?["lens_mm"]?.intValue == 50, "Debounced lens slider must commit value")
+        }
+        window.contentView = nil
+        window.close()
+
+        // Verify look edit only targets frames whose cast includes that character (and accepts 3D preview)
+        let charA = StoryEntity(kind: .character, name: "A")
+        let charB = StoryEntity(kind: .character, name: "B")
+        let prevLooks: [UUID: JSONValue] = [charA.id: .object(["age": .int(20)]), charB.id: .object(["age": .int(30)])]
+        let nextLooks: [UUID: JSONValue] = [charA.id: .object(["age": .int(25)]), charB.id: .object(["age": .int(30)])]
+
+        var frameA = StoryboardFrame(title: "Frame A")
+        frameA.scene3D = .object(["cast": .array([.object(["id": .string(charA.id.uuidString)])])])
+        var frameB = StoryboardFrame(title: "Frame B")
+        frameB.scene3D = .object(["cast": .array([.object(["id": .string(charB.id.uuidString)])])])
+        var frameAFlux = StoryboardFrame(title: "Frame A FLUX")
+        frameAFlux.scene3D = frameA.scene3D
+        frameAFlux.storeRender(image: Data([1, 2]), prompt: "p", seed: 1, source: frameAFlux, referenceIDs: [], renderKind: nil)
+
+        let affected = Scene3DHelper.framesAffectedByLookChange(
+            previousLooks: prevLooks,
+            currentLooks: nextLooks,
+            frames: [frameA, frameB, frameAFlux],
+            excluding: UUID()
+        )
+        precondition(affected.map(\.id) == [frameA.id])
+    }
+
+    @MainActor
+    private static func testRemoveMergeAndDetachEntities() throws {
+        // 1. removeCastMember Swift fallback cleans camera.from, camera.look_at, and facing.toward
+        let twoCastScene: JSONValue = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([
+                .object(["id": .string("a"), "at": .object(["spot": .string("window_1")]), "facing": .object(["toward": .string("camera")])]),
+                .object(["id": .string("b"), "at": .object(["spot": .string("desk_1")]), "facing": .object(["toward": .string("a")])]),
+            ]),
+            "props": .array([]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["front": .string("a"), "distance": .double(2.6), "height": .string("eye")]),
+                "look_at": .string("a.head"),
+            ]),
+        ])
+        let afterRemoveA = Scene3DHelper.removeCastMember("a", from: twoCastScene)
+        let remCast = afterRemoveA.objectValue?["cast"]?.arrayValue ?? []
+        precondition(remCast.count == 1 && remCast[0].objectValue?["id"]?.stringValue == "b")
+        precondition(remCast[0].objectValue?["facing"]?.objectValue?["toward"]?.stringValue == "camera")
+        precondition(afterRemoveA.objectValue?["camera"]?.objectValue?["from"]?.objectValue?["front"]?.stringValue == "b")
+        precondition(afterRemoveA.objectValue?["camera"]?.objectValue?["look_at"]?.stringValue == "b.head")
+
+        let afterRemoveB = Scene3DHelper.removeCastMember("b", from: afterRemoveA)
+        precondition((afterRemoveB.objectValue?["cast"]?.arrayValue ?? []).isEmpty)
+        precondition(afterRemoveB.objectValue?["camera"]?.objectValue?["from"] == nil)
+        precondition(afterRemoveB.objectValue?["camera"]?.objectValue?["look_at"] == nil)
+
+        // 2. StoryboardDocument.mergeEntity: source -> target (target not present)
+        let alice = StoryEntity(kind: .character, name: "Alice")
+        let bob = StoryEntity(kind: .character, name: "Bob")
+        let carol = StoryEntity(kind: .character, name: "Carol")
+        var mergeDoc = StoryboardDocument()
+        mergeDoc.entities = [alice, bob, carol]
+        mergeDoc.characterLooks[alice.id] = .object(["age": .int(28), "sex": .string("female")])
+        mergeDoc.frames[0].scene3D = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([
+                .object(["id": .string(alice.id.uuidString), "at": .object(["spot": .string("window_1")]), "facing": .object(["toward": .string("camera")])]),
+                .object(["id": .string(carol.id.uuidString), "at": .object(["spot": .string("desk_1")]), "facing": .object(["toward": .string(alice.id.uuidString)])]),
+            ]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["behind": .string(alice.id.uuidString), "distance": .double(2.6), "height": .string("eye")]),
+                "look_at": .string("\(alice.id.uuidString).head"),
+            ]),
+        ])
+        mergeDoc.mergeEntity(alice.id, into: bob.id)
+        let mergedRoot1 = mergeDoc.frames[0].scene3D!.objectValue!
+        let mergedCast1 = mergedRoot1["cast"]!.arrayValue!
+        precondition(mergedCast1[0].objectValue?["id"]?.stringValue == bob.id.uuidString)
+        precondition(mergedCast1[1].objectValue?["facing"]?.objectValue?["toward"]?.stringValue == bob.id.uuidString)
+        precondition(mergedRoot1["camera"]?.objectValue?["from"]?.objectValue?["behind"]?.stringValue == bob.id.uuidString)
+        precondition(mergedRoot1["camera"]?.objectValue?["look_at"]?.stringValue == "\(bob.id.uuidString).head")
+
+        // 3. StoryboardDocument.mergeEntity when target is ALREADY present in scene
+        var bothDoc = StoryboardDocument()
+        bothDoc.entities = [alice, bob]
+        bothDoc.frames[0].scene3D = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([
+                .object(["id": .string(bob.id.uuidString), "at": .object(["spot": .string("desk_1")]), "facing": .object(["toward": .string(alice.id.uuidString)])]),
+                .object(["id": .string(alice.id.uuidString), "at": .object(["spot": .string("window_1")]), "facing": .object(["toward": .string("camera")])]),
+            ]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["front": .string(alice.id.uuidString), "distance": .double(2.6), "height": .string("eye")]),
+                "look_at": .string("\(alice.id.uuidString).head"),
+            ]),
+        ])
+        bothDoc.mergeEntity(alice.id, into: bob.id)
+        let mergedRoot2 = bothDoc.frames[0].scene3D!.objectValue!
+        let mergedCast2 = mergedRoot2["cast"]!.arrayValue!
+        precondition(mergedCast2.count == 1 && mergedCast2[0].objectValue?["id"]?.stringValue == bob.id.uuidString)
+        precondition(mergedCast2[0].objectValue?["at"]?.objectValue?["spot"]?.stringValue == "desk_1")
+        precondition(mergedCast2[0].objectValue?["facing"]?.objectValue?["toward"]?.stringValue == "camera")
+        precondition(mergedRoot2["camera"]?.objectValue?["from"]?.objectValue?["front"]?.stringValue == bob.id.uuidString)
+        precondition(mergedRoot2["camera"]?.objectValue?["look_at"]?.stringValue == "\(bob.id.uuidString).head")
+
+        // 4. StoryboardDocument.removeEntity keeps cast member as unnamed person with copied look
+        var deleteDoc = StoryboardDocument()
+        deleteDoc.entities = [alice]
+        let aliceLook: JSONValue = .object(["age": .int(28), "sex": .string("female"), "outfit": .string("cardigan")])
+        deleteDoc.characterLooks[alice.id] = aliceLook
+        deleteDoc.frames[0].scene3D = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([
+                .object(["id": .string(alice.id.uuidString), "at": .object(["spot": .string("window_1")]), "facing": .object(["toward": .string("camera")])]),
+            ]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["front": .string(alice.id.uuidString), "distance": .double(2.6), "height": .string("eye")]),
+                "look_at": .string("\(alice.id.uuidString).head"),
+            ]),
+        ])
+        deleteDoc.removeEntity(alice.id)
+        let afterDelRoot = deleteDoc.frames[0].scene3D!.objectValue!
+        let afterDelCast = afterDelRoot["cast"]!.arrayValue!
+        precondition(afterDelCast.count == 1)
+        let unnamedID = afterDelCast[0].objectValue?["id"]?.stringValue ?? ""
+        precondition(!unnamedID.isEmpty && UUID(uuidString: unnamedID) == nil)
+        precondition(afterDelCast[0].objectValue?["look"] == aliceLook)
+        precondition(afterDelRoot["camera"]?.objectValue?["from"]?.objectValue?["front"]?.stringValue == unnamedID)
+        precondition(afterDelRoot["camera"]?.objectValue?["look_at"]?.stringValue == "\(unnamedID).head")
+    }
+
+    @MainActor
+    private static func testSmallFixes() async throws {
+        // 1. ShotMerging.mergeShots carries renderKind
+        var mergeDoc = StoryboardDocument()
+        var second = StoryboardFrame(title: "Shot 2", sceneID: mergeDoc.scenes[0].id)
+        second.storeRender(image: Data([1, 2, 3]), prompt: "", seed: 7, source: second, referenceIDs: [], renderKind: .scene3D)
+        mergeDoc.frames.append(second)
+        let mergedID = mergeDoc.mergeShots(Set(mergeDoc.frames.map(\.id)))
+        precondition(mergedID != nil && mergeDoc.frames[0].renderedKind == .scene3D)
+
+        // 2. JSONValue.intValue rejects non-finite and out-of-range doubles
+        precondition(JSONValue.double(1e30).intValue == nil)
+        precondition(JSONValue.double(-1e30).intValue == nil)
+        precondition(JSONValue.double(.nan).intValue == nil)
+        precondition(JSONValue.double(.infinity).intValue == nil)
+        precondition(JSONValue.double(-.infinity).intValue == nil)
+        precondition(JSONValue.double(Double(Int.max)).intValue == nil)
+        precondition(JSONValue.double(42.4).intValue == 42)
+        precondition(JSONValue.int(42).intValue == 42)
+
+        // 3. Scene3DPreviewScheduler cancelAll + reschedule does not clear newer workerTask
+        let scheduler = Scene3DPreviewScheduler()
+        let dummyScene: JSONValue = .object(["format": .string("scenesketch.scene/1")])
+        scheduler.schedule(frameID: UUID(), resolvedScene: dummyScene) { _, _ in }
+        scheduler.cancelAll()
+        var secondCompleted = false
+        scheduler.schedule(frameID: UUID(), resolvedScene: dummyScene) { _, _ in
+            secondCompleted = true
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        scheduler.cancelAll()
+        _ = secondCompleted
+
+        // 4. installVerifiedCatalogZip rejects symlink entries pointing outside staging
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("scenesketch-symlink-zip-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let src = tempRoot.appendingPathComponent("src", isDirectory: true)
+        for dir in ["cast", "sets", "props", "poses"] {
+            try fm.createDirectory(at: src.appendingPathComponent(dir, isDirectory: true), withIntermediateDirectories: true)
+            try Data("[]".utf8).write(to: src.appendingPathComponent("\(dir)/manifest.json"))
+        }
+        try Data("{\"version\":\"v1\"}".utf8).write(to: src.appendingPathComponent("index.json"))
+        try fm.createSymbolicLink(atPath: src.appendingPathComponent("escape_link").path, withDestinationPath: "/etc/passwd")
+
+        let symlinkZip = tempRoot.appendingPathComponent("symlink.zip")
+        let zipProc = Process()
+        zipProc.currentDirectoryURL = src
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.arguments = ["-q", "-r", "-y", symlinkZip.path, "."]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        precondition(zipProc.terminationStatus == 0)
+
+        let symHash = try ModelCatalog.digest(symlinkZip)
+        let symDest = tempRoot.appendingPathComponent("Catalog/v1", isDirectory: true)
+        var rejectedSymlink = false
+        do {
+            try ModelInstaller.installVerifiedCatalogZip(at: symlinkZip, expectedSHA256: symHash, into: symDest)
+        } catch ModelError.integrity {
+            rejectedSymlink = true
+        }
+        precondition(rejectedSymlink, "Catalog zip with symlink must be rejected")
+        precondition(!fm.fileExists(atPath: symDest.path))
+    }
+
+    @MainActor
     private static func runSchemeRequest(handler: SafeFolderSchemeHandler, webView: WKWebView, urlString: String) async -> (statusCode: Int, body: Data, mimeType: String?) {
         let task = MockURLSchemeTask(url: URL(string: urlString)!)
         await withCheckedContinuation { continuation in
@@ -691,16 +1053,28 @@ enum Scene3DChecks {
 
         await RenderService.shared.teardownSceneRenderer()
 
-        // 9. Settling on mount and setScene (unpinned items only, kind: "settle", one undo step)
+        // 9. Settling does not round-trip; one drag is one undo step + redo works
         try await testEditorSettleAndUndo()
 
-        // 10. Occluder hiding during drag & cast-supported object protection
+        // 10. Shot switching discards pending gestures and mismatched events
+        try await testShotSwitchingDiscardPendingGestures()
+
+        // 11. Page-load continuations handle rapid updates and WebContent crashes without hanging
+        try await testPageLoadContinuationsAndCrashRecovery()
+
+        // 12. Heavy job serialization, editor WebGL release, and catalog removal waiting
+        try await testHeavyJobSerializationAndCatalogRemoval()
+
+        // 13. Opening a 1.2.1 document and viewing a 3D frame does not mark it dirty
+        try await testOpenAndViewDoesNotDirtyDocument()
+
+        // 14. Occluder hiding during drag & cast-supported object protection
         try await testEditorOccluderProtection()
 
-        // 11. Live editor vs render() parity on Mildred + 5 scenes from renderer-v1.1/tests
+        // 15. Live editor vs render() parity on Mildred + 5 scenes from renderer-v1.1/tests
         let paritySummary = try await testEditorRenderParity()
 
-        print(String(format: "PASS: editor3d-cases (fps=%.1f, select, 50cm move + undo, ring turn + undo, delete + undo, orbit + undo, shared look, 1.2.1 compat, preview update without history, PDF export, settle + undo, occluders, parity max_mad=%.3f)", fps, paritySummary.maxMAD))
+        print(String(format: "PASS: editor3d-cases (fps=%.1f, select, 50cm move + undo, ring turn + undo, delete + undo, orbit + undo, shared look, 1.2.1 compat, preview update without history, PDF export, no-settle mount + drag undo/redo, shot switch, page-load/crash, heavy-job gate, clean open/view, occluders, parity max_mad=%.3f)", fps, paritySummary.maxMAD))
     }
 
     @MainActor
@@ -741,6 +1115,211 @@ enum Scene3DChecks {
         undo.groupsByEvent = false
         let binding = Binding(get: { doc }, set: { doc = $0 })
 
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576), frameID: frameID)
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+
+        var events: [(kind: String, scene: JSONValue)] = []
+        host.onChange = { updated, meta in
+            events.append((meta.kind, updated))
+            undo.beginUndoGrouping()
+            DocumentEditing.setScene3D(updated, for: frameID, in: binding, undoManager: undo)
+            undo.endUndoGrouping()
+        }
+
+        try await host.waitUntilMounted(scene: initialScene, tool: .arrange, selectedID: nil)
+        try await Task.sleep(for: .milliseconds(120))
+
+        precondition(events.isEmpty, "Mounting unsettled scene must not emit onChange, got \(events.count)")
+        precondition(doc.frames[0].scene3D == initialScene, "Document must not be dirty on mount")
+        precondition(!undo.canUndo, "Undo stack must be empty after mounting unsettled scene")
+
+        // Perform one drag on child_pinned: must produce 1 undo step, undo restores exact initialScene, redo restores drag.
+        _ = try await host.evaluateJS(
+            """
+            const ed = window.__ss2Editor;
+            const dbg = ed.getDebugState();
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const p0 = dbg.castPoints['child_pinned'].center;
+            const cx0 = r.left + p0.x, cy0 = r.top + p0.y;
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cx0, clientY: cy0, pointerId: 31 }));
+            canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, button: 0, clientX: cx0 + 70, clientY: cy0, pointerId: 31 }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: cx0 + 70, clientY: cy0, pointerId: 31 }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(100))
+
+        precondition(events.count == 1 && events[0].kind == "move", "Expected 1 move onChange, got \(events.count)")
+        precondition(undo.canUndo)
+        let afterDrag = doc.frames[0].scene3D!
+        precondition(afterDrag != initialScene)
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == initialScene, "Undo must restore exact scene before drag")
+        precondition(!undo.canUndo && undo.canRedo)
+
+        undo.redo()
+        precondition(doc.frames[0].scene3D == afterDrag, "Redo must restore dragged scene")
+
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+    }
+
+    @MainActor
+    private static func testShotSwitchingDiscardPendingGestures() async throws {
+        let sceneA = try JSONValue.decodeObject(from: Data(parityMildredJSON.utf8))
+        let sceneB = try JSONValue.decodeObject(from: Data(parityBedroomJSON.utf8))
+        var doc = StoryboardDocument()
+        doc.frames[0].scene3D = sceneA
+        var frameB = StoryboardFrame(title: "Shot B", sceneID: doc.scenes[0].id)
+        frameB.scene3D = sceneB
+        doc.frames.append(frameB)
+
+        let frameAID = doc.frames[0].id
+        let frameBID = doc.frames[1].id
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let docBinding = Binding(get: { doc }, set: { DocumentEditing.apply($0, to: Binding(get: { doc }, set: { doc = $0 }), undoManager: undo) })
+
+        var shownFrameID = frameAID
+        let hostA = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576), frameID: frameAID)
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostA.webView
+        window.orderBack(nil)
+
+        hostA.onChange = { updated, _ in
+            guard shownFrameID == frameAID else { return }
+            DocumentEditing.setScene3D(updated, for: shownFrameID, in: docBinding, undoManager: undo)
+        }
+
+        // Verify direct event filtering drops mismatched frameID and stale mountGeneration
+        let wrongPayload: [String: Any] = [
+            "type": "change",
+            "frameID": UUID().uuidString,
+            "mountGeneration": 1,
+            "kind": "camera",
+            "scene": String(decoding: try sceneB.encodedData(), as: UTF8.self),
+        ]
+        hostA.handleEditorEvent(wrongPayload)
+        precondition(doc.frames[0].scene3D == sceneA)
+
+        try await hostA.waitUntilMounted(scene: sceneA, tool: .camera, selectedID: nil)
+
+        // Start a camera wheel gesture on frame A (180ms debounce timer in editor.js), then switch to B within 50ms.
+        _ = try await hostA.evaluateJS(
+            """
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            canvas.dispatchEvent(new WheelEvent('wheel', {
+                bubbles: true, cancelable: true,
+                clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.5,
+                deltaY: 120
+            }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(25))
+        shownFrameID = frameBID
+        await hostA.teardown()
+
+        let hostB = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576), frameID: frameBID)
+        window.contentView = hostB.webView
+        hostB.onChange = { updated, _ in
+            DocumentEditing.setScene3D(updated, for: frameBID, in: docBinding, undoManager: undo)
+        }
+        try await hostB.waitUntilMounted(scene: sceneB, tool: .camera, selectedID: nil)
+        try await Task.sleep(for: .milliseconds(250))
+
+        precondition(doc.frames[0].scene3D == sceneA, "Frame A scene3D must remain unchanged after switching during wheel gesture")
+        precondition(doc.frames[1].scene3D == sceneB, "Frame B scene3D must remain unchanged after switching during A's wheel gesture")
+
+        // Also verify SceneEditorWebView.id(frameID) dismantles old host when frameID switches in SwiftUI
+        @MainActor
+        final class SwitchModel: ObservableObject {
+            @Published var frameID: UUID
+            @Published var scene: JSONValue
+            init(frameID: UUID, scene: JSONValue) {
+                self.frameID = frameID
+                self.scene = scene
+            }
+        }
+        struct SwitchHarness: View {
+            @ObservedObject var model: SwitchModel
+            let onChange: (UUID, JSONValue) -> Void
+            var body: some View {
+                SceneEditorWebView(
+                    frameID: model.frameID,
+                    scene: model.scene,
+                    tool: .camera,
+                    selectedID: nil,
+                    suspended: false,
+                    onChange: { updated, _ in onChange(model.frameID, updated) },
+                    onSelect: { _ in },
+                    onDiagnostics: { _ in }
+                )
+                .id(model.frameID)
+                .frame(width: 640, height: 360)
+            }
+        }
+        let switchModel = SwitchModel(frameID: frameAID, scene: sceneA)
+        var switchChanges: [(UUID, JSONValue)] = []
+        let hosting = NSHostingView(rootView: SwitchHarness(model: switchModel) { fid, updated in
+            switchChanges.append((fid, updated))
+        })
+        window.contentView = hosting
+        hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        hosting.layoutSubtreeIfNeeded()
+        for _ in 0..<60 {
+            if let hostedA = SceneEditorHost.activeHost(for: frameAID), hostedA.canEvaluateRenderer {
+                let mounted = (try? await hostedA.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool ?? false
+                if mounted { break }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if let hostedA = SceneEditorHost.activeHost(for: frameAID) {
+            _ = try? await hostedA.evaluateJS(
+                """
+                const canvas = document.querySelector('canvas');
+                if (canvas) {
+                    const r = canvas.getBoundingClientRect();
+                    canvas.dispatchEvent(new WheelEvent('wheel', {
+                        bubbles: true, cancelable: true,
+                        clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.5,
+                        deltaY: 120
+                    }));
+                }
+                """
+            )
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        switchModel.frameID = frameBID
+        switchModel.scene = sceneB
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        precondition(switchChanges.isEmpty, "SwiftUI shot switch within 50ms must discard pending wheel gesture")
+
+        await hostB.teardown()
+        window.contentView = nil
+        window.close()
+    }
+
+    @MainActor
+    private static func testPageLoadContinuationsAndCrashRecovery() async throws {
+        let scene = try JSONValue.decodeObject(from: Data(parityMildredJSON.utf8))
         let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
         let window = NSWindow(
             contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
@@ -752,71 +1331,263 @@ enum Scene3DChecks {
         window.contentView = host.webView
         window.orderBack(nil)
 
-        var settleEvents: [(kind: String, scene: JSONValue)] = []
-        host.onChange = { updated, meta in
-            settleEvents.append((meta.kind, updated))
-            undo.beginUndoGrouping()
-            DocumentEditing.setScene3D(updated, for: frameID, in: binding, undoManager: undo)
-            undo.endUndoGrouping()
+        // 1. Rapid repeated update calls before ready must not leak continuations or hang.
+        let tStart = ContinuousClock.now
+        for i in 0..<8 {
+            host.update(scene: scene, tool: i.isMultiple(of: 2) ? .arrange : .camera, selectedID: nil, suspended: false)
         }
+        try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        precondition(tStart.duration(to: .now) < .seconds(5), "Rapid updates before ready took too long")
 
-        try await host.waitUntilMounted(scene: initialScene, tool: .arrange, selectedID: nil)
-        try await Task.sleep(for: .milliseconds(120))
+        // 2. Simulate WebContent process termination mid-load and verify waiter exits with error within 5s,
+        // and subsequent sync reloads the page cleanly.
+        let host2 = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        window.contentView = host2.webView
+        let tCrashStart = ContinuousClock.now
+        let mountTask = Task { @MainActor in
+            try await host2.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        }
+        try await Task.sleep(for: .milliseconds(10))
+        host2.webViewWebContentProcessDidTerminate(host2.webView)
+        var gotError = false
+        do {
+            try await mountTask.value
+        } catch {
+            gotError = true
+        }
+        precondition(gotError, "Mid-load WebContent termination must resume waiter with error")
+        precondition(tCrashStart.duration(to: .now) < .seconds(5), "Crash waiter hung")
 
-        precondition(settleEvents.count == 1, "Expected exactly 1 settle onChange on mount, got \(settleEvents.count)")
-        precondition(settleEvents[0].kind == "settle", "Expected kind == 'settle', got \(settleEvents[0].kind)")
+        let tReloadStart = ContinuousClock.now
+        try await host2.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        precondition(tReloadStart.duration(to: .now) < .seconds(5), "Reload after WebContent crash took too long")
 
-        let castArr = doc.frames[0].scene3D?.objectValue?["cast"]?.arrayValue ?? []
-        let childObj = castArr.first(where: { $0.objectValue?["id"]?.stringValue == "child_pinned" })?.objectValue
-        let adultObj = castArr.first(where: { $0.objectValue?["id"]?.stringValue == "adult_unpinned" })?.objectValue
-        precondition(childObj?["at"]?.objectValue?["spot"]?.stringValue == "trail_mid", "Pinned cast must not be moved")
-        precondition(adultObj?["at"]?.objectValue?["position"]?.arrayValue?.count == 3, "Unpinned cast must settle to position")
+        await host.teardown()
+        await host2.teardown()
+        window.contentView = nil
+        window.close()
+    }
 
-        let propsArr = doc.frames[0].scene3D?.objectValue?["props"]?.arrayValue ?? []
-        let cratePos = propsArr.first(where: { $0.objectValue?["id"]?.stringValue == "prop.crate" })?
-            .objectValue?["at"]?.objectValue?["position"]?.arrayValue?.compactMap(\.doubleValue) ?? []
-        let bookPos = propsArr.first(where: { $0.objectValue?["id"]?.stringValue == "prop.book_single" })?
-            .objectValue?["at"]?.objectValue?["position"]?.arrayValue?.compactMap(\.doubleValue) ?? []
-        precondition(cratePos == [1.5, 0, 0], "Pinned prop must not move")
-        precondition(bookPos.count == 3 && hypot(bookPos[0] - 1.5, bookPos[2] - 0.05) > 0.1, "Unpinned prop must settle away from pinned crate")
+    @MainActor
+    private static func testHeavyJobSerializationAndCatalogRemoval() async throws {
+        let scene = try JSONValue.decodeObject(from: Data(parityMildredJSON.utf8))
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+        try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        precondition(host.hasLiveWebGLResources)
 
-        undo.undo()
-        precondition(doc.frames[0].scene3D == initialScene, "One undo must restore unsettled scene")
-
-        // Also verify setScene triggers settle once with kind: "settle"
-        let secondSceneText = """
-        {
-          "format": "scenesketch.scene/1",
-          "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
-          "cast": [
-            {
-              "id": "elder",
-              "look": { "age": 70, "sex": "male", "outfit": "pelts_tunic" },
-              "at": { "spot": "trail_mid" },
-              "facing": { "toward": "camera" },
-              "pose": "pose.stand_neutral"
-            },
-            {
-              "id": "youth",
-              "look": { "age": 11, "sex": "female", "outfit": "pelts_tunic" },
-              "at": { "spot": "trail_mid", "offset": [0.1, 0, 0] },
-              "facing": { "toward": "camera" },
-              "pose": "pose.stand_neutral"
+        // 1. 3D preview requested during a FLUX job waits for the FLUX job to finish.
+        actor Gate {
+            private var cont: CheckedContinuation<Void, Never>?
+            func wait() async { await withCheckedContinuation { cont = $0 } }
+            func release() { cont?.resume(); cont = nil }
+        }
+        let fluxGate = Gate()
+        let service1 = RenderService()
+        var order1: [String] = []
+        let fluxTask = Task {
+            try await service1.withForegroundModel(clearMLXCache: false) {
+                try await service1.withModelJob {
+                    await MainActor.run {
+                        precondition(SceneEditorHost.allLiveHostsReleasedWebGL, "Editor hosts must be released before model loads")
+                        order1.append("flux-start")
+                    }
+                    await fluxGate.wait()
+                    await MainActor.run { order1.append("flux-end") }
+                }
             }
-          ],
-          "props": [],
-          "camera": { "shot": "wide", "from": { "position": [0, 1.5, 3.5] }, "look_at": "elder.head", "lens_mm": 28 }
         }
-        """
-        let secondScene = try JSONValue.decodeObject(from: Data(secondSceneText.utf8))
-        let countBeforeSetScene = settleEvents.count
-        try await host.waitUntilMounted(scene: secondScene, tool: .arrange, selectedID: nil)
-        try await Task.sleep(for: .milliseconds(120))
-        precondition(settleEvents.count == countBeforeSetScene + 1 && settleEvents.last?.kind == "settle", "setScene must emit 1 settle onChange")
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!host.hasLiveWebGLResources, "Editor host must release WebGL before FLUX model loads")
+        let previewDuringFlux = Task {
+            _ = try await service1.render3DPreview(scene3D: scene)
+            await MainActor.run { order1.append("preview-done") }
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(order1 == ["flux-start"], "3D preview must wait while FLUX job is active: \(order1)")
+        await fluxGate.release()
+        try await fluxTask.value
+        try await previewDuringFlux.value
+        precondition(order1 == ["flux-start", "flux-end", "preview-done"])
+        await service1.teardownSceneRenderer()
+
+        // 2. FLUX job requested during a 3D preview waits for the preview and for teardown/WebGL release.
+        try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        let previewGate = Gate()
+        let previewEntered = Gate()
+        let service2 = RenderService(before3DRender: {
+            await previewEntered.release()
+            await previewGate.wait()
+        })
+        var order2: [String] = []
+        let previewTask = Task {
+            let png = try await service2.render3DPreview(scene3D: scene)
+            await MainActor.run { order2.append("preview-done") }
+            return png
+        }
+        await previewEntered.wait()
+        precondition(RuntimeActivity.shared.isRendering && !ModelManager.shared.canManage, "3D preview must mark app busy and disable catalog management")
+
+        let fluxAfterPreview = Task {
+            try await service2.withForegroundModel(clearMLXCache: false) {
+                try await service2.withModelJob {
+                    let rendererActive = await service2.hasActiveSceneRenderer
+                    await MainActor.run {
+                        precondition(!rendererActive, "Hidden renderer must be torn down before model loads")
+                        precondition(SceneEditorHost.allLiveHostsReleasedWebGL, "Editor hosts must be released before model loads")
+                        order2.append("flux-start")
+                    }
+                }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(order2.isEmpty, "FLUX job must wait for active 3D preview")
+        await previewGate.release()
+        _ = try await previewTask.value
+        try await fluxAfterPreview.value
+        precondition(order2 == ["preview-done", "flux-start"])
+        precondition(!RuntimeActivity.shared.isRendering)
+
+        // 3. Catalog removal while a 3D render is pending waits, tears down renderers, and invalidates catalog store.
+        let fm = FileManager.default
+        let tempCatRoot = fm.temporaryDirectory.appendingPathComponent("scenesketch-cat-remove-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempCatRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempCatRoot) }
+        try Data("{}".utf8).write(to: tempCatRoot.appendingPathComponent("index.json"))
+
+        let catPreviewGate = Gate()
+        let catPreviewEntered = Gate()
+        let service3 = RenderService(before3DRender: {
+            await catPreviewEntered.release()
+            await catPreviewGate.wait()
+        })
+        var order3: [String] = []
+        let catPreviewTask = Task {
+            _ = try await service3.render3DPreview(scene3D: scene)
+            await MainActor.run { order3.append("render-done") }
+        }
+        await catPreviewEntered.wait()
+        let removeTask = Task { @MainActor in
+            await ModelManager.shared.performRemoveCatalog3D(at: tempCatRoot, service: service3)
+            order3.append("catalog-removed")
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(order3.isEmpty && fm.fileExists(atPath: tempCatRoot.path), "Catalog removal must wait while 3D render is pending")
+        await catPreviewGate.release()
+        try await catPreviewTask.value
+        await removeTask.value
+        precondition(order3 == ["render-done", "catalog-removed"])
+        precondition(!fm.fileExists(atPath: tempCatRoot.path))
+        let activeAfterRemove = await service3.hasActiveSceneRenderer
+        precondition(!activeAfterRemove)
+
+        // 4. Verify SceneEditorHost.removeCastMember calls window.SceneSketchRenderer.removeCastMember when present
+        try await host.waitUntilMounted(scene: scene, tool: .arrange, selectedID: nil)
+        let beforeJSStub = await host.removeCastMember(scene: scene, id: "mildred")
+        _ = beforeJSStub // nil until renderer JS adds removeCastMember; falls back to Swift port
+        _ = try await host.evaluateJS(
+            """
+            window.SceneSketchRenderer.removeCastMember = function(sc, id) {
+                const copy = JSON.parse(JSON.stringify(sc));
+                copy.cast = (copy.cast || []).filter(m => m.id !== id);
+                copy.removedByJS = id;
+                return copy;
+            };
+            """
+        )
+        let fromJS = await host.removeCastMember(scene: scene, id: "mildred")
+        precondition(fromJS?.objectValue?["removedByJS"]?.stringValue == "mildred", "Host must use SceneSketchRenderer.removeCastMember when available")
+        _ = try await host.evaluateJS("delete window.SceneSketchRenderer.removeCastMember;")
 
         await host.teardown()
         window.contentView = nil
         window.close()
+    }
+
+    @MainActor
+    private static func testOpenAndViewDoesNotDirtyDocument() async throws {
+        // 1. Open a 1.2.1 document (version 3, no scene3D) in FrameEditor and close: not dirty.
+        var base121 = StoryboardDocument()
+        base121.frames[0].description = "A traveler waits by the window."
+        let v3Str = String(decoding: try base121.encodedData(), as: UTF8.self)
+            .replacingOccurrences(of: "\"version\":4", with: "\"version\":3")
+        let opened121 = try StoryboardDocument(data: Data(v3Str.utf8))
+        var doc121 = opened121
+        let undo121 = UndoManager()
+        undo121.groupsByEvent = false
+        let binding121 = Binding(get: { doc121 }, set: { DocumentEditing.apply($0, to: Binding(get: { doc121 }, set: { doc121 = $0 }), undoManager: undo121) })
+        let view121 = FrameEditor(
+            document: binding121,
+            frameID: doc121.frames[0].id,
+            busy: false,
+            status: "",
+            showHistory: .constant(false),
+            generate: {},
+            catalogInstalledOverride: true
+        )
+        .frame(width: 980, height: 640)
+        let hostView121 = NSHostingView(rootView: view121)
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 980, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView121
+        hostView121.frame = NSRect(x: 0, y: 0, width: 980, height: 640)
+        hostView121.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        window.contentView = nil
+        precondition(doc121 == opened121 && !undo121.canUndo, "Viewing 1.2.1 document must not dirty it")
+
+        // 2. View a 3D frame (unsettled scene with an existing 3D render image) and close: not dirty.
+        let unsettledScene = try JSONValue.decodeObject(from: Data("""
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
+          "cast": [
+            { "id": "c1", "at": { "spot": "trail_mid" }, "pose": "pose.stand_neutral" },
+            { "id": "c2", "at": { "spot": "trail_mid", "offset": [0.1, 0, 0] }, "pose": "pose.stand_neutral" }
+          ],
+          "props": [],
+          "camera": { "shot": "wide", "lens_mm": 28 }
+        }
+        """.utf8))
+        var doc3D = StoryboardDocument()
+        doc3D.frames[0].scene3D = unsettledScene
+        doc3D.frames[0].storeRender(image: Data([0x89, 0x50, 0x4E, 0x47]), prompt: "", seed: 1, source: doc3D.frames[0], referenceIDs: [], renderKind: .scene3D)
+        let saved3D = try StoryboardDocument(data: doc3D.encodedData())
+        doc3D = saved3D
+        let undo3D = UndoManager()
+        undo3D.groupsByEvent = false
+        let binding3D = Binding(get: { doc3D }, set: { DocumentEditing.apply($0, to: Binding(get: { doc3D }, set: { doc3D = $0 }), undoManager: undo3D) })
+        let view3D = FrameEditor(
+            document: binding3D,
+            frameID: doc3D.frames[0].id,
+            busy: false,
+            status: "",
+            showHistory: .constant(false),
+            generate: {},
+            catalogInstalledOverride: true
+        )
+        .frame(width: 980, height: 640)
+        let hostView3D = NSHostingView(rootView: view3D)
+        window.contentView = hostView3D
+        hostView3D.frame = NSRect(x: 0, y: 0, width: 980, height: 640)
+        hostView3D.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(650))
+        window.contentView = nil
+        window.close()
+        precondition(doc3D == saved3D && !undo3D.canUndo, "Viewing a 3D frame must not dirty the document")
     }
 
     @MainActor

@@ -456,7 +456,7 @@ enum Scene3DHelper {
         let castSpecs = root["cast"]?.arrayValue ?? []
         let cameraFromFront = root["camera"]?.objectValue?["from"]?.objectValue?["front"]?.stringValue
         let substitutions = diagnostics.substitutions ?? []
-        let castDiagByID = Dictionary(uniqueKeysWithValues: (diagnostics.cast ?? []).map { ($0.id, $0) })
+        let castDiagByID = Dictionary((diagnostics.cast ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var messages: [String] = []
         for item in castSpecs {
@@ -498,6 +498,129 @@ enum Scene3DHelper {
     static func castIDs(in scene: JSONValue?) -> Set<UUID> {
         guard let cast = scene?.objectValue?["cast"]?.arrayValue else { return [] }
         return Set(cast.compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
+    }
+
+    static func framesAffectedByLookChange(
+        previousLooks: [UUID: JSONValue],
+        currentLooks: [UUID: JSONValue],
+        frames: [StoryboardFrame],
+        excluding excludedFrameID: UUID
+    ) -> [StoryboardFrame] {
+        let changedIDs = Set(previousLooks.keys)
+            .union(currentLooks.keys)
+            .filter { previousLooks[$0] != currentLooks[$0] }
+        guard !changedIDs.isEmpty else { return [] }
+        return frames.filter { frame in
+            frame.id != excludedFrameID
+                && frame.scene3D != nil
+                && frame.canAccept3DPreview
+                && !castIDs(in: frame.scene3D).isDisjoint(with: changedIDs)
+        }
+    }
+
+    static func deduplicateIDs(in scene: JSONValue) -> JSONValue {
+        guard var root = scene.objectValue else { return scene }
+        if let castArr = root["cast"]?.arrayValue {
+            root["cast"] = .array(deduplicateIDArray(castArr))
+        }
+        if let propsArr = root["props"]?.arrayValue {
+            root["props"] = .array(deduplicateIDArray(propsArr))
+        }
+        return .object(root)
+    }
+
+    private static func deduplicateIDArray(_ items: [JSONValue]) -> [JSONValue] {
+        var seen = Set<String>()
+        return items.map { item in
+            guard var obj = item.objectValue,
+                  let rawID = obj["id"]?.stringValue,
+                  !rawID.isEmpty else {
+                return item
+            }
+            if seen.insert(rawID).inserted {
+                return item
+            }
+            var suffix = 2
+            while !seen.insert("\(rawID)-\(suffix)").inserted {
+                suffix += 1
+            }
+            obj["id"] = .string("\(rawID)-\(suffix)")
+            return .object(obj)
+        }
+    }
+
+    static func removeCastMember(_ id: String, from scene: JSONValue) -> JSONValue {
+        guard var root = scene.objectValue else { return scene }
+        let existingCast = root["cast"]?.arrayValue ?? []
+        var remainingCast = existingCast.filter { $0.objectValue?["id"]?.stringValue != id }
+        let fallbackID = remainingCast.compactMap { $0.objectValue?["id"]?.stringValue }.first
+
+        remainingCast = remainingCast.map { item in
+            guard var obj = item.objectValue,
+                  var facing = obj["facing"]?.objectValue,
+                  let toward = facing["toward"]?.stringValue,
+                  referencesCastID(toward, id: id) else {
+                return item
+            }
+            facing["toward"] = .string("camera")
+            facing.removeValue(forKey: "through")
+            obj["facing"] = .object(facing)
+            return .object(obj)
+        }
+        root["cast"] = .array(remainingCast)
+
+        if var cam = root["camera"]?.objectValue {
+            if var fromObj = cam["from"]?.objectValue {
+                var replacedFrom = false
+                for (key, value) in fromObj {
+                    if let target = value.stringValue, referencesCastID(target, id: id) {
+                        if let fallbackID {
+                            fromObj[key] = .string(replaceCastIDPrefix(target, from: id, to: fallbackID))
+                        } else {
+                            fromObj.removeValue(forKey: key)
+                        }
+                        replacedFrom = true
+                    }
+                }
+                if replacedFrom {
+                    if fromObj["position"] == nil && fallbackID == nil {
+                        cam.removeValue(forKey: "from")
+                        cam.removeValue(forKey: "pinned")
+                    } else {
+                        cam["from"] = .object(fromObj)
+                    }
+                }
+            }
+            if let lookAt = cam["look_at"]?.stringValue, referencesCastID(lookAt, id: id) {
+                if let fallbackID {
+                    cam["look_at"] = .string(replaceCastIDPrefix(lookAt, from: id, to: fallbackID))
+                } else {
+                    cam.removeValue(forKey: "look_at")
+                }
+            }
+            root["camera"] = .object(cam)
+        }
+
+        if let focus = root["focus"]?.stringValue, referencesCastID(focus, id: id) {
+            if let fallbackID {
+                root["focus"] = .string(replaceCastIDPrefix(focus, from: id, to: fallbackID))
+            } else {
+                root.removeValue(forKey: "focus")
+            }
+        }
+        return .object(root)
+    }
+
+    private static func referencesCastID(_ value: String, id: String) -> Bool {
+        value == id || value.hasPrefix(id + ".")
+    }
+
+    private static func replaceCastIDPrefix(_ value: String, from oldID: String, to newID: String) -> String {
+        if value == oldID { return newID }
+        if value.hasPrefix(oldID + ".") {
+            return newID + String(value.dropFirst(oldID.count))
+        }
+        return value
     }
 
     private static func tokenize(_ text: String) -> [String] {

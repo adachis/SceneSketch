@@ -122,8 +122,12 @@ enum JSONValue: Codable, Equatable, Sendable {
     }
     var intValue: Int? {
         switch self {
-        case .int(let value): return Int(value)
-        case .double(let value): return Int(value.rounded())
+        case .int(let value): return Int(exactly: value)
+        case .double(let value):
+            guard value.isFinite else { return nil }
+            let rounded = value.rounded()
+            guard rounded >= Double(Int.min), rounded < Double(Int.max) else { return nil }
+            return Int(rounded)
         default: return nil
         }
     }
@@ -214,9 +218,13 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
     }
+    var canAccept3DPreview: Bool {
+        image == nil || renderedKind == .scene3D
+    }
     mutating func updatePreviewImage(_ image: Data) {
+        guard canAccept3DPreview else { return }
         self.image = image; renderedPrompt = ""; imageRevision = UUID(); renderedAt = Date()
-        renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D; approved = false
+        renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D
     }
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
@@ -337,7 +345,14 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     }
     mutating func removeEntity(_ id: UUID) {
         guard let entity = entities.first(where: { $0.id == id }) else { return }
-        for i in frames.indices { frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(id), with: entity.name) }
+        let savedLook = characterLooks[id]
+        let deletedID = id.uuidString
+        for i in frames.indices {
+            frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(id), with: entity.name)
+            if let scene3D = frames[i].scene3D {
+                frames[i].scene3D = Self.detachCastMember(in: scene3D, id: deletedID, savedLook: savedLook)
+            }
+        }
         for i in scenes.indices where scenes[i].locationID == id { scenes[i].locationID = nil }
         characterLooks.removeValue(forKey: id)
         entities.removeAll { $0.id == id }; removeUnusedReferences()
@@ -345,7 +360,14 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     mutating func mergeEntity(_ sourceID: UUID, into targetID: UUID) {
         guard sourceID != targetID, let source = entities.first(where: { $0.id == sourceID }),
               let targetIndex = entities.firstIndex(where: { $0.id == targetID }), entities[targetIndex].kind == source.kind else { return }
-        for i in frames.indices { frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(sourceID), with: EntityTokens.token(targetID)) }
+        let sourceStr = sourceID.uuidString
+        let targetStr = targetID.uuidString
+        for i in frames.indices {
+            frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(sourceID), with: EntityTokens.token(targetID))
+            if let scene3D = frames[i].scene3D {
+                frames[i].scene3D = Self.mergeCastMember(in: scene3D, from: sourceStr, into: targetStr)
+            }
+        }
         for i in scenes.indices where scenes[i].locationID == sourceID { scenes[i].locationID = targetID }
         if characterLooks[targetID] == nil, let sourceLook = characterLooks[sourceID] {
             characterLooks[targetID] = sourceLook
@@ -356,6 +378,101 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
             entities[targetIndex].description += entities[targetIndex].description.isEmpty ? source.description : "\n" + source.description
         }
         entities.removeAll { $0.id == sourceID }
+    }
+
+    private static func remapScene3DStrings(_ value: JSONValue, from sourceID: String, to targetID: String) -> JSONValue {
+        switch value {
+        case .string(let raw):
+            if raw == sourceID {
+                return .string(targetID)
+            }
+            if raw.hasPrefix(sourceID + ".") {
+                return .string(targetID + String(raw.dropFirst(sourceID.count)))
+            }
+            return value
+        case .array(let items):
+            return .array(items.map { remapScene3DStrings($0, from: sourceID, to: targetID) })
+        case .object(let dict):
+            return .object(dict.mapValues { remapScene3DStrings($0, from: sourceID, to: targetID) })
+        default:
+            return value
+        }
+    }
+
+    private static func sanitizeSelfFacing(in castArray: [JSONValue]) -> [JSONValue] {
+        castArray.map { item in
+            guard var obj = item.objectValue,
+                  let memberID = obj["id"]?.stringValue,
+                  var facing = obj["facing"]?.objectValue,
+                  let toward = facing["toward"]?.stringValue,
+                  toward == memberID || toward.hasPrefix(memberID + ".") else {
+                return item
+            }
+            facing["toward"] = .string("camera")
+            facing.removeValue(forKey: "through")
+            obj["facing"] = .object(facing)
+            return .object(obj)
+        }
+    }
+
+    private static func mergeCastMember(in scene3D: JSONValue, from sourceID: String, into targetID: String) -> JSONValue {
+        guard var root = scene3D.objectValue else { return scene3D }
+        if let castArr = root["cast"]?.arrayValue {
+            let hasTarget = castArr.contains { $0.objectValue?["id"]?.stringValue == targetID }
+            if hasTarget {
+                var keptTarget = false
+                let filtered = castArr.filter { item in
+                    guard let memberID = item.objectValue?["id"]?.stringValue else { return true }
+                    if memberID == sourceID { return false }
+                    if memberID == targetID {
+                        if keptTarget { return false }
+                        keptTarget = true
+                    }
+                    return true
+                }
+                root["cast"] = .array(filtered)
+            }
+        }
+        guard var remappedRoot = remapScene3DStrings(.object(root), from: sourceID, to: targetID).objectValue else {
+            return scene3D
+        }
+        if let castArr = remappedRoot["cast"]?.arrayValue {
+            remappedRoot["cast"] = .array(sanitizeSelfFacing(in: castArr))
+        }
+        return .object(remappedRoot)
+    }
+
+    private static func detachCastMember(in scene3D: JSONValue, id deletedID: String, savedLook: JSONValue?) -> JSONValue {
+        guard var root = scene3D.objectValue,
+              let castArr = root["cast"]?.arrayValue,
+              castArr.contains(where: { $0.objectValue?["id"]?.stringValue == deletedID }) else {
+            return scene3D
+        }
+        var existingIDs = Set(castArr.compactMap { $0.objectValue?["id"]?.stringValue })
+        func nextUnnamedID() -> String {
+            let base = "person"
+            if existingIDs.insert(base).inserted { return base }
+            var suffix = 2
+            while !existingIDs.insert("\(base)-\(suffix)").inserted {
+                suffix += 1
+            }
+            return "\(base)-\(suffix)"
+        }
+
+        let unnamedID = nextUnnamedID()
+        let updatedCast: [JSONValue] = castArr.map { item in
+            guard var obj = item.objectValue,
+                  obj["id"]?.stringValue == deletedID else {
+                return item
+            }
+            if let savedLook {
+                obj["look"] = savedLook
+            }
+            obj["id"] = .string(unnamedID)
+            return .object(obj)
+        }
+        root["cast"] = .array(updatedCast)
+        return remapScene3DStrings(.object(root), from: deletedID, to: unnamedID)
     }
     mutating func removeUnusedReferences() {
         let used = Set(entities.flatMap(\.referenceIDs) + frames.flatMap(\.referenceIDs) + frames.flatMap(\.renderedReferenceIDs) + frames.flatMap { $0.history.flatMap(\.referenceIDs) })

@@ -41,6 +41,7 @@ extension StoryboardDocument {
             merged.image = active.image; merged.imageRevision = active.id; merged.renderedAt = active.createdAt
             merged.seed = active.seed; merged.renderedPrompt = active.prompt; merged.renderedDescription = active.description
             merged.renderedShot = active.shot; merged.renderedReferenceIDs = active.referenceIDs
+            merged.renderedKind = active.renderKind
         }
         let index = frames.firstIndex { $0.id == merged.id }!
         frames[index] = merged

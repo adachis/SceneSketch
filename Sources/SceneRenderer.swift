@@ -139,6 +139,9 @@ final class SceneRenderer: NSObject {
             throw SceneRendererError.invalidSceneJSON
         }
         try await ensureLoaded()
+        guard !isTornDown else {
+            throw SceneRendererError.pageLoadFailed("Renderer has been unloaded")
+        }
 
         if let catalogRoot, loadedCatalogPath != catalogRoot.path {
             _ = try await webView.callAsyncJavaScript(
@@ -147,6 +150,9 @@ final class SceneRenderer: NSObject {
                 in: nil,
                 contentWorld: .page
             )
+            guard !isTornDown else {
+                throw SceneRendererError.pageLoadFailed("Renderer has been unloaded")
+            }
             loadedCatalogPath = catalogRoot.path
         }
 
@@ -189,6 +195,13 @@ final class SceneRenderer: NSObject {
 
     func unloadAndTeardown() async {
         guard !isTornDown else { return }
+        isTornDown = true
+        loadTask?.cancel()
+        loadTask = nil
+        if let continuation = readyContinuation {
+            readyContinuation = nil
+            continuation.resume(throwing: CancellationError())
+        }
         if isReady {
             _ = try? await webView.callAsyncJavaScript(
                 "if (window.SceneSketchRenderer && typeof window.SceneSketchRenderer.unload === 'function') { window.SceneSketchRenderer.unload(); }",
@@ -197,14 +210,8 @@ final class SceneRenderer: NSObject {
                 contentWorld: .page
             )
         }
-        isTornDown = true
         isReady = false
-        loadTask = nil
         loadedCatalogPath = nil
-        if let continuation = readyContinuation {
-            readyContinuation = nil
-            continuation.resume(throwing: CancellationError())
-        }
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "ss2Ready")
@@ -329,9 +336,21 @@ final class SceneRenderer: NSObject {
             guard let url = URL(string: "\(Self.rendererScheme)://renderer/renderer.html") else {
                 throw SceneRendererError.pageLoadFailed("Invalid renderer URL")
             }
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                self.readyContinuation = continuation
-                self.webView.load(URLRequest(url: url))
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled || self.isTornDown {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    self.readyContinuation = continuation
+                    self.webView.load(URLRequest(url: url))
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self, let continuation = self.readyContinuation else { return }
+                    self.readyContinuation = nil
+                    continuation.resume(throwing: CancellationError())
+                }
             }
         }
         loadTask = task

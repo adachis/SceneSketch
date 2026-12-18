@@ -220,12 +220,14 @@ struct BoardEditor: View {
                     generate: { generate(ids: [document.frames[index].id]) },
                     onPreviewImage: { id, data in
                         var next = storedDocument
-                        if let i = next.frames.firstIndex(where: { $0.id == id }) {
+                        if let i = next.frames.firstIndex(where: { $0.id == id }),
+                           next.frames[i].canAccept3DPreview {
                             next.frames[i].updatePreviewImage(data)
                             storedDocument = next
                         }
                     }
                 )
+                .id(document.frames[index].id)
             } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {
                 sceneEditor(sceneIndex)
             } else { ContentUnavailableView(L("Add a scene to begin"), systemImage: "rectangle.stack") }
@@ -389,7 +391,7 @@ struct BoardEditor: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
-        let scene = try JSONValue.decodeObject(from: data)
+        let scene = Scene3DHelper.deduplicateIDs(in: try JSONValue.decodeObject(from: data))
         DocumentEditing.setScene3D(scene, for: frameID, in: trackedDocument, undoManager: undoManager)
         status = L("3D scene attached.")
     }

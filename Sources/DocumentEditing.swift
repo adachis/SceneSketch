@@ -15,7 +15,7 @@ enum DocumentEditing {
             let sceneChanged = previous.scenes.first(where: { $0.id == old.sceneID }) != next.scenes.first(where: { $0.id == frame.sceneID })
             if old.description != frame.description || old.shot != frame.shot || old.referenceIDs != frame.referenceIDs ||
                 old.selectedReferenceIDs != frame.selectedReferenceIDs || old.imageRevision != frame.imageRevision ||
-                old.scene3D != frame.scene3D || sceneChanged ||
+                old.scene3D != frame.scene3D || previous.resolvedScene3D(for: old) != next.resolvedScene3D(for: frame) || sceneChanged ||
                 previous.entities.filter({ linked.contains($0.id) }) != next.entities.filter({ linked.contains($0.id) }) {
                 next.frames[index].approved = false
             }

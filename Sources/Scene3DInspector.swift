@@ -10,19 +10,23 @@ struct Scene3DInspector: View {
     @State private var propSearch = ""
     @State private var expandedLookIDs: Set<String>
     @State private var draftLens: Double?
+    @State private var lensCommitTask: Task<Void, Never>?
+    private let onRemoveCastMember: (@MainActor (JSONValue, String) async -> JSONValue?)?
 
     init(
         document: Binding<StoryboardDocument>,
         frameIndex: Int,
         selectedItemID: Binding<String?>,
         catalog: Scene3DCatalog,
-        initialExpandedLookIDs: Set<String> = []
+        initialExpandedLookIDs: Set<String> = [],
+        onRemoveCastMember: (@MainActor (JSONValue, String) async -> JSONValue?)? = nil
     ) {
         _document = document
         self.frameIndex = frameIndex
         _selectedItemID = selectedItemID
         self.catalog = catalog
         _expandedLookIDs = State(initialValue: initialExpandedLookIDs)
+        self.onRemoveCastMember = onRemoveCastMember
     }
 
     private var frame: StoryboardFrame {
@@ -458,7 +462,10 @@ struct Scene3DInspector: View {
     private var cameraSection: some View {
         let camShot = Scene3DHelper.cameraShot(from: cameraObject["shot"]?.stringValue)
         let fromObj = cameraObject["from"]?.objectValue ?? [:]
-        let currentSide = ["front", "behind", "left", "right"].first { fromObj[$0] != nil } ?? "front"
+        let isFree = Self.isFreeCamera(cameraObject)
+        let currentSide = isFree
+            ? "free"
+            : (["front", "behind", "left", "right"].first { fromObj[$0] != nil } ?? "front")
         let currentSubject = fromObj[currentSide]?.stringValue
             ?? castMembers.first?["id"]?.stringValue
             ?? ""
@@ -478,17 +485,25 @@ struct Scene3DInspector: View {
                 }
             }
 
-            if !castMembers.isEmpty {
+            if isFree || !castMembers.isEmpty {
                 Picker(L("Side"), selection: Binding(
                     get: { currentSide },
-                    set: { updateCameraFrom(side: $0, subjectID: currentSubject, height: currentHeight) }
+                    set: { newSide in
+                        guard newSide != "free" else { return }
+                        updateCameraFrom(side: newSide, subjectID: currentSubject, height: currentHeight)
+                    }
                 )) {
+                    if isFree {
+                        Text(L("Free")).tag("free")
+                    }
                     Text(L("Front")).tag("front")
                     Text(L("Behind")).tag("behind")
                     Text(L("Left")).tag("left")
                     Text(L("Right")).tag("right")
                 }
+            }
 
+            if !isFree && !castMembers.isEmpty {
                 Picker(L("Subject"), selection: Binding(
                     get: { currentSubject },
                     set: { updateCameraFrom(side: currentSide, subjectID: $0, height: currentHeight) }
@@ -499,13 +514,15 @@ struct Scene3DInspector: View {
                 }
             }
 
-            Picker(L("Height"), selection: Binding(
-                get: { currentHeight },
-                set: { updateCameraFrom(side: currentSide, subjectID: currentSubject, height: $0) }
-            )) {
-                Text(L("Eye")).tag("eye")
-                Text(L("Low")).tag("low")
-                Text(L("High")).tag("high")
+            if !isFree {
+                Picker(L("Height"), selection: Binding(
+                    get: { currentHeight },
+                    set: { updateCameraFrom(side: currentSide, subjectID: currentSubject, height: $0) }
+                )) {
+                    Text(L("Eye")).tag("eye")
+                    Text(L("Low")).tag("low")
+                    Text(L("High")).tag("high")
+                }
             }
 
             HStack(spacing: 8) {
@@ -513,12 +530,25 @@ struct Scene3DInspector: View {
                 Slider(
                     value: Binding(
                         get: { displayedLens },
-                        set: { draftLens = $0 }
+                        set: { newValue in
+                            draftLens = newValue
+                            lensCommitTask?.cancel()
+                            lensCommitTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(150))
+                                guard !Task.isCancelled else { return }
+                                let finalLens = draftLens ?? newValue
+                                lensCommitTask = nil
+                                draftLens = nil
+                                updateCameraLens(finalLens)
+                            }
+                        }
                     ),
                     in: 18...85,
                     step: 1,
                     onEditingChanged: { editing in
                         if !editing, let finalLens = draftLens {
+                            lensCommitTask?.cancel()
+                            lensCommitTask = nil
                             draftLens = nil
                             updateCameraLens(finalLens)
                         }
@@ -529,6 +559,11 @@ struct Scene3DInspector: View {
                     .monospacedDigit()
                     .frame(minWidth: 48, alignment: .trailing)
             }
+        }
+        .onDisappear {
+            lensCommitTask?.cancel()
+            lensCommitTask = nil
+            draftLens = nil
         }
     }
 
@@ -597,15 +632,37 @@ struct Scene3DInspector: View {
     }
 
     private func removeCastMember(at index: Int, id: String) {
-        updateScene { root in
-            var castArr = root["cast"]?.arrayValue ?? []
-            if castArr.indices.contains(index) {
-                castArr.remove(at: index)
-            }
-            root["cast"] = .array(castArr)
-        }
+        guard let currentScene = frame.scene3D else { return }
+        let targetFrameID = frame.id
         if selectedItemID == id {
             selectedItemID = nil
+        }
+        expandedLookIDs.remove(id)
+        if let onRemoveCastMember {
+            Task { @MainActor in
+                let updated = await onRemoveCastMember(currentScene, id)
+                    ?? Scene3DHelper.removeCastMember(id, from: currentScene)
+                var nextDoc = document
+                guard let targetIndex = nextDoc.frames.firstIndex(where: { $0.id == targetFrameID }) else { return }
+                nextDoc.frames[targetIndex].scene3D = updated
+                document = nextDoc
+            }
+            return
+        }
+        if let host = SceneEditorHost.activeHost(for: targetFrameID), host.canEvaluateRenderer {
+            Task { @MainActor in
+                let updated = await host.removeCastMember(scene: currentScene, id: id)
+                    ?? Scene3DHelper.removeCastMember(id, from: currentScene)
+                var nextDoc = document
+                guard let targetIndex = nextDoc.frames.firstIndex(where: { $0.id == targetFrameID }) else { return }
+                nextDoc.frames[targetIndex].scene3D = updated
+                document = nextDoc
+            }
+            return
+        }
+        updateScene { root in
+            let updated = Scene3DHelper.removeCastMember(id, from: .object(root))
+            root = updated.objectValue ?? root
         }
     }
 
@@ -673,35 +730,68 @@ struct Scene3DInspector: View {
         }
     }
 
+    static func isFreeCamera(_ camera: [String: JSONValue]) -> Bool {
+        camera["from"]?.objectValue?["position"] != nil
+    }
+
+    static func applyingCameraShot(_ shot: CameraShot, to root: [String: JSONValue], castMembers: [[String: JSONValue]]) -> [String: JSONValue] {
+        var nextRoot = root
+        var cam = nextRoot["camera"]?.objectValue ?? [:]
+        cam["shot"] = .string(Scene3DHelper.sceneShotString(for: shot))
+        if isFreeCamera(cam) {
+            let existingDist = cam["from"]?.objectValue?["distance"]?.doubleValue ?? 2.6
+            let existingHeight = cam["from"]?.objectValue?["height"]?.stringValue ?? "eye"
+            if let subjectID = castMembers.first?["id"]?.stringValue, !subjectID.isEmpty {
+                cam["from"] = .object([
+                    "front": .string(subjectID),
+                    "distance": .double(existingDist),
+                    "height": .string(existingHeight),
+                ])
+                cam["look_at"] = .string("\(subjectID).head")
+            } else {
+                cam.removeValue(forKey: "from")
+                cam.removeValue(forKey: "look_at")
+            }
+            cam.removeValue(forKey: "pinned")
+        }
+        nextRoot["camera"] = .object(cam)
+        return nextRoot
+    }
+
+    static func applyingCameraFrom(side: String, subjectID: String, height: String, to root: [String: JSONValue]) -> [String: JSONValue] {
+        var nextRoot = root
+        var cam = nextRoot["camera"]?.objectValue ?? [:]
+        let existingDist = cam["from"]?.objectValue?["distance"]?.doubleValue ?? 2.6
+        if !subjectID.isEmpty {
+            cam["from"] = .object([
+                side: .string(subjectID),
+                "distance": .double(existingDist),
+                "height": .string(height),
+            ])
+            cam["look_at"] = .string("\(subjectID).head")
+        } else {
+            var fromObj = cam["from"]?.objectValue ?? [:]
+            fromObj.removeValue(forKey: "position")
+            fromObj["height"] = .string(height)
+            cam["from"] = .object(fromObj)
+        }
+        cam.removeValue(forKey: "pinned")
+        nextRoot["camera"] = .object(cam)
+        return nextRoot
+    }
+
     private func updateCameraShot(_ shot: CameraShot) {
         var nextDoc = document
         nextDoc.frames[frameIndex].shot = shot
-        var root = nextDoc.frames[frameIndex].scene3D?.objectValue ?? [:]
-        var cam = root["camera"]?.objectValue ?? [:]
-        cam["shot"] = .string(Scene3DHelper.sceneShotString(for: shot))
-        root["camera"] = .object(cam)
-        nextDoc.frames[frameIndex].scene3D = .object(root)
+        let root = nextDoc.frames[frameIndex].scene3D?.objectValue ?? [:]
+        let updatedRoot = Self.applyingCameraShot(shot, to: root, castMembers: castMembers)
+        nextDoc.frames[frameIndex].scene3D = .object(updatedRoot)
         document = nextDoc
     }
 
     private func updateCameraFrom(side: String, subjectID: String, height: String) {
         updateScene { root in
-            var cam = root["camera"]?.objectValue ?? [:]
-            let existingDist = cam["from"]?.objectValue?["distance"]?.doubleValue ?? 2.6
-            if !subjectID.isEmpty {
-                cam["from"] = .object([
-                    side: .string(subjectID),
-                    "distance": .double(existingDist),
-                    "height": .string(height),
-                ])
-                cam["look_at"] = .string("\(subjectID).head")
-            } else {
-                var fromObj = cam["from"]?.objectValue ?? [:]
-                fromObj["height"] = .string(height)
-                cam["from"] = .object(fromObj)
-            }
-            cam.removeValue(forKey: "pinned")
-            root["camera"] = .object(cam)
+            root = Self.applyingCameraFrom(side: side, subjectID: subjectID, height: height, to: root)
         }
     }
 

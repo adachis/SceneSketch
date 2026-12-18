@@ -12,15 +12,22 @@ private enum FrameViewMode: String, CaseIterable, Identifiable {
 final class Scene3DPreviewScheduler {
     private var pending: [UUID: JSONValue] = [:]
     private var workerTask: Task<Void, Never>?
+    private var workerToken = UUID()
     private var lastRenderTime: ContinuousClock.Instant?
     private let clock = ContinuousClock()
 
     func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (UUID, Data) -> Void) {
         pending[frameID] = resolvedScene
         guard workerTask == nil else { return }
+        let token = UUID()
+        workerToken = token
         workerTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.workerTask = nil }
+            defer {
+                if self.workerToken == token {
+                    self.workerTask = nil
+                }
+            }
             while !self.pending.isEmpty {
                 if Task.isCancelled { return }
                 // Coalesce rapid edits and render at most twice a second (500 ms interval).
@@ -51,6 +58,7 @@ final class Scene3DPreviewScheduler {
 
     func cancelAll() {
         pending.removeAll()
+        workerToken = UUID()
         workerTask?.cancel()
         workerTask = nil
     }
@@ -82,6 +90,7 @@ struct FrameEditor: View {
     @State private var observedFrameID: UUID?
     @State private var observedSceneKey: String?
     @State private var observedLooksKey: String?
+    @State private var observedLooks: [UUID: JSONValue] = [:]
 
     private var index: Int? { document.frames.firstIndex { $0.id == frameID } }
     private var context: StoryContext? { index.flatMap { try? StoryContext(frame: document.frames[$0], document: document) } }
@@ -98,7 +107,7 @@ struct FrameEditor: View {
     }
 
     private var looksKey: String {
-        let obj: [String: JSONValue] = Dictionary(uniqueKeysWithValues: document.characterLooks.map { ($0.key.uuidString, $0.value) })
+        let obj: [String: JSONValue] = Dictionary(document.characterLooks.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { _, last in last })
         guard let data = try? JSONValue.object(obj).encodedData(sortedKeys: true) else { return "" }
         return String(decoding: data, as: UTF8.self)
     }
@@ -244,6 +253,7 @@ struct FrameEditor: View {
                 observedFrameID = frameID
                 observedSceneKey = resolvedSceneKey
                 observedLooksKey = looksKey
+                observedLooks = document.characterLooks
                 if catalogReady, frame.image == nil, let resolvedScene {
                     previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
                 }
@@ -255,6 +265,7 @@ struct FrameEditor: View {
                 observedFrameID = newID
                 observedSceneKey = resolvedSceneKey
                 observedLooksKey = looksKey
+                observedLooks = document.characterLooks
                 selectedItemID = nil
                 diagnostics = nil
                 viewMode = .scene3D
@@ -268,7 +279,7 @@ struct FrameEditor: View {
                 guard observedFrameID == frameID else { return }
                 if observedSceneKey != newKey, let newKey, let resolvedScene {
                     observedSceneKey = newKey
-                    if catalogReady {
+                    if catalogReady, document.frames[index].canAccept3DPreview {
                         previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
                     }
                 } else {
@@ -278,10 +289,18 @@ struct FrameEditor: View {
             .onChange(of: looksKey) { _, newLooksKey in
                 guard observedLooksKey != newLooksKey else { return }
                 observedLooksKey = newLooksKey
+                let previousLooks = observedLooks
+                let currentLooks = document.characterLooks
+                observedLooks = currentLooks
                 guard catalogReady else { return }
-                for other in document.frames where other.id != frameID && other.scene3D != nil {
-                    let castIDs = Scene3DHelper.castIDs(in: other.scene3D)
-                    if !castIDs.isEmpty, let resolved = document.resolvedScene3D(for: other) {
+                let affected = Scene3DHelper.framesAffectedByLookChange(
+                    previousLooks: previousLooks,
+                    currentLooks: currentLooks,
+                    frames: document.frames,
+                    excluding: frameID
+                )
+                for other in affected {
+                    if let resolved = document.resolvedScene3D(for: other) {
                         previewScheduler.schedule(frameID: other.id, resolvedScene: resolved, onImage: onPreviewImage)
                     }
                 }
@@ -335,6 +354,7 @@ struct FrameEditor: View {
 
             if viewMode == .scene3D, let resolvedScene {
                 SceneEditorWebView(
+                    frameID: frameID,
                     scene: resolvedScene,
                     tool: tool,
                     selectedID: selectedItemID,
@@ -349,6 +369,7 @@ struct FrameEditor: View {
                         diagnostics = diag
                     }
                 )
+                .id(frameID)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 6))

@@ -24,12 +24,19 @@ actor RenderService {
     private var sceneRenderer: SceneRenderer?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let loadEnrichment: @Sendable (Bool) async throws -> any ShotEnrichmentSession
+    private let before3DRender: (@Sendable () async throws -> Void)?
 
-    init(loadEnrichment: @escaping @Sendable (Bool) async throws -> any ShotEnrichmentSession = { forceFallback in
-        try await ShotEnricher.Session.load(modelRoot: modelDirectory(), forceFallback: forceFallback)
-    }) {
+    init(
+        loadEnrichment: @escaping @Sendable (Bool) async throws -> any ShotEnrichmentSession = { forceFallback in
+            try await ShotEnricher.Session.load(modelRoot: modelDirectory(), forceFallback: forceFallback)
+        },
+        before3DRender: (@Sendable () async throws -> Void)? = nil
+    ) {
         self.loadEnrichment = loadEnrichment
+        self.before3DRender = before3DRender
     }
+
+    var hasActiveSceneRenderer: Bool { sceneRenderer != nil }
 
     func beginRenderBatch() { renderBatches += 1 }
 
@@ -67,12 +74,18 @@ actor RenderService {
         await session?.unload()
     }
 
-    func withForegroundModel<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
-        guard !foregroundActive else { throw RenderError.busy }
+    func withForegroundModel<T: Sendable>(clearMLXCache: Bool = true, _ work: @Sendable () async throws -> T) async throws -> T {
+        let initialReady = await MainActor.run { !ModelManager.shared.isWorking }
+        guard initialReady else { throw RenderError.busy }
+        while foregroundActive || describingShot { try await waitForModelChange() }
         foregroundActive = true
+        var didSetRendering = false
         defer {
             foregroundActive = false
             wakeWaiters()
+            if didSetRendering {
+                Task { @MainActor in RuntimeActivity.shared.isRendering = false }
+            }
         }
         let started = await MainActor.run {
             guard !ModelManager.shared.isWorking else { return false }
@@ -80,9 +93,9 @@ actor RenderService {
             return true
         }
         guard started else { throw RenderError.busy }
+        didSetRendering = true
         let result: Result<T, Error>
         do {
-            while describingShot { try await waitForModelChange() }
             await unloadEnrichment()
             try Task.checkCancellation()
             result = .success(try await work())
@@ -90,11 +103,12 @@ actor RenderService {
             result = .failure(error)
         }
         // If a pending render was canceled before taking the slot, the current shot still owns it.
-        if !describingShot {
+        if clearMLXCache && !describingShot {
             Stream.gpu.synchronize()
             MLX.Memory.clearCache()
         }
         await MainActor.run { RuntimeActivity.shared.isRendering = false }
+        didSetRendering = false
         return try result.get()
     }
 
@@ -104,14 +118,31 @@ actor RenderService {
         await renderer.unloadAndTeardown()
     }
 
-    func render3DPreview(scene3D: JSONValue) async throws -> Data {
-        guard !foregroundActive && !describingShot && !enrichmentActive else {
-            throw RenderError.busy
+    func performCatalogChange(_ work: @Sendable () async throws -> Void) async throws {
+        while foregroundActive || describingShot {
+            try? await waitForModelChange()
         }
-        let sceneData = try scene3D.encodedData()
-        let renderer = try await ensureSceneRenderer()
-        let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
-        return result.pngData
+        foregroundActive = true
+        defer {
+            foregroundActive = false
+            wakeWaiters()
+        }
+        await teardownSceneRenderer()
+        await SceneEditorHost.releaseAllWebGLResources()
+        try await work()
+        await MainActor.run { Scene3DCatalogStore.shared.invalidate() }
+    }
+
+    func render3DPreview(scene3D: JSONValue) async throws -> Data {
+        try await withForegroundModel(clearMLXCache: false) {
+            let sceneData = try scene3D.encodedData()
+            if let before3DRender {
+                try await before3DRender()
+            }
+            let renderer = try await ensureSceneRenderer()
+            let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
+            return result.pngData
+        }
     }
 
     func render(frame: StoryboardFrame, document: StoryboardDocument? = nil, adapterURL: URL? = nil, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
@@ -119,15 +150,16 @@ actor RenderService {
             if let scene3D = document?.resolvedScene3D(for: frame) ?? frame.scene3D, CatalogPaths.isInstalled() {
                 return try await render3D(scene3D: scene3D, frame: frame, progress: progress)
             }
-            await teardownSceneRenderer()
             return try await withModelJob {
                 try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
             }
         }
     }
 
-    private func withModelJob<T: Sendable>(_ work: () async throws -> T) async rethrows -> T {
+    func withModelJob<T: Sendable>(_ work: () async throws -> T) async throws -> T {
+        await teardownSceneRenderer()
         await MainActor.run { RuntimeActivity.shared.beginModelJob() }
+        await SceneEditorHost.releaseAllWebGLResources()
         do {
             let value = try await work()
             await MainActor.run { RuntimeActivity.shared.endModelJob() }
@@ -309,6 +341,7 @@ actor RenderService {
         do {
             await teardownSceneRenderer()
             await MainActor.run { RuntimeActivity.shared.beginModelJob() }
+            await SceneEditorHost.releaseAllWebGLResources()
             defer { Task { @MainActor in RuntimeActivity.shared.endModelJob() } }
             if enrichmentSession == nil {
                 enrichmentSession = try await loadEnrichment(forceFallback)
@@ -374,6 +407,7 @@ actor RenderService {
                 try Task.checkCancellation()
                 if enrichmentSession == nil {
                     await teardownSceneRenderer()
+                    await SceneEditorHost.releaseAllWebGLResources()
                     MLX.Memory.peakMemory = 0
                     enrichmentSession = try await loadEnrichment(forceFallback)
                 }
