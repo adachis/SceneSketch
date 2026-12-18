@@ -10,31 +10,79 @@ enum SceneLayoutModel {
         let length: Int
         let cache: [KVCache]
         let state: LMOutput.State?
+        var freshTokens: Int
     }
 
-    // Snapshots belong to one layout run and are accessed inside the serialized model container.
     final class PromptCache: @unchecked Sendable {
         fileprivate enum Role { case set, cast, blocking }
 
         private struct Snapshot {
+            let system: String
             let body: String
             let tokens: [Int]
             let prefix: PromptPrefix
         }
 
+        private let lock = NSLock()
+        private weak var owner: Module?
         private var snapshots: [Role: Snapshot] = [:]
+        private var generation: UInt64 = 0
+        private var finished = false
+        private let pressureSource = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical])
+        private var catalogObserver: NSObjectProtocol?
+
+        init() {
+            pressureSource.setEventHandler { [weak self] in self?.clear() }
+            pressureSource.activate()
+            catalogObserver = NotificationCenter.default.addObserver(
+                forName: Scene3DCatalogStore.didChange, object: nil, queue: nil
+            ) { [weak self] _ in self?.clear() }
+        }
+
+        deinit {
+            pressureSource.cancel()
+            if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
+        }
+
+        private func clear() {
+            lock.withLock {
+                snapshots.removeAll()
+                generation &+= 1
+            }
+        }
+
+        func finish() {
+            lock.withLock {
+                finished = true
+                snapshots.removeAll()
+            }
+        }
 
         fileprivate func prefix(model: ModelContext, prompt: [Int], role: Role,
                                 body: String, slots: [LayoutSlot]) async throws -> PromptPrefix? {
-            if let snapshot = snapshots[role], snapshot.body == body, prompt.starts(with: snapshot.tokens) {
-                return snapshot.prefix
+            let system = instructions(slots)
+            let (snapshot, revision) = lock.withLock {
+                if owner !== model.model {
+                    owner = model.model
+                    snapshots.removeAll()
+                    generation &+= 1
+                }
+                return (snapshots[role], generation)
             }
-            snapshots[role] = nil
-            let tokens = try await chatTokens(model: model, system: instructions(slots), body: body)
+            if let snapshot, snapshot.system == system, snapshot.body.utf8.elementsEqual(body.utf8),
+               prompt.starts(with: snapshot.tokens) {
+                var prefix = snapshot.prefix
+                prefix.freshTokens = 0
+                return prefix
+            }
+            let tokens = try await chatTokens(model: model, system: system, body: body)
             let length = zip(prompt.dropLast().prefix(768), tokens).prefix { $0 == $1 }.count
             guard length > 0 else { return nil }
             let prefix = try prefill(model: model, prompt: prompt, length: length, prefix: nil)
-            snapshots[role] = Snapshot(body: body, tokens: Array(prompt.prefix(length)), prefix: prefix)
+            lock.withLock {
+                guard !finished, generation == revision else { return }
+                snapshots[role] = Snapshot(system: system, body: body, tokens: Array(prompt.prefix(length)), prefix: prefix)
+            }
             return prefix
         }
     }
@@ -48,10 +96,15 @@ enum SceneLayoutModel {
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
         let input = MLXArray(Array(prompt[offset..<length]))
         let output = model.model(.init(tokens: input[.newAxis]), cache: cache, state: prefix?.state)
-        eval(cache)
+        // The pinned model library exposes typed lookup but no iteration over state.
+        let stateValues = output.state.flatMap { Mirror(reflecting: $0).descendant("contents") as? [String: Any] }
+        let stateArrays = stateValues?.values.compactMap { $0 as? MLXArray } ?? []
+        eval(cache, stateArrays)
+        let fresh = length - offset
+        LayoutInferenceMetrics.current?.recordPrompt(tokens: fresh, prefilled: fresh, since: start)
         try Task.checkCancellation()
-        LayoutInferenceMetrics.current?.recordPrompt(prefilled: length - offset, cached: offset - length, since: start)
-        return PromptPrefix(length: length, cache: cache, state: output.state)
+        return PromptPrefix(length: length, cache: cache, state: output.state,
+                            freshTokens: (prefix?.freshTokens ?? 0) + fresh)
     }
 
     private static func optionTokens(_ model: ModelContext) throws -> [Int] {
@@ -97,23 +150,36 @@ enum SceneLayoutModel {
         let indices = MLXArray(letters)
         let key = "lm_head"
         if let headModule = language.children()[unwrapping: key] {
-            guard let head = headModule as? QuantizedLinear else { return nil }
-            let projection = QuantizedLinear(
-                weight: head.weight.take(indices, axis: 0), bias: head.bias?.take(indices, axis: 0),
-                scales: head.scales.take(indices, axis: 0), biases: head.biases?.take(indices, axis: 0),
-                groupSize: head.groupSize, bits: head.bits, mode: head.mode
-            )
+            guard let head = headModule as? Linear else { return nil }
+            let weight = head.weight.take(indices, axis: 0)
+            let bias = head.bias?.take(indices, axis: 0)
+            let projection: Linear
+            if let quantized = head as? QuantizedLinear {
+                projection = QuantizedLinear(
+                    weight: weight, bias: bias, scales: quantized.scales.take(indices, axis: 0),
+                    biases: quantized.biases?.take(indices, axis: 0), groupSize: quantized.groupSize,
+                    bits: quantized.bits, mode: quantized.mode
+                )
+            } else {
+                projection = Linear(weight: weight, bias: bias)
+            }
             language.update(modules: ModuleChildren(values: [key: .value(AnswerHead(projection))]))
             return { language.update(modules: ModuleChildren(values: [key: .value(head)])) }
         }
         let embeddingKey = "embed_tokens"
         guard let body = language.children()[unwrapping: "model"],
-              let embedding = body.children()[unwrapping: embeddingKey] as? QuantizedEmbedding else { return nil }
-        let projection = QuantizedLinear(
-            weight: embedding.weight.take(indices, axis: 0), scales: embedding.scales.take(indices, axis: 0),
-            biases: embedding.biases?.take(indices, axis: 0),
-            groupSize: embedding.groupSize, bits: embedding.bits, mode: embedding.mode
-        )
+              let embedding = body.children()[unwrapping: embeddingKey] as? Embedding else { return nil }
+        let weight = embedding.weight.take(indices, axis: 0)
+        let projection: Linear
+        if let quantized = embedding as? QuantizedEmbedding {
+            projection = QuantizedLinear(
+                weight: weight, scales: quantized.scales.take(indices, axis: 0),
+                biases: quantized.biases?.take(indices, axis: 0), groupSize: quantized.groupSize,
+                bits: quantized.bits, mode: quantized.mode
+            )
+        } else {
+            projection = Linear(weight: weight)
+        }
         body.update(modules: ModuleChildren(values: [embeddingKey: .value(AnswerEmbedding(embedding, projection: projection))]))
         return { body.update(modules: ModuleChildren(values: [embeddingKey: .value(embedding)])) }
     }
@@ -193,15 +259,18 @@ enum SceneLayoutModel {
             let prompt = try await prepare(model: model, context: scene, slots: slots)
             var prefix: PromptPrefix? = nil
             if let cache = promptCache {
-                if let boundary = context.range(of: "\nCast:\n") {
+                if context.hasPrefix("Block the visible action."), let boundary = context.range(of: "\nCast:\n") {
                     prefix = try await cache.prefix(model: model, prompt: prompt, role: .blocking,
                                                     body: String(context[..<boundary.lowerBound]), slots: slots)
-                } else if let boundary = context.range(of: "\nHeading:") {
+                } else if context.hasPrefix("Choose a physical stand-in for the screenplay location."),
+                          let boundary = context.range(of: "\nHeading:") {
                     prefix = try await cache.prefix(model: model, prompt: prompt, role: .set,
                                                     body: String(context[..<boundary.lowerBound]), slots: slots)
                 }
             }
-            return try decode(model: model, slots: slots, letters: optionTokens(model), prompt: prompt, prefix: prefix)
+            var freshPrefixTokens = prefix?.freshTokens ?? 0
+            return try decode(model: model, slots: slots, letters: optionTokens(model), prompt: prompt,
+                              prefix: prefix, freshPrefixTokens: &freshPrefixTokens)
         }
     }
 
@@ -236,10 +305,12 @@ enum SceneLayoutModel {
                 prefix = try prefill(model: model, prompt: first, length: length, prefix: prefix)
             }
             let sharedPrefix = prefix
+            var freshPrefixTokens = sharedPrefix?.freshTokens ?? 0
 
             return try zip(slots, prompts).map { menu, prompt in
                 guard !menu.isEmpty else { return [] }
-                let values = try decode(model: model, slots: menu, letters: letters, prompt: prompt, prefix: sharedPrefix)
+                let values = try decode(model: model, slots: menu, letters: letters, prompt: prompt,
+                                        prefix: sharedPrefix, freshPrefixTokens: &freshPrefixTokens)
                 LayoutInferenceMetrics.current?.recordCharacter(turns: 1)
                 return values
             }
@@ -291,9 +362,9 @@ enum SceneLayoutModel {
     }
 
     private static func decode(model: ModelContext, slots: [LayoutSlot], letters: [Int],
-                               prompt: [Int], prefix: PromptPrefix?) throws -> [String] {
+                               prompt: [Int], prefix: PromptPrefix?, freshPrefixTokens: inout Int) throws -> [String] {
         // Intermediate positions and tokens outside the answer alphabet are never scored.
-        let restoreProjection = promptCache.flatMap { _ in installAnswerProjection(model: model, letters: letters) }
+        let restoreProjection = installAnswerProjection(model: model, letters: letters)
         defer { restoreProjection?() }
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
         var state = prefix?.state
@@ -328,9 +399,10 @@ enum SceneLayoutModel {
                     let scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)
                     token = digits[argMax(scores, axis: -1).item(Int.self)]
                     if firstForward {
-                        let cached = prefix?.length ?? 0
-                        metrics?.recordPrompt(tokens: prompt.count, prefilled: prompt.count - cached,
-                                              cached: cached, since: start)
+                        let prefixLength = prefix?.length ?? 0
+                        metrics?.recordPrompt(tokens: prompt.count - freshPrefixTokens, prefilled: prompt.count - prefixLength,
+                                              cached: prefixLength - freshPrefixTokens, since: start)
+                        freshPrefixTokens = 0
                         firstForward = false
                     } else {
                         metrics?.recordDecode(since: start)

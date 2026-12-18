@@ -24,6 +24,10 @@ struct StoryboardCheck {
             do { try await SceneLayoutReviewChecks.run(filter: args.dropFirst().first) }
             catch { print(error.localizedDescription); exit(1) }
             return
+        } else if mode == "layout3d-inference" {
+            do { try await SceneLayoutInferenceChecks.run() }
+            catch { print(error.localizedDescription); exit(1) }
+            return
         } else if mode == "layout3d-unit" {
             do { try await SceneLayoutChecks.unit() }
             catch { print(error.localizedDescription); exit(1) }

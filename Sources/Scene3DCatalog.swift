@@ -185,15 +185,17 @@ struct Scene3DCatalog: Sendable {
 @MainActor
 final class Scene3DCatalogStore {
     static let shared = Scene3DCatalogStore()
+    nonisolated static let didChange = Notification.Name("Scene3DCatalogDidChange")
     private var cached: Scene3DCatalog?
 
     func current() -> Scene3DCatalog {
         guard let root = CatalogPaths.existingRoot() else {
-            cached = nil
+            if cached != nil { invalidate() }
             return .empty
         }
-        if let cached, cached.rootPath == root.path {
-            return cached
+        if let cached {
+            if cached.rootPath == root.path { return cached }
+            invalidate()
         }
         let decoder = JSONDecoder()
         let sets = (try? decoder.decode([CatalogSetInfo].self, from: Data(contentsOf: root.appendingPathComponent("sets/manifest.json")))) ?? []
@@ -218,6 +220,7 @@ final class Scene3DCatalogStore {
 
     func invalidate() {
         cached = nil
+        NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 }
 
