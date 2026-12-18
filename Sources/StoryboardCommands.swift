@@ -52,12 +52,16 @@ extension FocusedValues {
 struct StoryboardCommands: Commands {
     @FocusedValue(\.boardCommands) private var context
     @AppStorage("interfaceLanguage") private var language = ""
+    @State private var models = ModelManager.shared
     var body: some Commands {
         let _ = language
         CommandGroup(replacing: .printItem) { command(.print) }
         CommandGroup(after: .saveItem) { command(.importScript); command(.export); command(.exportScene3D); command(.recover) }
         CommandMenu(L("Storyboard")) {
             command(.library); command(.production); command(.setup)
+            Button(L("Install 3D Catalog from File…")) {
+                models.chooseCatalog3DFile(showResult: true)
+            }.disabled(!models.canManage || !models.hasCatalog3D)
             Divider()
             command(.addShot); command(.addScene); command(.duplicate); command(.merge); command(.delete)
             Divider()

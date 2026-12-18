@@ -220,19 +220,25 @@ enum ModelPaths {
             status = L("Models removed: %@", L(group.title)); refresh()
         } catch { message = L("Some model files couldn’t be removed.  Check the folder’s permissions.") }
     }
-    func installCatalog3D() {
+    func installCatalog3D(from file: URL? = nil, completion: (() -> Void)? = nil) {
         guard canManage, let archive = catalog.catalog3D else { return }
-        isWorking = true; message = ""; progress = 0; status = L("Preparing download…")
+        isWorking = true; message = ""; progress = 0
+        status = file == nil ? L("Preparing download…") : L("Installing 3D catalog…")
         operation = Task {
             do {
                 let destination = try CatalogPaths.root()
-                try await ModelInstaller.shared.installCatalog(archive, into: destination) { fraction, text in
+                try await ModelInstaller.shared.installCatalog(archive, from: file, into: destination) { fraction, text in
                     Task { @MainActor in self.progress = fraction; self.status = text }
                 }
                 status = L("3D catalog ready"); progress = 1
-            } catch is CancellationError { status = L("Download paused.  Resume when you’re ready.") }
-            catch { message = ModelError.message(error); status = L("Download incomplete") }
+            } catch is CancellationError {
+                status = file == nil ? L("Download paused.  Resume when you’re ready.") : L("Installation canceled")
+            } catch {
+                message = ModelError.message(error)
+                status = file == nil ? L("Download incomplete") : L("Installation incomplete")
+            }
             isWorking = false; operation = nil; refresh()
+            completion?()
         }
     }
     func removeCatalog3D() {
@@ -315,12 +321,29 @@ actor ModelInstaller {
         progress(1, L("Models ready"))
     }
 
-    func installCatalog(_ archive: CatalogArchive, into destinationRoot: URL, progress: @escaping @Sendable (Double, String) -> Void) async throws {
+    func installCatalog(_ archive: CatalogArchive, from file: URL? = nil, into destinationRoot: URL,
+                        progress: @escaping @Sendable (Double, String) -> Void) async throws {
         guard !active else { throw ModelError.busy }
         active = true; defer { active = false }
         let fm = FileManager.default
         let parent = destinationRoot.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        if let file {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            let zip = parent.appendingPathComponent(".catalog-import-" + UUID().uuidString)
+            defer { try? fm.removeItem(at: zip) }
+            let attributes = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard attributes.isRegularFile == true, Int64(attributes.fileSize ?? -1) == archive.bytes else {
+                throw ModelError.integrity
+            }
+            try fm.copyItem(at: file, to: zip)
+            let copy = try zip.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard copy.isRegularFile == true, copy.isSymbolicLink != true else { throw ModelError.integrity }
+            progress(0.92, L("Verifying %@…", L("3D scenes")))
+            try await Self.activateCatalog(zip, archive: archive, destination: destinationRoot)
+            return
+        }
         let partial = parent.appendingPathComponent(archive.path + ".partial")
         let partialSize = Int64((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         let remaining = max(0, archive.bytes - min(partialSize, archive.bytes)) + archive.bytes * 2
@@ -336,15 +359,19 @@ actor ModelInstaller {
         }
         progress(0.92, L("Verifying %@…", L("3D scenes")))
         do {
-            try await RenderService.shared.performCatalogChange {
-                try Self.installVerifiedCatalogZip(at: partial, expectedSHA256: archive.sha256, into: destinationRoot)
-            }
+            try await Self.activateCatalog(partial, archive: archive, destination: destinationRoot)
         } catch {
             try? fm.removeItem(at: partial)
             throw error
         }
         try? fm.removeItem(at: partial)
         progress(1, L("3D catalog ready"))
+    }
+
+    private nonisolated static func activateCatalog(_ zip: URL, archive: CatalogArchive, destination: URL) async throws {
+        try await RenderService.shared.performCatalogChange {
+            try installVerifiedCatalogZip(at: zip, expectedSHA256: archive.sha256, into: destination)
+        }
     }
 
     nonisolated static func installVerifiedCatalogZip(at zipURL: URL, expectedSHA256: String, into destinationRoot: URL) throws {

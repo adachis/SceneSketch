@@ -1,5 +1,25 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
+
+extension ModelManager {
+    func chooseCatalog3DFile(showResult: Bool = false) {
+        let panel = NSOpenPanel()
+        panel.title = L("Install 3D Catalog from File…")
+        panel.allowedContentTypes = [.zip]
+        panel.prompt = L("Install")
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            self.installCatalog3D(from: url, completion: showResult ? { [self] in
+                let alert = NSAlert()
+                alert.messageText = self.status
+                alert.informativeText = self.message
+                alert.addButton(withTitle: L("OK"))
+                alert.runModal()
+            } : nil)
+        }
+    }
+}
 
 struct SceneSketchSettings: View {
     @AppStorage(SceneDrawOver.preferenceKey) private var drawOver = SceneDrawOver.defaultEnabled
@@ -78,6 +98,7 @@ struct ModelManagementView: View {
                     }
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount: models.catalog3DBytes, countStyle: .file)).font(.caption).monospacedDigit()
+                    Button(L("Install from File…")) { models.chooseCatalog3DFile() }
                     if models.catalog3DInstalled {
                         Button { removingCatalog3D = true } label: { Image(systemName: "trash") }.help(L("Remove 3D catalog"))
                     } else { Button(L("Download")) { models.installCatalog3D() } }
