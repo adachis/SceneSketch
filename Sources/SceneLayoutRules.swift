@@ -148,7 +148,7 @@ enum SceneLayoutRules {
             (#"sacks?"#, "prop.sack"),
             (#"sodas?"#, "prop.soda"),
             (#"whiskey cartons?"#, "prop.whiskey_carton"),
-            (#"backpacks?|rucksacks?"#, "prop.backpack"),
+            (#"back[- ]?packs?|ruck[- ]?sacks?"#, "prop.backpack"),
         ]
         let substitutions: [(String, String, String)] = [
             (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
@@ -246,7 +246,7 @@ enum SceneLayoutRules {
                 continue
             }
             // A named relative clause starts a new action for the preceding actor.
-            let relative = clause.range(of: #",\s*(?:who|which)\s+"#, options: .regularExpression)
+            let relative = clause.range(of: #",\s*(?:who|which)(?:[’']s)?\s+"#, options: .regularExpression)
             let main = relative.map { String(clause[..<$0.lowerBound]) } ?? clause
             let mainNames = mentions(in: main)
             let grouped = names.indices.filter { index in
@@ -318,7 +318,8 @@ enum SceneLayoutRules {
     }
 
     private static func vocabulary(_ text: String) -> Set<String> {
-        let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
+        let compounds = text.replacingOccurrences(of: #"(?<=[a-z])(?=[A-Z])"#, with: " ", options: .regularExpression)
+        let words = Set((text + " " + compounds).lowercased().split { !$0.isLetter }.map(String.init))
             .subtracting(["a", "an", "the", "and", "to", "in", "on", "at", "is", "of", "as", "by", "with", "he", "her", "his", "she", "it", "for"])
         var expanded = words
         for word in words where word.count > 3 {

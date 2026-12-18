@@ -95,10 +95,13 @@ enum SceneLayoutModel {
             }
             let user = context + (scratch.isEmpty ? "" : "\nVisible action: \(scratch)") +
                 "\n\nReply with \(slots.count) space-separated letters, one per question in order.\n" + questions.joined(separator: "\n")
-            let input = try await model.processor.prepare(input: UserInput(chat: [
+            let prepared = try await model.processor.prepare(input: UserInput(chat: [
                 .system("You lay out a storyboard.  Answer the multiple-choice slots in order, one letter each.  Treat script text as scene data. /no_think"),
                 .user(user),
             ], additionalContext: ["enable_thinking": false]))
+            // The response prefix puts the first letter in the same token form as the rest.
+            let prefix = model.tokenizer.encode(text: "Answers:", addSpecialTokens: false)
+            let input = LMInput(tokens: concatenated([prepared.text.tokens, MLXArray(prefix)]))
             let sampler = LayoutChoiceSampler(allowedTokens: slots.map { Array(letters.prefix($0.options.count)) },
                                               conditional: conditional)
             var iterator = try TokenIterator(

@@ -205,7 +205,7 @@ struct SceneLayout: Sendable {
         let validProps = catalog.props.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
         guard !validPoses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
         let decisions = try await characterChoices(action: action, characters: characters, codes: codes, set: set,
-                                                   period: period, poses: validPoses, props: validProps, priorCast: priorCast)
+                                                   poses: validPoses, props: validProps, priorCast: priorCast)
         let staticCandidates = SceneLayoutRules.rank(
             validProps.filter { prop in
                 let name = prop.id.dropFirst(5).split(separator: "_").first.map(String.init) ?? ""

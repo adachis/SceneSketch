@@ -208,6 +208,8 @@ enum SceneLayoutChecks {
                     preferred = "pose.fight_sword_ready"
                 } else if slot.name.hasPrefix("Whom or what does Ash") {
                     preferred = "person_1"
+                } else if slot.name.contains("holding or using") {
+                    preferred = "none"
                 } else if slot.name.contains(" spot") {
                     preferred = options.contains("keep") ? "keep" : "window_1"
                 } else {
