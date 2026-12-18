@@ -1076,8 +1076,8 @@ enum Scene3DChecks {
         precondition(!pdfData.isEmpty)
 
         // Generate adds a history entry marked as 3D
-        let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc) { _ in }
-        precondition(rendered.renderKind == .scene3D)
+        let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc, drawOver: false) { _ in }
+        precondition(rendered.renderKind == .pencil)
         let source = multiDoc.frames[0]
         multiDoc.frames[0].storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind, renderedSceneFingerprint: rendered.renderedSceneFingerprint)
         precondition(multiDoc.frames[0].history.count == 1 && multiDoc.frames[0].history[0].renderKind == .scene3D)

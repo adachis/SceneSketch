@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import Flux2Core
 import MLXLMCommon
 import Foundation
 import MLX
@@ -30,8 +31,9 @@ enum DrawOverChecks {
 
     static func run(_ args: [String]) async throws {
         let renderOnly = args.contains("--render-only")
+        let memory: MemoryOptimizationConfig = args.contains("--moderate-memory") ? .moderate : .ultraLowMemory
         let composition: SceneDrawOverPrompt.Composition = args.contains("--reference-focused") ? .referenceFocused : .descriptive
-        let positional = args.filter { $0 != "--render-only" && $0 != "--reference-focused" }
+        let positional = args.filter { !["--render-only", "--reference-focused", "--moderate-memory"].contains($0) }
         guard positional.count >= (renderOnly ? 2 : 4) else {
             throw InvalidArguments(message: "Usage: drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY ADAPTER SEED [SEED …] [--reference-focused], or drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY --render-only")
         }
@@ -105,7 +107,11 @@ enum DrawOverChecks {
         let adapter = URL(fileURLWithPath: positional[2])
         let prepared = panels
         try await RenderService.shared.withForegroundModel {
-            let pipeline = try await SceneDrawOver.makePipeline(adapter: adapter) { _ in }
+            if ProcessInfo.processInfo.environment["SCENESKETCH_DRAWOVER_PROFILE"] == "1" {
+                Flux2Profiler.shared.enable()
+            }
+            defer { Flux2Profiler.shared.disable() }
+            let pipeline = try await SceneDrawOver.makePipeline(adapter: adapter, memoryOptimization: memory) { _ in }
             for panel in prepared {
                 for seed in seeds {
                     let imageURL = panel.folder.appendingPathComponent("seed-\(seed).png")

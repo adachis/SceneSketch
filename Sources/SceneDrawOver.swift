@@ -1,10 +1,9 @@
-import CoreImage
+import CoreGraphics
 import Foundation
 import Flux2Core
 import FluxTextEncoders
 import ImageIO
 import UniformTypeIdentifiers
-import MLX
 import Metal
 
 struct SceneDrawOverPrompt {
@@ -93,15 +92,17 @@ struct SceneDrawOverPrompt {
         }
         let castCount = depicted.count == 1 ? "One person." : "\(depicted.count) people."
         let population = resolved == nil ? "" : (depicted.isEmpty ? "Empty of people." : castCount)
+        let singleBackView = composition == .referenceFocused && depicted.count == 1 && depicted[0].facing == "back"
+        let angle = singleBackView ? ", looking at the subject from behind" : ""
         let opening = ["\(shotLabel.prefix(1).uppercased())\(shotLabel.dropFirst())", location, time]
-            .filter { !$0.isEmpty }.joined(separator: " ")
+            .filter { !$0.isEmpty }.joined(separator: " ") + angle
         let body = ([opening + ".", periodLabel, population] + subjectLines).filter { !$0.isEmpty }.joined(separator: "  ")
         let style = "Loose colored-pencil outlines, visible hatching, and soft painted shading.  Edge-to-edge wordless artwork."
         let direction = switch composition {
         case .descriptive:
             "Redraw the reference as one storyboard panel.  Match its composition, viewpoint, poses, and facing exactly."
         case .referenceFocused:
-            "Trace the reference composition in colored pencil from the identical camera position.  Preserve each person's silhouette, direction, and scale, including any partly visible figures."
+            "Trace the reference composition in colored pencil from the identical camera position.  Preserve each person's silhouette, direction, and scale, including partly visible figures.  Keep the same openings and objects in their original places.  Leave bare walls bare."
         }
         text = "SBFRM7.  " + AgeRemap.apply(RenderTextPolicy.prepare(body)) + "  " + direction + "  " + style
     }
@@ -228,7 +229,10 @@ enum SceneDrawOver {
         return reclaimablePages * UInt64(getpagesize()) >= 8 * 1024 * 1024 * 1024
     }
 
-    static func makePipeline(adapter: URL, progress: @escaping @Sendable (String) -> Void) async throws -> Flux2Pipeline {
+    static func makePipeline(
+        adapter: URL, memoryOptimization: MemoryOptimizationConfig = .ultraLowMemory,
+        progress: @escaping @Sendable (String) -> Void
+    ) async throws -> Flux2Pipeline {
         try ModelPaths.require(.drawing)
         let root = try RenderService.modelDirectory()
         ModelRegistry.customModelsDirectory = root
@@ -239,13 +243,13 @@ enum SceneDrawOver {
         let pipeline = Flux2Pipeline(
             model: .klein4B,
             quantization: .init(textEncoder: .mlx4bit, transformer: .int4),
-            memoryOptimization: .ultraLowMemory,
+            memoryOptimization: memoryOptimization,
             vaeVariant: .smallDecoder,
             kleinEncoderPath: root.appendingPathComponent("text")
         )
         pipeline.memoryProfile = .conservative
         pipeline.keepTextEncoderLoaded = false
-        pipeline.clearCacheEveryNSteps = 1
+        pipeline.clearCacheEveryNSteps = memoryOptimization == .ultraLowMemory ? 1 : 5
         try await pipeline.loadModels { fraction, _ in
             progress(L("Loading image model: %@%%", String(Int(fraction * 100))))
         }
@@ -286,23 +290,44 @@ enum SceneDrawOver {
     }
 
     static func pencilImage(_ render: Data) throws -> Data {
-        guard let input = CIImage(data: render) else { throw RenderError.encoding }
-        let paper = CIImage(color: CIColor(red: 1, green: 0.98, blue: 0.94)).cropped(to: input.extent)
-        let wash = input.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 0.65, kCIInputContrastKey: 0.86
-        ]).applyingFilter("CIColorMatrix", parameters: [
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.26)
-        ]).composited(over: paper)
-        let pencil = input.applyingFilter("CILineOverlay", parameters: [
-            "inputNRNoiseLevel": 0.025, "inputNRSharpness": 0.52,
-            "inputEdgeIntensity": 0.75, "inputThreshold": 0.13, "inputContrast": 28
-        ])
-        let drawing = pencil.applyingFilter("CIMultiplyBlendMode", parameters: [
-            kCIInputBackgroundImageKey: wash
-        ])
-        guard let result = CIContext(options: [.useSoftwareRenderer: true]).createCGImage(drawing, from: input.extent) else {
-            throw RenderError.encoding
+        let image = try ReferenceImages.cgImage(render, maximumEdge: 1024)
+        let width = image.width
+        let height = image.height
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ), let storage = context.data else { throw RenderError.encoding }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = storage.assumingMemoryBound(to: UInt8.self)
+        let luminance = (0..<(width * height)).map { index in
+            let start = index * 4
+            return (54 * Int(pixels[start]) + 183 * Int(pixels[start + 1]) + 19 * Int(pixels[start + 2])) >> 8
         }
+        for y in 0..<height {
+            let above = max(0, y - 1) * width
+            let below = min(height - 1, y + 1) * width
+            let row = y * width
+            for x in 0..<width {
+                let index = row + x
+                let tone = luminance[index]
+                let horizontal = abs(luminance[row + min(width - 1, x + 1)] - luminance[row + max(0, x - 1)])
+                let vertical = abs(luminance[below + x] - luminance[above + x])
+                let contour = min(77, (horizontal + vertical) * 2)
+                let darkness = 255 - tone
+                let pencilStroke = (x + 2 * y) % 9 < 2 ? darkness / 12 : 0
+                let crossStroke = (2 * x - y + height) % 13 < 1 ? darkness / 21 : 0
+                let grain = ((x &* 73) ^ (y &* 151) ^ ((x + y) &* 131)) & 7
+                let graphite = contour + pencilStroke + crossStroke + grain
+                for channel in 0..<3 {
+                    let offset = index * 4 + channel
+                    let color = (Int(pixels[offset]) * 3 + tone) / 4
+                    let paper = 255 - 5 * channel
+                    pixels[offset] = UInt8(clamping: (color * 52 + paper * 48) / 100 - graphite)
+                }
+            }
+        }
+        guard let result = context.makeImage() else { throw RenderError.encoding }
         return try png(result)
     }
 
