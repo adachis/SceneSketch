@@ -734,7 +734,9 @@ struct Scene3DInspector: View {
         }
         if shot != .pov {
             cam.removeValue(forKey: "through_opening")
-            cam.removeValue(forKey: "outside_opening")
+            if intent == "pov" || cam["inside_vehicle"]?.boolValue == true {
+                cam.removeValue(forKey: "outside_opening")
+            }
         }
         if isFreeCamera(cam) {
             let existingDist = cam["from"]?.objectValue?["distance"]?.doubleValue ?? 2.6

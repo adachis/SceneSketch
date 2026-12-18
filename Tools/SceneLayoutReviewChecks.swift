@@ -133,12 +133,28 @@ enum SceneLayoutReviewChecks {
             }),
             ("07 change POV and shoulder shot sizes", {
                 for side in ["pov", "over_shoulder"] {
-                    let root = ["camera": JSONValue.object(["shot": .string("POV"), "side_intent": .string(side),
-                        "through_opening": .string("window"), "outside_opening": .string("door"), "pinned": .bool(true)])]
+                    let root = ["camera": JSONValue.object([
+                        "shot": .string(side == "pov" ? "POV" : "over-the-shoulder"),
+                        "side_intent": .string(side), "through_opening": .string("window"),
+                        "outside_opening": .string("door"), "pinned": .bool(true),
+                    ])]
                     let wide = Scene3DInspector.applyingCameraShot(.wide, to: root, castMembers: [])
                     try expect(wide["camera"]?["side_intent"] == nil && wide["camera"]?["through_opening"] == nil &&
-                               wide["camera"]?["outside_opening"] == nil && wide["camera"]?["pinned"] == nil,
+                               wide["camera"]?["pinned"] == nil,
                                "Shot-size change must clear incompatible camera intent")
+                    try expect(wide["camera"]?["outside_opening"] == (side == "pov" ? nil : .string("door")),
+                               "Leaving a POV clears its opening, while changing an exterior shoulder shot preserves it")
+                }
+            }),
+            ("Exterior view survives a shot-size change", {
+                for opening in ["window_1", "driver_window"] {
+                    let root = ["camera": JSONValue.object([
+                        "shot": .string("wide"), "outside_opening": .string(opening),
+                        "from": .object(["front": .string("a")]), "look_at": .string("a.head"),
+                    ])]
+                    let medium = Scene3DInspector.applyingCameraShot(.medium, to: root, castMembers: [])
+                    try expect(medium["camera"]?["outside_opening"] == .string(opening),
+                               "Changing shot size must preserve an exterior view through \(opening)")
                 }
             }),
             ("08 seated departure", {
