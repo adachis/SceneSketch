@@ -284,12 +284,28 @@ enum SceneLayoutChecks {
         if var root = firstScene?.objectValue, var camera = root["camera"]?.objectValue {
             camera["pinned"] = .bool(true)
             root["camera"] = .object(camera)
+            if let member = root["cast"]?.arrayValue?.first?.objectValue {
+                root["cast"] = .array([.object(member.merging(["pinned": .bool(true)]) { _, flag in flag })])
+            }
             pinned.frames[0].scene3D = .object(root)
             pinned.scenes[0].title = "INT. KITCHEN"
             let refresh = try await engine.run(pinned, ids: [pinned.frames[0].id], replaceEdited: pinned.frames[0].id)
             let replacement = refresh.shots[pinned.frames[0].id]?.scene
-            try expect(replacement?["camera"] == .object(camera) && replacement?["set"]?["id"] == .string("set.bedroom_small"),
+            try expect(replacement?["camera"] == pinned.frames[0].scene3D?["camera"] &&
+                       replacement?["cast"] == pinned.frames[0].scene3D?["cast"] &&
+                       replacement?["set"]?["id"] == .string("set.bedroom_small"),
                        "Targeted layout preserves pinned placement and its set")
+
+            if var member = root["cast"]?.arrayValue?.first?.objectValue {
+                member["at"] = .object(["spot": .string("door_1"), "side": .string("inside")])
+                root["cast"] = .array([.object(member)])
+                var reopened = document
+                reopened.frames[0].setAutomaticScene3D(.object(root), shotSize: .wide)
+                reopened = try StoryboardDocument(data: reopened.encodedData())
+                let partial = try await engine.run(reopened, ids: [second.id], replaceEdited: second.id)
+                try expect(partial.shots[second.id]?.scene["cast"]?.arrayValue?.first?["at"] == member["at"],
+                           "Targeted layout keeps a saved prior position after reopening")
+            }
         } else {
             throw SceneLayoutError.invalidScene
         }

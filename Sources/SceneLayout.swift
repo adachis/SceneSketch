@@ -151,7 +151,7 @@ struct SceneLayout: Sendable {
         let charactersByCode = Dictionary(uniqueKeysWithValues: characters.enumerated().map { ("person_\($0 + 1)", $1) })
         let codes = characters.indices.map { "person_\($0 + 1)" }
         let priorCast = Dictionary((previous?["cast"]?.arrayValue ?? []).compactMap { value in
-            value["id"]?.stringValue.map { ($0, value) }
+            value["id"]?.stringValue.map { ($0.lowercased(), value) }
         }, uniquingKeysWith: { first, _ in first })
         let validPoses = catalog.poses.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
         let validProps = catalog.props.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
@@ -486,8 +486,10 @@ struct SceneLayout: Sendable {
         guard previous?["set"]?["id"]?.stringValue == set.id, let previous else { return }
         for list in ["cast", "props"] {
             let pinned = previous[list]?.arrayValue?.filter { $0["pinned"] == .bool(true) } ?? []
-            let pinnedIDs = Set(pinned.compactMap { $0["id"]?.stringValue })
-            scene[list] = .array((scene[list]?.arrayValue ?? []).filter { !pinnedIDs.contains($0["id"]?.stringValue ?? "") } + pinned)
+            let pinnedIDs = Set(pinned.compactMap { $0["id"]?.stringValue?.lowercased() })
+            scene[list] = .array((scene[list]?.arrayValue ?? []).filter {
+                !pinnedIDs.contains($0["id"]?.stringValue?.lowercased() ?? "")
+            } + pinned)
         }
         if previous["camera"]?["pinned"] == .bool(true) { scene["camera"] = previous["camera"] }
     }
@@ -497,7 +499,7 @@ struct SceneLayout: Sendable {
               scene["set"]?["id"] == .string(set.id),
               let cast = scene["cast"]?.arrayValue, let props = scene["props"]?.arrayValue,
               scene["camera"]?.objectValue != nil else { return false }
-        let ids = cast.compactMap { $0["id"]?.stringValue }
+        let ids = cast.compactMap { $0["id"]?.stringValue?.lowercased() }
         let spots = Set((set.spots ?? []).map(\.id))
         func validPlacement(_ value: JSONValue) -> Bool {
             if let spot = value["at"]?["spot"]?.stringValue { return spots.contains(spot) }
