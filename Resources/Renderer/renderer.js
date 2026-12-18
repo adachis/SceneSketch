@@ -1,7 +1,8 @@
 import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { CatalogStore, resolveCatalogEntry } from './catalog.js';
-import { mountEditor as mountEditorImpl, disposeActiveEditor } from './editor.js';
+import { mountEditor as mountEditorImpl, disposeActiveEditor, removeCastMember } from './editor.js';
+import { isTransparentOrGlassMesh, normalizeScene, resolvePropCatalogId } from './normalize.js';
 import { applyPencilToonAndOutlines, resetToonCaches } from './toon.js';
 import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
@@ -32,6 +33,7 @@ const store = new CatalogStore();
 let sharedRenderer = null;
 let sharedCanvas = null;
 let lastRenderState = null;
+let lastUnloadedMemory = null;
 
 function getOrCreateRenderer(width, height) {
   if (!sharedRenderer) {
@@ -124,12 +126,16 @@ function findPickInfo(obj) {
 }
 
 function disposeTempScene(scene) {
+  if (!scene) return;
   scene.traverse((obj) => {
     if (obj.isMesh) {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (m && typeof m.dispose === 'function') m.dispose();
       }
+    }
+    if (obj.geometry?.userData?._ownedGeometry) {
+      obj.geometry.dispose();
     }
   });
 }
@@ -193,12 +199,18 @@ export function resolveCamera(scene, options = {}) {
   if (!store.sets.length) {
     throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
   }
-  const sceneCopy = structuredClone(scene || {});
+  const sceneCopy = normalizeScene(scene, []);
   const setSpec = resolveCatalogEntry(store.setsById, store.sets, sceneCopy.set?.id || 'set.bedroom_small', [], 'set');
   normalizeFacingAndAt(sceneCopy, setSpec);
-  const camSpec = sceneCopy.camera && Object.keys(sceneCopy.camera).length
-    ? sceneCopy.camera
-    : resolveCameraSpec(sceneCopy, store.sets, sceneCopy.shot_type, sceneCopy.focus);
+  const rawCam = sceneCopy.camera;
+  const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
+  const camSpec = hasCamPlacement
+    ? rawCam
+    : {
+        ...resolveCameraSpec(sceneCopy, store.sets, rawCam?.shot || sceneCopy.shot_type, sceneCopy.focus),
+        ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
+        ...(rawCam?.pinned ? { pinned: true } : {}),
+      };
   const castMap = buildSyncCastMap(sceneCopy, setSpec, []);
   const castArr = Array.from(castMap.values());
   settleCastPositions(castArr, setSpec, {});
@@ -243,24 +255,65 @@ export async function render(sceneInput, options = {}) {
   const substitutions = [];
   const warnings = [];
 
+  await store.ensureLoaded();
   if (!store.sets.length) {
     throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
   }
+  const renderGen = store.generation;
 
-  let sceneJson;
-  try {
-    sceneJson = structuredClone(sceneInput || {});
-  } catch {
-    sceneJson = {};
-    warnings.push('Invalid scene input; using empty scene');
-  }
+  const propCatalogIds = new Map();
+  const sceneJson = normalizeScene(sceneInput, warnings, propCatalogIds);
+
+  const cancelledReturn = (sceneToDispose) => {
+    disposeTempScene(sceneToDispose);
+    const ms = Math.round((performance.now() - t0) * 100) / 100;
+    const out = { png: '', ms, cancelled: true };
+    if (options.diagnostics !== false) {
+      out.diagnostics = {
+        substitutions,
+        cast: [],
+        hiddenWalls: [],
+        hiddenObjects: [],
+        settled: [],
+        camera: { position: [0, 1.4, 2.2], target: [0, 1, 0], fovDeg: 46.4, lens_mm: 28 },
+        warnings: [...warnings, 'Render cancelled by unload()'],
+      };
+    }
+    return out;
+  };
 
   const scene = new THREE.Scene();
   const setCfg = sceneJson.set || {};
-  const setSpec = resolveCatalogEntry(store.setsById, store.sets, setCfg.id || 'set.bedroom_small', substitutions, 'set');
+  let setSpec = resolveCatalogEntry(store.setsById, store.sets, setCfg.id || 'set.bedroom_small', substitutions, 'set');
   normalizeFacingAndAt(sceneJson, setSpec);
 
-  const { setGroup, walls, lamps } = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
+  let builtSet = null;
+  try {
+    builtSet = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
+  } catch (err) {
+    warnings.push(`Failed set "${setSpec.id}": ${err.message}`);
+    const fallbackSet = store.sets[0];
+    if (fallbackSet && fallbackSet.id !== setSpec.id) {
+      substitutions.push({ requested: setSpec.id, used: fallbackSet.id, reason: 'set load failed; using fallback' });
+      try {
+        builtSet = await buildSet(fallbackSet, (k, f) => store.loadModel(k, f));
+        setSpec = fallbackSet;
+      } catch (err2) {
+        warnings.push(`Failed fallback set "${fallbackSet.id}": ${err2.message}`);
+      }
+    }
+  }
+  if (renderGen !== store.generation || builtSet?.cancelled) {
+    if (builtSet?.setGroup) scene.add(builtSet.setGroup);
+    return cancelledReturn(scene);
+  }
+  const setGroup = builtSet?.setGroup || new THREE.Group();
+  const walls = builtSet?.walls || new Map();
+  const lamps = builtSet?.lamps || [];
+  if (!builtSet?.setGroup) {
+    setGroup.name = setSpec.id || 'set';
+    setGroup.userData.pickInfo = { kind: 'set', id: setSpec.id || 'set' };
+  }
   scene.add(setGroup);
 
   // Place static props and measure bounds for settling.
@@ -269,9 +322,13 @@ export async function render(sceneInput, options = {}) {
   let propIdx = 0;
   for (const propItem of sceneJson.props || []) {
     if (!propItem || !propItem.id) continue;
+    const catalogPropId = resolvePropCatalogId(propItem.id, store.propsById, propCatalogIds);
     try {
-      const propSpec = resolveCatalogEntry(store.propsById, store.props, propItem.id, substitutions, 'prop');
+      const propSpec = resolveCatalogEntry(store.propsById, store.props, catalogPropId, substitutions, 'prop');
       const propObj = await store.loadModel('props', propSpec.file);
+      if (renderGen !== store.generation || propObj?.cancelled) {
+        return cancelledReturn(scene);
+      }
       propObj.name = propItem.id;
       propObj.userData.pickInfo = { kind: 'prop', id: propItem.id };
       const { position, yaw } = resolveAtPlacement(propItem.at, setSpec, warnings);
@@ -325,8 +382,14 @@ export async function render(sceneInput, options = {}) {
         'pose'
       );
       const poseDef = await store.getPoseData(poseEntry);
+      if (renderGen !== store.generation || poseDef?.cancelled) {
+        return cancelledReturn(scene);
+      }
 
       const charRoot = await composeCastMember(selection, (k, f) => store.loadModel(k, f));
+      if (renderGen !== store.generation || charRoot?.cancelled) {
+        return cancelledReturn(scene);
+      }
       charRoot.name = `cast_${member.id}`;
       charRoot.userData.pickInfo = { kind: 'cast', id: member.id };
 
@@ -344,7 +407,7 @@ export async function render(sceneInput, options = {}) {
       }
       charRoot.rotation.y = resolvedYaw * DEG2RAD;
 
-      const estEye = selection.body.height_m ? selection.body.height_m * 0.92 : 1.5;
+      const estEye = selection.body?.height_m ? selection.body.height_m * 0.92 : 1.5;
       const entry = {
         id: member.id,
         spec: member,
@@ -398,9 +461,15 @@ export async function render(sceneInput, options = {}) {
     }
   }
 
-  const camSpec = sceneJson.camera && Object.keys(sceneJson.camera).length
-    ? sceneJson.camera
-    : resolveCameraSpec(sceneJson, store.sets, sceneJson.shot_type, sceneJson.focus);
+  const rawCam = sceneJson.camera;
+  const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
+  const camSpec = hasCamPlacement
+    ? rawCam
+    : {
+        ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
+        ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
+        ...(rawCam?.pinned ? { pinned: true } : {}),
+      };
   const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
 
   // Apply final facing, poses, toon outlines, and held props.
@@ -455,6 +524,9 @@ export async function render(sceneInput, options = {}) {
           { filter: (p) => p.holdable && p.holdable !== 'none' }
         );
         const heldObj = await store.loadModel('props', propSpec.file);
+        if (renderGen !== store.generation || heldObj?.cancelled) {
+          return cancelledReturn(scene);
+        }
         heldObj.name = `held_${propId}_${handKey}`;
         heldObj.userData.pickInfo = { kind: 'prop', id: propId };
         heldObj.traverse((obj) => {
@@ -477,6 +549,10 @@ export async function render(sceneInput, options = {}) {
         warnings.push(`Failed held prop "${propId}" on "${entry.id}": ${err.message}`);
       }
     }
+  }
+
+  if (renderGen !== store.generation) {
+    return cancelledReturn(scene);
   }
 
   // Final camera resolution using settled, posed character coordinates and bounds.
@@ -606,6 +682,7 @@ export function pick(x, y) {
     const obj = hit.object;
     if (!obj || obj.userData?.isOutline) continue;
     if (!isHierarchyVisible(obj)) continue;
+    if (isTransparentOrGlassMesh(obj)) continue;
     const info = findPickInfo(obj);
     if (info.kind !== 'none') {
       return { kind: info.kind, id: info.id };
@@ -615,6 +692,7 @@ export function pick(x, y) {
 }
 
 export async function mountEditor(container, scene, options = {}) {
+  await store.ensureLoaded();
   return mountEditorImpl(store, container, scene, options);
 }
 
@@ -624,14 +702,21 @@ export function unload() {
     disposeTempScene(lastRenderState.scene);
     lastRenderState = null;
   }
-  store.unload();
+  const unloadPromise = store.unload();
   resetToonCaches();
   if (sharedRenderer) {
+    lastUnloadedMemory = {
+      geometries: sharedRenderer.info.memory.geometries,
+      textures: sharedRenderer.info.memory.textures,
+    };
     sharedRenderer.dispose();
     sharedRenderer = null;
     sharedCanvas = null;
   }
+  return unloadPromise;
 }
+
+export { removeCastMember };
 
 export const SceneSketchRenderer = {
   loadCatalog,
@@ -640,6 +725,16 @@ export const SceneSketchRenderer = {
   pick,
   mountEditor,
   unload,
+  removeCastMember,
+  getMemoryInfo() {
+    if (sharedRenderer) {
+      return {
+        geometries: sharedRenderer.info.memory.geometries,
+        textures: sharedRenderer.info.memory.textures,
+      };
+    }
+    return lastUnloadedMemory ? { ...lastUnloadedMemory } : { geometries: 0, textures: 0 };
+  },
   getDebugInfo() {
     if (!lastRenderState) return null;
     const { camera, width, height, castList, setSpec } = lastRenderState;
@@ -651,6 +746,12 @@ export const SceneSketchRenderer = {
       walls: setSpec?.walls || [],
       cameraMatrixWorldInverse: camera.matrixWorldInverse.elements.slice(),
       cameraProjectionMatrix: camera.projectionMatrix.elements.slice(),
+      memory: sharedRenderer
+        ? {
+            geometries: sharedRenderer.info.memory.geometries,
+            textures: sharedRenderer.info.memory.textures,
+          }
+        : null,
       cast: (castList || []).map((e) => ({
         id: e.id,
         position: e.position?.toArray() || null,

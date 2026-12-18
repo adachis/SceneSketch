@@ -7,6 +7,9 @@ import { applyPencilToonAndOutlines } from './toon.js';
  */
 export async function buildSet(setSpec, loadModel) {
   const setGroup = await loadModel('sets', setSpec.file);
+  if (!setGroup || setGroup.cancelled) {
+    return { cancelled: true };
+  }
   setGroup.name = setSpec.id;
   setGroup.userData.pickInfo = { kind: 'set', id: setSpec.id };
 

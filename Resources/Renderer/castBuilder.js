@@ -191,6 +191,7 @@ export function hideCoveredBodyPolygons(bodyRoot, hides = []) {
     if (kept.length !== idx.count) {
       const cloned = geo.clone();
       cloned.setIndex(kept);
+      cloned.userData._ownedGeometry = true;
       obj.geometry = cloned;
     }
   });
@@ -200,19 +201,31 @@ export function hideCoveredBodyPolygons(bodyRoot, hides = []) {
  * Resolve `look` traits to concrete catalog v1 body, outfit, hair, glasses, beard, and lines parts.
  */
 export function resolveCastSelection(look = {}, catalog, substitutions = [], warnings = []) {
-  const castIdx = catalog.cast;
-  const sex = normalizeSex(look.sex, warnings);
-  const rawAge = typeof look.age === 'number' ? look.age : 25;
+  const safeLook = look && typeof look === 'object' && !Array.isArray(look) ? look : {};
+  const castIdx = catalog?.cast || {
+    bodies: [],
+    bodiesByKey: new Map(),
+    outfitsByKey: new Map(),
+    outfitStyles: [],
+    hairByKey: new Map(),
+    hairStyles: [],
+    glassesByKey: new Map(),
+    beardsByKey: new Map(),
+    linesByKey: new Map(),
+  };
+  const sex = normalizeSex(safeLook.sex, warnings);
+  const rawAge = typeof safeLook.age === 'number' && Number.isFinite(safeLook.age) ? safeLook.age : 25;
   const age = nearestAge(rawAge);
-  const build = normalizeBuild(look.build, age);
+  const build = normalizeBuild(safeLook.build, age);
 
   const body =
     castIdx.bodiesByKey.get(`${sex}|${age}|${build}`) ||
     castIdx.bodiesByKey.get(`${sex}|${age}|average`) ||
-    castIdx.bodies[0];
+    castIdx.bodies[0] ||
+    { sex, age, build, height_m: 1.65, file: '' };
 
   // Outfit resolution.
-  const rawOutfit = look.outfit || 'tshirt_jeans';
+  const rawOutfit = typeof safeLook.outfit === 'string' && safeLook.outfit ? safeLook.outfit : 'tshirt_jeans';
   const cleanOutfit = String(rawOutfit).replace(/^outfit\./i, '').trim();
   let outfitStyle = cleanOutfit;
   if (!castIdx.outfitsByKey.has(`${outfitStyle}|${body.sex}|${body.age}|${body.build}`)) {
@@ -228,17 +241,20 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
   }
   const outfit =
     castIdx.outfitsByKey.get(`${outfitStyle}|${body.sex}|${body.age}|${body.build}`) ||
-    castIdx.outfitsByKey.get(`tshirt_jeans|${body.sex}|${body.age}|${body.build}`);
+    castIdx.outfitsByKey.get(`tshirt_jeans|${body.sex}|${body.age}|${body.build}`) ||
+    null;
 
   // Hair & graying resolution.
   let hairEntry = null;
   let hairHex = HAIR_HEX.chestnut;
-  const hairSpec = look.hair;
-  const hairStyleReq = typeof hairSpec === 'string' ? hairSpec : hairSpec?.style;
-  const hairColorReq = typeof hairSpec === 'object' && hairSpec ? hairSpec.color : null;
+  const hairSpec = safeLook.hair;
+  const hairStyleReq = typeof hairSpec === 'string'
+    ? hairSpec
+    : (hairSpec && typeof hairSpec === 'object' && typeof hairSpec.style === 'string' ? hairSpec.style : null);
+  const hairColorReq = hairSpec && typeof hairSpec === 'object' && typeof hairSpec.color === 'string' ? hairSpec.color : null;
   const cleanHairStyle = hairStyleReq ? String(hairStyleReq).toLowerCase().trim() : (sex === 'female' ? 'bob_inverted' : 'short_textured');
 
-  let grayMode = look.gray ? String(look.gray).toLowerCase().trim() : null;
+  let grayMode = typeof safeLook.gray === 'string' && safeLook.gray ? safeLook.gray.toLowerCase().trim() : null;
   if (!grayMode) {
     if (rawAge >= 60) grayMode = 'full';
     else if (rawAge >= 45) grayMode = 'temples';
@@ -264,7 +280,8 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
     if (grayMode === 'full') {
       hairEntry =
         castIdx.hairByKey.get(`${style}|gray|${body.sex}|${body.age}`) ||
-        castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`);
+        castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`) ||
+        null;
       const colorName = String(hairColorReq || '').toLowerCase();
       hairHex = (colorName === 'silver' || colorName === 'white' || colorName === 'gray' || colorName === 'grey')
         ? baseColorHex
@@ -272,26 +289,27 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
     } else if (grayMode === 'temples') {
       hairEntry =
         castIdx.hairByKey.get(`${style}|temples|${body.sex}|${body.age}`) ||
-        castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`);
+        castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`) ||
+        null;
       hairHex = baseColorHex;
     } else {
-      hairEntry = castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`);
+      hairEntry = castIdx.hairByKey.get(`${style}|none|${body.sex}|${body.age}`) || null;
       hairHex = baseColorHex;
     }
   }
 
   // Glasses resolution (`true` means `rectangular`).
   let glassesEntry = null;
-  if (look.glasses && look.glasses !== 'none') {
-    const gStyle = look.glasses === true ? 'rectangular' : String(look.glasses).toLowerCase().trim();
+  if (safeLook.glasses && safeLook.glasses !== 'none') {
+    const gStyle = safeLook.glasses === true ? 'rectangular' : String(safeLook.glasses).toLowerCase().trim();
     const resolvedGStyle = gStyle === 'round' ? 'round' : 'rectangular';
     glassesEntry = castIdx.glassesByKey.get(`${resolvedGStyle}|${body.sex}|${body.age}`) || null;
   }
 
   // Beard resolution.
   let beardEntry = null;
-  if (look.beard && look.beard !== 'none') {
-    const rawBeard = String(look.beard).toLowerCase().trim();
+  if (safeLook.beard && safeLook.beard !== 'none') {
+    const rawBeard = String(safeLook.beard).toLowerCase().trim();
     const beardStyle = rawBeard === 'full' ? 'full' : 'trimmed';
     const wantGrayBeard =
       grayMode === 'full' ||
@@ -302,12 +320,14 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
         castIdx.beardsByKey.get(`${beardStyle}|false|${body.sex}|${body.age}`) ||
         null;
     } else {
-      warnings.push(`Beard "${look.beard}" skipped for ${body.sex} age ${body.age}`);
+      warnings.push(`Beard "${safeLook.beard}" skipped for ${body.sex} age ${body.age}`);
     }
   }
 
   // Age lines resolution (0..4; default by age).
-  let linesLevel = typeof look.lines === 'number' ? Math.max(0, Math.min(4, Math.round(look.lines))) : null;
+  let linesLevel = typeof safeLook.lines === 'number' && Number.isFinite(safeLook.lines)
+    ? Math.max(0, Math.min(4, Math.round(safeLook.lines)))
+    : null;
   if (linesLevel === null) {
     if (rawAge < 35) linesLevel = 0;
     else if (rawAge < 45) linesLevel = 1;
@@ -317,7 +337,7 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
   }
   const linesEntry = linesLevel > 0 ? (castIdx.linesByKey.get(`${body.sex}|${body.age}|${body.build}`) || null) : null;
 
-  const skinHex = parseColorHex(look.skin, SKIN_HEX, SKIN_HEX.light);
+  const skinHex = parseColorHex(safeLook.skin, SKIN_HEX, SKIN_HEX.light);
 
   return {
     body,
@@ -333,12 +353,28 @@ export function resolveCastSelection(look = {}, catalog, substitutions = [], war
   };
 }
 
+function disposeTempCastRoot(root) {
+  if (!root || root.cancelled) return;
+  root.traverse((obj) => {
+    if (obj.geometry?.userData?._ownedGeometry) {
+      obj.geometry.dispose();
+    }
+    const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+    for (const m of mats) {
+      if (m && typeof m.dispose === 'function') m.dispose();
+    }
+  });
+}
+
 /**
  * Assemble a complete character hierarchy from resolved cast selection parts.
  */
 export async function composeCastMember(selection, loadModel) {
   const charRoot = new THREE.Group();
   const bodyRoot = await loadModel('cast', selection.body.file);
+  if (!bodyRoot || bodyRoot.cancelled) {
+    return { cancelled: true };
+  }
 
   const bodyBones = new Map();
   bodyRoot.traverse((o) => {
@@ -358,6 +394,10 @@ export async function composeCastMember(selection, loadModel) {
 
   if (selection.outfit) {
     const outfitObj = await loadModel('cast', selection.outfit.file);
+    if (!outfitObj || outfitObj.cancelled) {
+      disposeTempCastRoot(bodyRoot);
+      return { cancelled: true };
+    }
     const toMove = [];
     outfitObj.traverse((o) => {
       if (o.isSkinnedMesh) {
@@ -380,8 +420,9 @@ export async function composeCastMember(selection, loadModel) {
 
   const headBone = bodyBones.get('head');
   const attachHeadPart = async (entry, { colorHex = null, lineScale = null } = {}) => {
-    if (!entry || !headBone) return;
+    if (!entry || !headBone) return true;
     const part = await loadModel('cast', entry.file);
+    if (!part || part.cancelled) return false;
     part.traverse((o) => {
       if (!o.isMesh) return;
       o.castShadow = true;
@@ -405,14 +446,27 @@ export async function composeCastMember(selection, loadModel) {
       o.material = Array.isArray(o.material) ? cloned : cloned[0];
     });
     headBone.add(part);
+    return true;
   };
 
-  await attachHeadPart(selection.hair, { colorHex: selection.hairHex });
-  await attachHeadPart(selection.glasses);
-  await attachHeadPart(selection.beard, { colorHex: selection.hairHex });
+  if (!(await attachHeadPart(selection.hair, { colorHex: selection.hairHex }))) {
+    disposeTempCastRoot(bodyRoot);
+    return { cancelled: true };
+  }
+  if (!(await attachHeadPart(selection.glasses))) {
+    disposeTempCastRoot(bodyRoot);
+    return { cancelled: true };
+  }
+  if (!(await attachHeadPart(selection.beard, { colorHex: selection.hairHex }))) {
+    disposeTempCastRoot(bodyRoot);
+    return { cancelled: true };
+  }
   if (selection.lines) {
     const scale = LINES_SHADE_BY_LEVEL[selection.linesLevel] || 0.44;
-    await attachHeadPart(selection.lines, { lineScale: scale });
+    if (!(await attachHeadPart(selection.lines, { lineScale: scale }))) {
+      disposeTempCastRoot(bodyRoot);
+      return { cancelled: true };
+    }
   }
 
   charRoot.add(bodyRoot);

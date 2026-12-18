@@ -108,6 +108,7 @@ export function resolveCatalogEntry(byIdMap, list, requestedId, substitutions, k
 export class CatalogStore {
   constructor() {
     this.baseURL = null;
+    this._lastBaseURL = null;
     this.version = null;
     this.index = null;
     this.partDirs = { cast: 'cast/', sets: 'sets/', props: 'props/', poses: 'poses/' };
@@ -123,81 +124,151 @@ export class CatalogStore {
     this.gltfCache = new Map();
     this.dracoLoader = null;
     this.gltfLoader = null;
+    this.generation = 0;
+    this._inFlight = new Set();
+    this._pendingUnload = Promise.resolve();
+    this._reloadPromise = null;
+  }
+
+  _track(promise) {
+    this._inFlight.add(promise);
+    return promise.finally(() => {
+      this._inFlight.delete(promise);
+    });
+  }
+
+  _disposeSceneResources(scene) {
+    if (!scene) return;
+    scene.traverse((obj) => {
+      if (obj.geometry) {
+        obj.geometry.dispose();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+      for (const m of mats) {
+        if (m && m.map) m.map.dispose();
+        if (m && m.dispose) m.dispose();
+      }
+    });
+  }
+
+  async ensureLoaded() {
+    await this._pendingUnload;
+    if (this.gltfLoader && this.sets.length) {
+      return;
+    }
+    if (!this._lastBaseURL) {
+      throw new Error('Catalog not loaded; call loadCatalog(baseURL) first');
+    }
+    if (!this._reloadPromise) {
+      this._reloadPromise = this.load(this._lastBaseURL).finally(() => {
+        this._reloadPromise = null;
+      });
+    }
+    return this._reloadPromise;
   }
 
   async load(baseURL) {
-    this.unload();
-    this.baseURL = baseURL.endsWith('/') ? baseURL : `${baseURL}/`;
+    const normalizedBase = baseURL.endsWith('/') ? baseURL : `${baseURL}/`;
+    this._lastBaseURL = normalizedBase;
+    await this.unload();
+    const gen = this.generation;
 
-    let index;
-    try {
-      index = await fetchJson(joinUrl(this.baseURL, 'index.json'));
-    } catch {
-      index = {
-        version: 'v1',
-        parts: {
-          cast: { manifest: 'cast/manifest.json' },
-          sets: { manifest: 'sets/manifest.json' },
-          props: { manifest: 'props/manifest.json' },
-          poses: { manifest: 'poses/manifest.json' },
+    const cancelledResult = () => ({
+      cancelled: true,
+      version: this.version || 'v1',
+      counts: { sets: 0, props: 0, poses: 0, bodies: 0 },
+    });
+
+    const loadTask = (async () => {
+      if (gen !== this.generation) return cancelledResult();
+      let index;
+      try {
+        index = await fetchJson(joinUrl(normalizedBase, 'index.json'));
+      } catch {
+        if (gen !== this.generation) return cancelledResult();
+        index = {
+          version: 'v1',
+          parts: {
+            cast: { manifest: 'cast/manifest.json' },
+            sets: { manifest: 'sets/manifest.json' },
+            props: { manifest: 'props/manifest.json' },
+            poses: { manifest: 'poses/manifest.json' },
+          },
+        };
+      }
+      if (gen !== this.generation) return cancelledResult();
+
+      const parts = index.parts || {};
+      const castRel = parts.cast?.manifest || 'cast/manifest.json';
+      const setsRel = parts.sets?.manifest || 'sets/manifest.json';
+      const propsRel = parts.props?.manifest || 'props/manifest.json';
+      const posesRel = parts.poses?.manifest || 'poses/manifest.json';
+
+      const partDirs = {
+        cast: dirOf(castRel),
+        sets: dirOf(setsRel),
+        props: dirOf(propsRel),
+        poses: dirOf(posesRel),
+      };
+
+      let castManifest, setsManifest, propsManifest, posesManifest;
+      try {
+        [castManifest, setsManifest, propsManifest, posesManifest] = await Promise.all([
+          fetchJson(joinUrl(normalizedBase, castRel)),
+          fetchJson(joinUrl(normalizedBase, setsRel)),
+          fetchJson(joinUrl(normalizedBase, propsRel)),
+          fetchJson(joinUrl(normalizedBase, posesRel)),
+        ]);
+      } catch (err) {
+        if (gen !== this.generation) return cancelledResult();
+        throw err;
+      }
+      if (gen !== this.generation) return cancelledResult();
+
+      let poseData = {};
+      try {
+        poseData = await fetchJson(joinUrl(normalizedBase, `${partDirs.poses}poses.json`));
+      } catch {
+        if (gen !== this.generation) return cancelledResult();
+        poseData = {};
+      }
+      if (gen !== this.generation) return cancelledResult();
+
+      this.baseURL = normalizedBase;
+      this.index = index;
+      this.version = index.version || 'v1';
+      this.partDirs = partDirs;
+
+      this.sets = setsManifest;
+      this.setsById = new Map(setsManifest.map((s) => [s.id, s]));
+
+      this.props = propsManifest;
+      this.propsById = new Map(propsManifest.map((p) => [p.id, p]));
+
+      this.poses = posesManifest;
+      this.posesById = new Map(posesManifest.map((p) => [p.id, p]));
+
+      this.poseData = poseData;
+      this.castEntries = castManifest;
+      this.cast = this._indexCast(castManifest);
+
+      this.dracoLoader = new DRACOLoader();
+      this.dracoLoader.setDecoderPath(new URL('./vendor/three/addons/libs/draco/gltf/', import.meta.url).href);
+      this.gltfLoader = new GLTFLoader();
+      this.gltfLoader.setDRACOLoader(this.dracoLoader);
+
+      return {
+        version: this.version,
+        counts: {
+          sets: this.sets.length,
+          props: this.props.length,
+          poses: this.poses.length,
+          bodies: this.cast.bodies.length,
         },
       };
-    }
-    this.index = index;
-    this.version = index.version || 'v1';
+    })();
 
-    const parts = index.parts || {};
-    const castRel = parts.cast?.manifest || 'cast/manifest.json';
-    const setsRel = parts.sets?.manifest || 'sets/manifest.json';
-    const propsRel = parts.props?.manifest || 'props/manifest.json';
-    const posesRel = parts.poses?.manifest || 'poses/manifest.json';
-
-    this.partDirs = {
-      cast: dirOf(castRel),
-      sets: dirOf(setsRel),
-      props: dirOf(propsRel),
-      poses: dirOf(posesRel),
-    };
-
-    const [castManifest, setsManifest, propsManifest, posesManifest] = await Promise.all([
-      fetchJson(joinUrl(this.baseURL, castRel)),
-      fetchJson(joinUrl(this.baseURL, setsRel)),
-      fetchJson(joinUrl(this.baseURL, propsRel)),
-      fetchJson(joinUrl(this.baseURL, posesRel)),
-    ]);
-
-    this.sets = setsManifest;
-    this.setsById = new Map(setsManifest.map((s) => [s.id, s]));
-
-    this.props = propsManifest;
-    this.propsById = new Map(propsManifest.map((p) => [p.id, p]));
-
-    this.poses = posesManifest;
-    this.posesById = new Map(posesManifest.map((p) => [p.id, p]));
-
-    try {
-      this.poseData = await fetchJson(joinUrl(this.baseURL, `${this.partDirs.poses}poses.json`));
-    } catch {
-      this.poseData = {};
-    }
-
-    this.castEntries = castManifest;
-    this.cast = this._indexCast(castManifest);
-
-    this.dracoLoader = new DRACOLoader();
-    this.dracoLoader.setDecoderPath(new URL('./vendor/three/addons/libs/draco/gltf/', import.meta.url).href);
-    this.gltfLoader = new GLTFLoader();
-    this.gltfLoader.setDRACOLoader(this.dracoLoader);
-
-    return {
-      version: this.version,
-      counts: {
-        sets: this.sets.length,
-        props: this.props.length,
-        poses: this.poses.length,
-        bodies: this.cast.bodies.length,
-      },
-    };
+    return this._track(loadTask);
   }
 
   _indexCast(entries) {
@@ -250,22 +321,60 @@ export class CatalogStore {
   }
 
   async getPoseData(poseEntry) {
+    const gen = this.generation;
     if (this.poseData && this.poseData[poseEntry.id]) {
       return this.poseData[poseEntry.id];
     }
-    const data = await fetchJson(joinUrl(this.baseURL, `${this.partDirs.poses}${poseEntry.file}`));
-    this.poseData[poseEntry.id] = data;
-    return data;
+    const task = (async () => {
+      try {
+        const data = await fetchJson(joinUrl(this.baseURL, `${this.partDirs.poses}${poseEntry.file}`));
+        if (gen !== this.generation) return { cancelled: true };
+        this.poseData[poseEntry.id] = data;
+        return data;
+      } catch (err) {
+        if (gen !== this.generation) return { cancelled: true };
+        throw err;
+      }
+    })();
+    return this._track(task);
   }
 
   async loadModel(partKind, fileRelPath) {
+    const gen = this.generation;
+    if (!this.gltfLoader || !this.baseURL) {
+      return { cancelled: true };
+    }
     const prefix = this.partDirs[partKind] || '';
     const url = joinUrl(this.baseURL, `${prefix}${fileRelPath}`);
     if (!this.gltfCache.has(url)) {
-      const gltf = await this.gltfLoader.loadAsync(url);
-      this.gltfCache.set(url, gltf);
+      const loader = this.gltfLoader;
+      const task = (async () => {
+        let gltf;
+        try {
+          gltf = await loader.loadAsync(url);
+        } catch (err) {
+          if (gen !== this.generation) return null;
+          throw err;
+        }
+        if (gen !== this.generation) {
+          this._disposeSceneResources(gltf?.scene);
+          return null;
+        }
+        this.gltfCache.set(url, gltf);
+        return gltf;
+      })();
+      const loaded = await this._track(task);
+      if (!loaded || gen !== this.generation) {
+        return { cancelled: true };
+      }
+    }
+    if (gen !== this.generation) {
+      return { cancelled: true };
     }
     const cached = this.gltfCache.get(url);
+    if (!cached) {
+      return { cancelled: true };
+    }
     let hasSkin = false;
     cached.scene.traverse((obj) => {
       if (obj.isSkinnedMesh) {
@@ -276,17 +385,10 @@ export class CatalogStore {
   }
 
   unload() {
+    this.generation++;
+    this._reloadPromise = null;
     for (const gltf of this.gltfCache.values()) {
-      gltf.scene.traverse((obj) => {
-        if (obj.geometry) {
-          obj.geometry.dispose();
-        }
-        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
-        for (const m of mats) {
-          if (m.map) m.map.dispose();
-          if (m.dispose) m.dispose();
-        }
-      });
+      this._disposeSceneResources(gltf.scene);
     }
     this.gltfCache.clear();
     if (this.dracoLoader) {
@@ -294,5 +396,8 @@ export class CatalogStore {
       this.dracoLoader = null;
     }
     this.gltfLoader = null;
+    const pending = Array.from(this._inFlight);
+    this._pendingUnload = Promise.allSettled(pending);
+    return this._pendingUnload;
   }
 }

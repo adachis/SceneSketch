@@ -1,6 +1,7 @@
 import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { clampInsideRoom, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
+import { isTransparentOrGlassMesh } from './normalize.js';
 
 const DEG2RAD = Math.PI / 180;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -28,9 +29,7 @@ function collectMeshesAndBox(node) {
   node.updateMatrixWorld(true);
   node.traverse((obj) => {
     if (!obj.isMesh || obj.userData?.isOutline) return;
-    const n = (obj.name || '').toLowerCase();
-    const mn = (obj.material?.name || '').toLowerCase();
-    if (n.includes('glass') || n.includes('ceiling') || mn.includes('glass') || obj.material?.transparent) return;
+    if (isTransparentOrGlassMesh(obj)) return;
     meshes.push(obj);
     if (obj.geometry) {
       if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
