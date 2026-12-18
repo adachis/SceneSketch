@@ -70,6 +70,11 @@ struct SceneLayout: Sendable {
             }
         }
         var previous: [UUID: JSONValue] = [:]
+        var firstFrames: [UUID: StoryboardFrame] = [:]
+        for frame in document.frames {
+            let group = frame.sceneID ?? frame.id
+            if firstFrames[group] == nil { firstFrames[group] = frame }
+        }
         func remember(_ scene: JSONValue, in group: UUID) {
             let current = scene["cast"]?.arrayValue ?? []
             let currentIDs = Set(current.compactMap { $0["id"]?.stringValue?.lowercased() })
@@ -100,19 +105,31 @@ struct SceneLayout: Sendable {
             let location = storyScene?.locationID.flatMap { entities[$0] }
             let heading = storyScene?.title ?? ""
             let action = ShotEnrichmentPolicy.actionText(for: frame, entities: document.entities)
+            let locationName = location?.name ?? ""
+            let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog)
             let set: CatalogSetInfo
             if let prior = sets[group] { set = prior }
+            else if let exact = candidates.exact { set = exact }
             else {
-                let options = SceneLayoutRules.setCandidates(heading: heading, location: location?.name ?? "", action: action, catalog: catalog)
-                guard let first = options.first else { throw SceneLayoutError.unavailableCatalog }
-                if options.count == 1 { set = first }
-                else {
-                    let task = "Match a screenplay location to a set.\nHeading: \(heading)\nLocation: \(location?.name ?? "")\nDescription: \(location?.description ?? "")\nAction: \(String(action.prefix(600)))"
-                    let id = try await choices(context: task, slots: [LayoutSlot("set", options.map(\.id))], scratchpad: false)[0]
-                    set = options.first { $0.id == id } ?? first
-                }
-                sets[group] = set
+                let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
+                let task = """
+                Select the available set closest to the screenplay location.  Use the location's main function, physical features, and surroundings.
+                Heading: \(heading)
+                Location: \(locationName)
+                Description: \(location?.description ?? "")
+                First shot: \(String(firstAction.prefix(900)))
+                """
+                let options = candidates.options.map { "\($0.name) (\(($0.tags ?? []).prefix(8).joined(separator: ", ")))" }
+                let selected = try await choices(context: task, slots: [LayoutSlot("set", options)], scratchpad: false)[0]
+                guard let index = options.firstIndex(of: selected) else { throw SceneLayoutError.invalidChoices }
+                set = candidates.options[index]
             }
+            sets[group] = set
+            let requestedLocation = locationName.isEmpty ? heading : locationName
+            let setSubstitution: JSONValue? = candidates.exact?.id != set.id && !requestedLocation.isEmpty
+                ? .object(["requested": .string(requestedLocation), "used": .string(set.id),
+                           "reason": .string("Location unavailable in the catalog")])
+                : nil
 
             let linked = Set(EntityTokens.mentioned(frame.description, entities: document.entities).map(\.id))
             let named = Set(ShotEnrichmentPolicy.charactersInText(action, entities: document.entities).map(\.normalizedName))
@@ -129,7 +146,7 @@ struct SceneLayout: Sendable {
             }
             let shot = try await layoutShot(
                 frame: frame, set: set, characters: characters, action: action, period: period,
-                previous: previous[group], looks: document.characterLooks.merging(result.looks) { _, generated in generated }
+                previous: previous[group], setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated }
             )
             try Task.checkCancellation()
             let time = start.duration(to: .now).components
@@ -154,7 +171,7 @@ struct SceneLayout: Sendable {
 
     private func layoutShot(
         frame: StoryboardFrame, set: CatalogSetInfo, characters: [StoryEntity],
-        action: String, period: ProductionPeriod, previous: JSONValue?, looks: [UUID: JSONValue]
+        action: String, period: ProductionPeriod, previous: JSONValue?, setSubstitution: JSONValue?, looks: [UUID: JSONValue]
     ) async throws -> (JSONValue, CameraShot) {
         let spots = set.spots ?? []
         let spotIDs = spots.map(\.id)
@@ -340,7 +357,7 @@ struct SceneLayout: Sendable {
         var cast: [JSONValue] = []
         var props: [JSONValue] = []
         var held = Set<String>()
-        var substitutions: [JSONValue] = []
+        var substitutions = [setSubstitution].compactMap { $0 }
         let all = selected
         func id(for code: String) -> String? { charactersByCode[code]?.id.uuidString.lowercased() }
         func at(_ spot: CatalogSpotInfo) -> JSONValue {

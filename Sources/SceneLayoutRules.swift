@@ -30,40 +30,22 @@ enum SceneLayoutRules {
         return .object(look)
     }
 
-    static func setCandidates(heading: String, location: String, action: String = "", catalog: Scene3DCatalog) -> [CatalogSetInfo] {
-        let text = (heading + " " + location).lowercased()
-        let primary = heading.lowercased().split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
-        let interior: Bool? = matches(#"^\s*int\b"#, primary) ? true : matches(#"^\s*ext\b"#, primary) ? false : nil
-        if matches(#"\b(?:sedan|car|chrysler|truck|vehicle|taxi|cab|jeep)\b"#, primary),
-           let car = catalog.set(for: "set.car_interior") { return [car] }
+    static func setCandidates(heading: String, location: String, catalog: Scene3DCatalog) -> (exact: CatalogSetInfo?, options: [CatalogSetInfo]) {
+        let prefix = #"^\s*(?:int\.?\s*/\s*ext\.?|ext\.?\s*/\s*int\.?|int\.?|ext\.?)\s+"#
+        let interior: Bool? = if matches(#"^\s*int\.?\s+(?!/)"#, heading.lowercased()) { true }
+            else if matches(#"^\s*ext\.?\s+(?!/)"#, heading.lowercased()) { false }
+            else { nil }
         let matching = catalog.sets.filter { interior == nil || $0.interior == interior }
-        let pool = matching.isEmpty ? catalog.sets : matching
-        let rules: [(String, String)] = [
-            ("bedroom_small", #"\b(?:bedroom|nursery)\b"#),
-            ("kitchen", #"\b(?:kitchen|pantry|scullery)\b"#),
-            ("living_room", #"\b(?:living room|lounge|den|parlor|sitting room|farm house|farmhouse)\b"#),
-            ("hospital_corridor", #"\b(?:hospital|clinic|operating room|emergency room|corridor)\b"#),
-            ("car_interior", #"\b(?:sedan|car|chrysler|truck|vehicle|taxi|cab)\b"#),
-            ("office", #"\b(?:office|news studio|police station|sheriff|precinct|guardhouse)\b"#),
-            ("bar", #"\b(?:tavern|bar|pub|saloon|inn|alehouse)\b"#),
-            ("back_yard", #"\b(?:back\s?yard|yard|treehouse|garden|porch)\b"#),
-            ("forest_trail", #"\b(?:forest|woods|woodland|trail|clearing|thicket|jungle)\b"#),
-            ("street", #"\b(?:street|sidewalk|alley|parking|road|market|town square|village|city)\b"#),
-        ]
-        for input in [primary, text] {
-            if let chosen = rules.lazy.filter({ matches($0.1, input) })
-                .compactMap({ rule in pool.first { $0.id == "set." + rule.0 } }).first {
-                return [chosen]
-            }
+        let options = matching.isEmpty ? catalog.sets : matching
+        func key(_ name: String) -> String {
+            name.lowercased().replacingOccurrences(of: prefix, with: "", options: .regularExpression)
+                .split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
         }
-        if interior != false && matches(#"\b(?:house|home|apartment|cottage)\b"#, text) {
-            let residential = pool.filter { ["set.living_room", "set.kitchen", "set.bedroom_small"].contains($0.id) }
-            if matches(#"\b(?:kitchen|dining room|across the table|at the table)\b"#, action.lowercased()),
-               let kitchen = residential.first(where: { $0.id == "set.kitchen" }) { return [kitchen] }
-            if !residential.isEmpty { return residential }
+        let names = [key(location), key(heading)]
+        let exact = options.first { set in
+            names.contains(key(set.name)) || names.contains(key(String(set.id.dropFirst("set.".count))))
         }
-        let likely = Scene3DHelper.bestMatchingSet(for: text, in: pool)
-        return Array((pool.filter { $0.id == likely?.id } + pool.filter { $0.id != likely?.id }).prefix(8))
+        return (exact, options)
     }
 
     static func periodAllows(tags: [String], period: ProductionPeriod) -> Bool {
