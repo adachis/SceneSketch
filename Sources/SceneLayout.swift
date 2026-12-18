@@ -348,9 +348,8 @@ struct SceneLayout: Sendable {
                     }
                 }
                 let cast = characters.enumerated().map { "person_\($0.offset + 1): \($0.element.name)" }.joined(separator: ", ")
-                let spots = (set.spots ?? []).map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
-                let promptContext = LayoutPromptContext(shotID: frame.id, scene: sceneContext + "\nSet: \(set.name)\nSpots: \(spots)",
-                                                        shot: "People: \(cast)\nShot: \(String(action.prefix(1100)))")
+                let promptContext = LayoutPromptContext(shotID: frame.id, scene: "Set: \(set.name)\nPeople: \(cast)",
+                                                        shot: "Shot: \(String(action.prefix(1100)))")
                 let shot = try await LayoutPromptContext.$current.withValue(promptContext) {
                     try await layoutShot(
                         frame: frame, set: set, characters: characters, action: action, period: period,
