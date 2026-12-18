@@ -279,7 +279,8 @@ struct FrameEditor: View {
                                 document: $document,
                                 frameIndex: index,
                                 selectedItemID: $selectedItemID,
-                                catalog: Scene3DCatalogStore.shared.current()
+                                catalog: Scene3DCatalogStore.shared.current(),
+                                resolvedCamera: diagnostics?.camera
                             )
                             .padding(.top, 4)
                         }

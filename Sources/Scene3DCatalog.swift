@@ -162,6 +162,13 @@ struct Scene3DDiagnostics: Codable, Equatable, Sendable {
         let facingCamera: Double?
     }
 
+    struct Camera: Codable, Equatable, Sendable {
+        let side: String?
+        let requestedSide: String?
+        let sideAdjustment: String?
+    }
+
+    var camera: Camera? = nil
     let substitutions: [Substitution]?
     let cast: [CastMember]?
     let hiddenWalls: [String]?

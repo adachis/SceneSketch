@@ -18,6 +18,7 @@ import {
   getPosedBounds,
 } from './pose.js';
 import {
+  cameraSide,
   computeYawToward,
   findSpot,
   fovDegToLensMm,
@@ -2003,6 +2004,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           position: camera.position.toArray(),
           target: cameraTarget.toArray(),
           fovDeg: Math.round(camera.fov * 100) / 100,
+          ...cameraSide(camera.position, currentScene.camera, castMap, setSpec),
         },
         warnings: warnings.slice(),
       };

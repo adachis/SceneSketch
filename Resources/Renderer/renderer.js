@@ -16,6 +16,7 @@ import {
   getPosedBounds,
 } from './pose.js';
 import {
+  cameraSide,
   computeYawToward,
   normalizeFacingAndAt,
   resolveAtPlacement,
@@ -225,6 +226,7 @@ export function resolveCamera(scene, options = {}) {
     position: res.position.toArray(),
     target: res.target.toArray(),
     lens_mm: res.lens_mm,
+    ...cameraSide(res.position, camSpec, castMap, setSpec),
     fovDeg: Math.round(res.fov * 100) / 100,
   };
 }
@@ -662,6 +664,7 @@ export async function render(sceneInput, options = {}) {
         target: finalCam.target.toArray(),
         fovDeg: Math.round(finalCam.fov * 100) / 100,
         lens_mm: finalCam.lens_mm,
+        ...cameraSide(camera.position, camSpec, castMap, setSpec),
       },
       warnings,
     };

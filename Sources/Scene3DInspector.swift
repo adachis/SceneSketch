@@ -5,6 +5,7 @@ struct Scene3DInspector: View {
     let frameIndex: Int
     @Binding var selectedItemID: String?
     let catalog: Scene3DCatalog
+    let resolvedCamera: Scene3DDiagnostics.Camera?
 
     @State private var showAddProp = false
     @State private var propSearch = ""
@@ -17,12 +18,14 @@ struct Scene3DInspector: View {
         frameIndex: Int,
         selectedItemID: Binding<String?>,
         catalog: Scene3DCatalog,
-        initialExpandedLookIDs: Set<String> = []
+        initialExpandedLookIDs: Set<String> = [],
+        resolvedCamera: Scene3DDiagnostics.Camera? = nil
     ) {
         _document = document
         self.frameIndex = frameIndex
         _selectedItemID = selectedItemID
         self.catalog = catalog
+        self.resolvedCamera = resolvedCamera
         _expandedLookIDs = State(initialValue: initialExpandedLookIDs)
     }
 
@@ -463,6 +466,8 @@ struct Scene3DInspector: View {
         let currentSide = isFree
             ? "free"
             : (["front", "behind", "left", "right"].first { fromObj[$0] != nil } ?? "front")
+        let cameraReading = resolvedCamera.flatMap { $0.requestedSide == currentSide ? $0 : nil }
+        let displayedSide = cameraReading?.side ?? currentSide
         let currentSubject = fromObj[currentSide]?.stringValue
             ?? castMembers.first?["id"]?.stringValue
             ?? ""
@@ -484,7 +489,7 @@ struct Scene3DInspector: View {
 
             if isFree || !castMembers.isEmpty {
                 Picker(L("Side"), selection: Binding(
-                    get: { currentSide },
+                    get: { displayedSide },
                     set: { newSide in
                         guard newSide != "free" else { return }
                         updateCameraFrom(side: newSide, subjectID: currentSubject, height: currentHeight)
@@ -497,6 +502,13 @@ struct Scene3DInspector: View {
                     Text(L("Behind")).tag("behind")
                     Text(L("Left")).tag("left")
                     Text(L("Right")).tag("right")
+                }
+                if displayedSide != currentSide {
+                    Text(cameraReading?.sideAdjustment == "inside_room"
+                         ? L("Moved inside the room.")
+                         : L("Moved to keep the subject in frame."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 

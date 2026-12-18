@@ -1290,6 +1290,33 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
 /**
  * Compute camera position, target, and vertical FOV from `camera` block.
  */
+export function cameraSide(position, spec, castMap, setSpec) {
+  const from = spec?.from;
+  const requestedSide = ['front', 'behind', 'left', 'right'].find((key) => typeof from?.[key] === 'string');
+  const subject = castMap.get(from?.[requestedSide]);
+  if (Array.isArray(from?.position) || !subject) return { side: 'free' };
+  if (String(spec.shot).toLowerCase() === 'pov') return { side: requestedSide, requestedSide };
+
+  const yaw = subject.spec?.facing?.toward === 'camera'
+    ? (subject.baseYaw ?? subject.yaw)
+    : (subject.yaw ?? subject.baseYaw);
+  const angle = (yaw || 0) * DEG2RAD;
+  const x = position.x - subject.position.x;
+  const z = position.z - subject.position.z;
+  const forward = -x * Math.sin(angle) - z * Math.cos(angle);
+  const right = x * Math.cos(angle) - z * Math.sin(angle);
+  const side = Math.abs(forward) >= Math.abs(right)
+    ? (forward >= 0 ? 'front' : 'behind')
+    : (right >= 0 ? 'right' : 'left');
+  return {
+    side,
+    requestedSide,
+    ...(side !== requestedSide ? {
+      sideAdjustment: setSpec?.interior && setSpec.id !== 'set.car_interior' ? 'inside_room' : 'framing',
+    } : {}),
+  };
+}
+
 export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   const safeCastMap = castMap instanceof Map ? castMap : new Map();
   const width = options.width || 1024;
@@ -1556,7 +1583,8 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     fov = enforced.fov;
   }
 
-  return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)) };
+  return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
+    ...cameraSide(position, spec, safeCastMap, setSpec) };
 }
 
 export { clampInsideRoom };
