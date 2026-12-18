@@ -29,6 +29,10 @@ struct BoardEditor: View {
     }
     @Environment(\.undoManager) private var undoManager
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appearsActive) private var appearsActive
+    private var selectedShotTextColor: Color {
+        Color(nsColor: appearsActive ? .alternateSelectedControlTextColor : .unemphasizedSelectedTextColor)
+    }
     @State private var selectedIDs = Set<UUID>()
     private var selectedID: UUID? {
         get { selectedIDs.count == 1 ? selectedIDs.first : nil }
@@ -221,7 +225,9 @@ struct BoardEditor: View {
                             ForEach(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }) { frame in
                                 HStack(spacing: 9) {
                                     FrameImage(data: document.panelImage(for: frame, preview: cachedPreview(for: frame))).frame(width: 70, height: 40).clipped().cornerRadius(4)
-                                    Text(frame.title).foregroundColor(colorScheme == .dark ? .white : nil).lineLimit(1)
+                                    Text(frame.title)
+                                        .foregroundColor(selectedIDs.contains(frame.id) ? selectedShotTextColor : (colorScheme == .dark ? .white : nil))
+                                        .lineLimit(1)
                                     Spacer(minLength: 0)
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
                                 }.padding(.vertical, 4).tag(frame.id)

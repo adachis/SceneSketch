@@ -68,6 +68,7 @@ enum ReleaseCandidateChecks {
             try await Scene3DChecks.renderHostedImage(
                 BoardEditor(document: board.binding, renderService: service, previewScheduler: scheduler)
                     .background(.background)
+                    .environment(\.appearsActive, true)
                     .environment(\.colorScheme, scheme),
                 size: CGSize(width: 1350, height: 850), to: output.appendingPathComponent("board-\(name).png"),
                 appearance: appearance,

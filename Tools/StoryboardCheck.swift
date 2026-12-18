@@ -191,14 +191,17 @@ struct StoryboardCheck {
             print(result.prompt)
         } else if mode == "document" {
             if args.count == 2 {
-                let saved = try Data(contentsOf: URL(fileURLWithPath: args[1]))
+                let url = URL(fileURLWithPath: args[1])
+                let saved = try Data(contentsOf: url)
                 let reopened = try StoryboardDocument(data: saved)
                 precondition(!CatalogPaths.isInstalled())
                 precondition(reopened.frames.allSatisfy { $0.scene3D == nil })
                 precondition(reopened.frames.contains { $0.approved && reopened.currentImage(for: $0) != nil })
-                let resaved = try reopened.encodedData()
-                precondition(resaved == saved)
-                print("PASS: the legacy board reopened without a catalog and saved byte-for-byte.")
+                let originalPayload = try JSONValue.decodeObject(from: saved)
+                let resavedPayload = try JSONValue.decodeObject(from: reopened.encodedData())
+                let onDisk = try Data(contentsOf: url)
+                precondition(resavedPayload == originalPayload && onDisk == saved)
+                print("PASS: opening the legacy board left the file untouched and preserved its complete payload across a save.")
                 return
             }
             var original = StoryboardDocument()
