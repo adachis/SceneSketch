@@ -8,6 +8,10 @@ import MLX
 import Metal
 
 struct SceneDrawOverPrompt {
+    enum Composition {
+        case descriptive, referenceFocused
+    }
+
     struct Diagnostics: Decodable {
         struct Person: Decodable {
             let id: String
@@ -40,7 +44,10 @@ struct SceneDrawOverPrompt {
     let text: String
     let expectedFacing: [String]
 
-    init(scene: JSONValue, diagnostics: String?, catalog: Scene3DCatalog, period: ProductionPeriod?) {
+    init(
+        scene: JSONValue, diagnostics: String?, catalog: Scene3DCatalog, period: ProductionPeriod?,
+        composition: Composition = .descriptive
+    ) {
         let root = scene.objectValue ?? [:]
         let set = root["set"]?.objectValue ?? [:]
         let camera = root["camera"]?.objectValue ?? [:]
@@ -75,7 +82,7 @@ struct SceneDrawOverPrompt {
         expectedFacing = depicted.map(\.facing)
         let subjectLines = depicted.compactMap { person -> String? in
             guard let member = cast.first(where: { $0["id"]?.stringValue == person.id }) else { return nil }
-            return Self.describe(member, person: person, peopleCount: depicted.count, catalog: catalog)
+            return Self.describe(member, person: person, peopleCount: depicted.count, catalog: catalog, composition: composition)
         }
 
         let periodLabel = switch set["period"]?.stringValue ?? root["period"]?.stringValue ?? period?.rawValue {
@@ -89,12 +96,19 @@ struct SceneDrawOverPrompt {
         let opening = ["\(shotLabel.prefix(1).uppercased())\(shotLabel.dropFirst())", location, time]
             .filter { !$0.isEmpty }.joined(separator: " ")
         let body = ([opening + ".", periodLabel, population] + subjectLines).filter { !$0.isEmpty }.joined(separator: "  ")
-        text = "SBFRM7.  " + AgeRemap.apply(RenderTextPolicy.prepare(body)) +
-            "  Redraw the reference as one storyboard panel.  Match its composition, viewpoint, poses, and facing exactly.  Loose colored-pencil outlines, visible hatching, and soft painted shading.  Edge-to-edge wordless artwork."
+        let style = "Loose colored-pencil outlines, visible hatching, and soft painted shading.  Edge-to-edge wordless artwork."
+        let direction = switch composition {
+        case .descriptive:
+            "Redraw the reference as one storyboard panel.  Match its composition, viewpoint, poses, and facing exactly."
+        case .referenceFocused:
+            "Trace the reference composition in colored pencil from the identical camera position.  Preserve each person's silhouette, direction, and scale, including any partly visible figures."
+        }
+        text = "SBFRM7.  " + AgeRemap.apply(RenderTextPolicy.prepare(body)) + "  " + direction + "  " + style
     }
 
     private static func describe(
-        _ member: [String: JSONValue], person: Diagnostics.Person, peopleCount: Int, catalog: Scene3DCatalog
+        _ member: [String: JSONValue], person: Diagnostics.Person, peopleCount: Int, catalog: Scene3DCatalog,
+        composition: Composition
     ) -> String {
         let look = member["look"]?.objectValue ?? [:]
         let age = look["age"]?.intValue
@@ -157,9 +171,15 @@ struct SceneDrawOverPrompt {
         }
         let propClause: String
         if held.contains("binoculars"), person.facing == "back" {
-            propClause = ", hands raised on the far side holding binoculars"
+            propClause = composition == .referenceFocused
+                ? ", with both hands raised toward the view and the binoculars pointing away from the camera"
+                : ", hands raised on the far side holding binoculars"
         } else {
             propClause = held.isEmpty ? "" : ", holding " + held.joined(separator: " and ")
+        }
+        if composition == .referenceFocused {
+            let visibleFeatures = peopleCount <= 2 ? withFeatures : ""
+            return "A \(appearance)\(visibleFeatures)\(position) \(action)\(propClause), \(orientation)."
         }
         return "A \(appearance)\(withFeatures)\(position), \(orientation), \(action)\(propClause)."
     }

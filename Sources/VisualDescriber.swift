@@ -33,7 +33,7 @@ struct StableAppearance {
 }
 
 struct VisualDescriber {
-    static func describe(image: ReferenceImage, kind: EntityKind, modelRoot: URL) async throws -> String {
+    static func load(modelRoot: URL) async throws -> ModelContainer {
         let identifier = "mlx-community/Qwen3.5-2B-4bit"
         TextEncoderModelDownloader.customModelsDirectory = modelRoot
         TextEncoderModelDownloader.reconfigureHubApi()
@@ -45,7 +45,11 @@ struct VisualDescriber {
         if !FileManager.default.fileExists(atPath: template.path) {
             throw ModelError.notInstalled(.vision)
         }
-        let model = try await VLMModelFactory.shared.loadContainer(from: directory, using: LocalTokenizerLoader())
+        return try await VLMModelFactory.shared.loadContainer(from: directory, using: LocalTokenizerLoader())
+    }
+
+    static func describe(image: ReferenceImage, kind: EntityKind, modelRoot: URL) async throws -> String {
+        let model = try await load(modelRoot: modelRoot)
         let session = ChatSession(model, generateParameters: .init(maxTokens: 280, temperature: 0), additionalContext: ["enable_thinking": false])
         var cgImage = try ReferenceImages.cgImage(image.data, maximumEdge: 512)
         if kind == .character { cgImage = ReferenceImages.faceCrop(cgImage) }
