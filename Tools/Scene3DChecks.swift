@@ -2327,20 +2327,23 @@ enum Scene3DChecks {
     @MainActor
     static func renderHostedImage<V: View>(
         _ content: V, size: CGSize, to url: URL,
-        beforeCapture: (() async throws -> Void)? = nil, sceneFrameID: UUID? = nil
+        appearance: NSAppearance? = nil, beforeCapture: (() async throws -> Void)? = nil,
+        sceneFrameID: UUID? = nil
     ) async throws {
         let hostView = NSHostingView(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(origin: CGPoint(x: -16000, y: -16000), size: size),
-            styleMask: [.borderless],
+            styleMask: appearance == nil ? [.borderless] : [.titled],
             backing: .buffered,
             defer: false
         )
         window.isReleasedWhenClosed = false
+        window.appearance = appearance
         window.contentView = hostView
         defer { window.contentView = nil; window.close() }
         hostView.frame = NSRect(origin: .zero, size: size)
         if beforeCapture != nil || sceneFrameID != nil { window.orderBack(nil) }
+        if appearance != nil { window.makeKey() }
         hostView.layoutSubtreeIfNeeded()
         try await beforeCapture?()
         var sceneSnapshot: (image: NSImage, bounds: NSRect)?

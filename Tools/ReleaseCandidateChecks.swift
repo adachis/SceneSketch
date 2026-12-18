@@ -45,7 +45,8 @@ enum ReleaseCandidateChecks {
     }
 
     static func board(script: URL, output: URL) async throws {
-        _ = NSApplication.shared
+        let app = NSApplication.shared
+        if app.activationPolicy() == .prohibited { app.setActivationPolicy(.accessory) }
         UserDefaults.standard.setVolatileDomain(["hasOfferedModelSetup": true], forName: UserDefaults.argumentDomain)
         guard !SceneDrawOver.automaticEnabled else { throw CheckFailure("Automatic draw-over must default to off.") }
         let draft = try ScreenplayImporter.read(script) { _ in }
@@ -63,11 +64,13 @@ enum ReleaseCandidateChecks {
         let scheduler = Scene3DPreviewScheduler(renderService: service)
         let first = board.document.frames[0]
         for (scheme, name) in themes {
+            let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             try await Scene3DChecks.renderHostedImage(
                 BoardEditor(document: board.binding, renderService: service, previewScheduler: scheduler)
                     .background(.background)
                     .environment(\.colorScheme, scheme),
                 size: CGSize(width: 1350, height: 850), to: output.appendingPathComponent("board-\(name).png"),
+                appearance: appearance,
                 beforeCapture: {
                     try await waitFor("imported pencil panels") {
                         board.document.frames.allSatisfy { frame in
@@ -85,6 +88,7 @@ enum ReleaseCandidateChecks {
                     .environment(\.initialFrameViewMode, .scene3D)
                     .environment(\.colorScheme, scheme),
                 size: CGSize(width: 1200, height: 850), to: output.appendingPathComponent("editor-\(name).png"),
+                appearance: appearance,
                 sceneFrameID: first.id
             )
         }
