@@ -151,7 +151,7 @@ extension SceneLayout {
                 let pattern = SceneLayoutBlocking.watchesDeparture + SceneLayoutRules.namePattern(names[peer], among: names)
                 return SceneLayoutRules.matches(pattern, localAction)
             }
-            let gazeCue = #"\b(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing)|gazes?|stares?|turns?|scowls?|glares?|frowns?|glowers?|smiles?) (?:back |out )?(?:at|to|toward)\s+"#
+            let gazeCue = #"\b(?:eyes?\s+|(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing)|gazes?|stares?|turns?|scowls?|glares?|frowns?|glowers?|smiles?) (?:back |out )?(?:at|to|toward)\s+)"#
             let explicitGaze = others.compactMap { peer -> (peer: Int, index: String.Index)? in
                 let pattern = gazeCue + SceneLayoutRules.namePattern(names[peer], among: names)
                 return localAction.range(of: pattern, options: [.regularExpression, .backwards])

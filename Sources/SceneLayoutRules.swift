@@ -283,8 +283,13 @@ enum SceneLayoutRules {
         }
         for clause in clauses {
             let found = mentions(in: clause)
-            if matches(#"\bthey (?:both |all )?"#, clause), found.isEmpty {
-                for index in names.indices { actions[index].append(clause) }
+            if matches(#"^\s*(?:his|her|their) (?:eyes?|gaze)\b"#, clause), !active.isEmpty {
+                for index in active { actions[index].append(clause) }
+                continue
+            }
+            if matches(#"^\s*they\b"#, clause) {
+                let objects = Set(found.map(\.index))
+                for index in names.indices where !objects.contains(index) { actions[index].append(clause) }
                 continue
             }
             // A named relative clause starts a new action for the preceding actor.
@@ -310,7 +315,7 @@ enum SceneLayoutRules {
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
-                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*)\b"#,
+                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
                                       String(main[next.range.upperBound...])) {
                         independent = next
                         break

@@ -343,9 +343,11 @@ struct SceneLayout: Sendable {
             let specificSpot = (onBed ? bed?.id : nil)
                 ?? (seated ? SceneLayoutRules.specificSpot(localAction: localAction, in: spots) : nil)
                 ?? (actorOutside || lookingOut[index] || (outsideView && names.count == 1) ? windowMark : nil)
+            let explicitSeat = seated && SceneLayoutRules.matches(
+                #"\b(?:bench|chair|stool|booth|couch|sofa|bed|mattress|rock|boulder|table|steps|stairs)\b"#, lowerAction)
             let canStay = canKeep && (!isMoving[index] || (seated && wasSeated)) &&
                 (specificSpot == nil || specificSpot == previousSpot?.id) &&
-                (!seated || wasSeated || ["seat", "bed"].contains(previousSpot?.kind ?? ""))
+                (!explicitSeat || wasSeated || ["seat", "bed"].contains(previousSpot?.kind ?? ""))
             let key = character.id.uuidString.lowercased()
             if canStay { locked.insert(key) }
             let availableSeats = SceneLayoutBlocking.seatSpots(in: spots, for: lowerAction)
@@ -516,8 +518,16 @@ struct SceneLayout: Sendable {
             if through { facing["through"] = .bool(true) }
             let walking = validPoses.first { $0.id == "pose.walk_casual" }
             let travelPose = movements[index] == .fleeing ? validPoses.first { $0.id == "pose.run_sprint" } ?? walking : walking
-            let pose = (peer != nil || departure) && !locked.contains(key) && decision.pose.group != "locomotion"
-                ? travelPose ?? decision.pose : decision.pose
+            let pose: CatalogPoseInfo
+            if (peer != nil || departure) && !locked.contains(key) && decision.pose.group != "locomotion" {
+                pose = travelPose ?? decision.pose
+            } else if decision.posture == .sitting, values[0] == "keep",
+                      let spot = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
+                      !["seat", "bed"].contains(spot.kind ?? ""), let floor = validPoses.first(where: { $0.id == "pose.sit_floor" }) {
+                pose = floor
+            } else {
+                pose = decision.pose
+            }
             var member: [String: JSONValue] = [
                 "id": .string(key), "at": placement, "pose": .string(pose.id), "facing": .object(facing),
                 "layout_lock": .bool(true),
