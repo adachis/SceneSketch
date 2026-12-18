@@ -7,11 +7,11 @@ struct BoardEditor: View {
     @Binding private var storedDocument: StoryboardDocument
     private let renderService: RenderService
 
-    init(document: Binding<StoryboardDocument>, importDescription: ImportDescription = ImportDescription(), renderService: RenderService = .shared) {
+    init(document: Binding<StoryboardDocument>, importDescription: ImportDescription = ImportDescription(), renderService: RenderService = .shared, previewScheduler: Scene3DPreviewScheduler? = nil) {
         _storedDocument = document
         self.renderService = renderService
         _importDescription = State(initialValue: importDescription)
-        _previews = State(initialValue: Scene3DPreviewScheduler(renderService: renderService))
+        _previews = State(initialValue: previewScheduler ?? Scene3DPreviewScheduler(renderService: renderService))
     }
     private var trackedDocument: Binding<StoryboardDocument> {
         Binding(get: { storedDocument }, set: { value in
@@ -49,6 +49,8 @@ struct BoardEditor: View {
     @State private var importDescription: ImportDescription
     @State private var previews: Scene3DPreviewScheduler
     @State private var showExport = false
+    @State private var printTask: Task<Void, Never>?
+    @State private var printWarning: String?
     @State private var showProduction = false
     @State private var showSetup = false
     @State private var showHistory = false
@@ -94,7 +96,7 @@ struct BoardEditor: View {
                     Button(L("Recover storyboard…")) { showRecovery = true }
                     Divider()
                     Button(L("Generate this scene")) { generate(ids: document.frames.filter { $0.sceneID == currentSceneID }.map(\.id)) }
-                    Button(L("Generate missing images")) { generate(ids: document.frames.filter { $0.sceneID == currentSceneID && $0.image == nil }.map(\.id)) }
+                    Button(L("Generate missing images")) { generate(ids: document.frames.filter { $0.sceneID == currentSceneID && document.currentImage(for: $0) == nil }.map(\.id)) }
                     Button(L("Render history…")) { showHistory = true }.disabled(selectedIndex.flatMap { document.frames[$0].image } == nil)
                     Button(L("Export selected image…"), action: exportImage).disabled(selectedIndex.map { !canExportImage(document.frames[$0]) } ?? true)
                     Button(L("Export 3D scene…"), action: exportScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
@@ -115,6 +117,7 @@ struct BoardEditor: View {
         .onDisappear {
             importDescription.cancel()
             previews.cancelAll()
+            printTask?.cancel()
             recoveryTask?.cancel()
         }
         .onChange(of: selectedID, initial: true) { schedulePreviews() }
@@ -122,6 +125,7 @@ struct BoardEditor: View {
         .onChange(of: models.isWorking) { if !models.isWorking { schedulePreviews() } }
         .focusedSceneValue(\.boardCommands, BoardCommandContext(available: availableCommands, perform: perform))
         .onChange(of: storedDocument) { _, snapshot in
+            previews.retainFrames(Set(snapshot.frames.filter { $0.scene3D != nil }.map(\.id)))
             schedulePreviews()
             importDescription.documentChanged(snapshot)
             let valid = Set(snapshot.frames.filter { filter.includes($0) }.map(\.id))
@@ -201,7 +205,7 @@ struct BoardEditor: View {
                         Section(isExpanded: Binding(get: { !collapsedScenes.contains(scene.id) }, set: { if $0 { collapsedScenes.remove(scene.id) } else { collapsedScenes.insert(scene.id) } })) {
                             ForEach(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }) { frame in
                                 HStack(spacing: 9) {
-                                    FrameImage(data: frame.image ?? cachedPreview(for: frame)).frame(width: 70, height: 40).clipped().cornerRadius(4)
+                                    FrameImage(data: document.currentImage(for: frame) ?? cachedPreview(for: frame)).frame(width: 70, height: 40).clipped().cornerRadius(4)
                                     Text(frame.title).foregroundColor(colorScheme == .dark ? .white : nil).lineLimit(1)
                                     Spacer(minLength: 0)
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
@@ -242,7 +246,7 @@ struct BoardEditor: View {
     }
 
     private func cachedPreview(for frame: StoryboardFrame) -> Data? {
-        guard frame.image == nil, let scene = storedDocument.resolvedScene3D(for: frame),
+        guard storedDocument.currentImage(for: frame) == nil, let scene = storedDocument.resolvedScene3D(for: frame),
               let key = Scene3DPreviewKey(frameID: frame.id, scene: scene) else { return nil }
         return previews.image(for: key)
     }
@@ -250,7 +254,7 @@ struct BoardEditor: View {
     private func schedulePreviews() {
         guard models.catalog3DInstalled, !models.isWorking else { return }
         for frame in storedDocument.frames
-        where frame.needsScenePreview || (frame.id == selectedID && frame.image == nil) {
+        where storedDocument.isImageStale(for: frame) || (frame.id == selectedID && frame.image == nil) {
             guard let scene = storedDocument.resolvedScene3D(for: frame) else { continue }
             previews.schedule(frameID: frame.id, resolvedScene: scene, onImage: acceptPreview)
         }
@@ -263,16 +267,34 @@ struct BoardEditor: View {
               Scene3DPreviewKey(frameID: key.frameID, scene: scene) == key,
               next.frames[index].canAccept3DPreview else { return }
         previews.store(image, for: key)
-        guard next.frames[index].needsScenePreview else { return }
+        guard next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
 
-        // DocumentEditing captured the scene change and its pending preview in one Undo step.
-        next.frames[index].updatePreviewImage(image)
+        // DocumentEditing captured the scene and approval change in one undo step.
+        next.frames[index].updatePreviewImage(image, fingerprint: key.fingerprint)
         storedDocument = next
     }
 
     @ViewBuilder private var boardStatus: some View {
-        if importDescription.progress != nil || importDescription.failure != nil || (selectedIndex == nil && !status.isEmpty) {
+        if importDescription.progress != nil || importDescription.failure != nil || printTask != nil ||
+            printWarning != nil || (selectedIndex == nil && !status.isEmpty) {
             VStack(alignment: .leading, spacing: 8) {
+                if printTask != nil {
+                    HStack(spacing: 12) {
+                        ProgressView().controlSize(.small)
+                        Text(L("Preparing storyboard for printing…"))
+                        Spacer(minLength: 8)
+                        Button(L("Cancel print")) { printTask?.cancel() }
+                    }
+                }
+                if let printWarning {
+                    HStack(spacing: 12) {
+                        ScrollView {
+                            Text(printWarning).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 70)
+                        Button(L("Dismiss")) { self.printWarning = nil }
+                    }
+                }
                 if selectedIndex == nil && !status.isEmpty {
                     Text(status).font(.callout).foregroundStyle(.secondary)
                 }
@@ -360,7 +382,7 @@ struct BoardEditor: View {
         if showLibrary || showExport || showProduction || showSetup || showRecovery || showHistory || importingScript || importingScene3D || showDelete || deleteScene || draft != nil { return [] }
         var result: Set<BoardAction> = [.library, .addShot, .addScene, .importScript, .export, .production, .setup, .recover]
         if currentSceneID != nil { result.formUnion([.renderScene, .renderMissing]) }
-        if !document.frames.isEmpty { result.insert(.print) }
+        if !document.frames.isEmpty && printTask == nil { result.insert(.print) }
         if document.canMergeShots(selectedIDs) { result.insert(.merge) }
         if !document.frames.isEmpty { result.formUnion([.previous, .next]) }
         if selectedIndex != nil {
@@ -372,7 +394,7 @@ struct BoardEditor: View {
             if let i = selectedIndex, canRender(document.frames[i]) { result.insert(.render) }
             if let i = selectedIndex, document.frames[i].image != nil {
                 result.insert(.history)
-                if !document.frames[i].needsScenePreview { result.insert(.approve) }
+                if document.currentImage(for: document.frames[i]) != nil { result.insert(.approve) }
             }
         }
         return result
@@ -394,7 +416,7 @@ struct BoardEditor: View {
         case .recover: showRecovery = true
         case .render: if let selectedID { generate(ids: [selectedID]) }
         case .renderScene: generate(ids: document.frames.filter { $0.sceneID == currentSceneID }.map(\.id))
-        case .renderMissing: generate(ids: document.frames.filter { $0.sceneID == currentSceneID && $0.image == nil }.map(\.id))
+        case .renderMissing: generate(ids: document.frames.filter { $0.sceneID == currentSceneID && document.currentImage(for: $0) == nil }.map(\.id))
         case .stop: stopRequested = true
         case .previous: navigate(-1)
         case .next: navigate(1)
@@ -466,7 +488,7 @@ struct BoardEditor: View {
                     status = L("Shot %@ of %@: preparing…", String(offset+1), String(ids.count))
                     let result = try await renderService.render(frame: request, document: snapshot) { update in Task { @MainActor in status = L("Shot %@ of %@: %@", String(offset+1), String(ids.count), update) } }
                     if let i = document.frames.firstIndex(where: { $0.id == id }) {
-                        document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs, renderKind: result.renderKind); completed += 1
+                        document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs, renderKind: result.renderKind, renderedSceneFingerprint: result.renderedSceneFingerprint); completed += 1
                     }
                 } catch { errorMessage = RenderService.userMessage(for: error); failed = true; break }
             }
@@ -493,7 +515,7 @@ struct BoardEditor: View {
     }
 
     private func canExportImage(_ frame: StoryboardFrame) -> Bool {
-        frame.image != nil || (frame.scene3D != nil && models.catalog3DInstalled)
+        document.currentImage(for: frame) != nil || (frame.scene3D != nil && models.catalog3DInstalled)
     }
 
     private func exportImage() {
@@ -501,16 +523,17 @@ struct BoardEditor: View {
         let frame = document.frames[index]
         guard canExportImage(frame) else { return }
         let scene = document.resolvedScene3D(for: frame)
+        let currentImage = document.currentImage(for: frame)
         let panel = NSSavePanel(); panel.allowedContentTypes = [.png]; panel.nameFieldStringValue = frame.title + ".png"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task {
                 do {
                     let data: Data
-                    if let image = frame.image {
+                    if let image = currentImage {
                         data = image
                     } else if let scene {
-                        data = try await renderService.render3DPreview(scene3D: scene)
+                        data = try await renderService.render3DPreview(scene3D: scene, waitForAvailability: true)
                     } else {
                         return
                     }
@@ -524,6 +547,8 @@ struct BoardEditor: View {
     }
 
     private func printStoryboard() {
+        guard printTask == nil else { return }
+        printWarning = nil
         let snapshot = document
         let scenes = Set(snapshot.scenes.map(\.id))
         let defaults = UserDefaults.standard
@@ -531,17 +556,20 @@ struct BoardEditor: View {
         options.paper = ExportPaper(rawValue: defaults.string(forKey: "exportPaper") ?? "") ?? .letter
         options.orientation = ExportOrientation(rawValue: defaults.string(forKey: "exportOrientation") ?? "") ?? .landscape
         options.layout = ExportLayout(rawValue: defaults.integer(forKey: "exportLayout")) ?? .six
-        Task {
+        printTask = Task {
+            defer { printTask = nil }
             do {
-                let data = try await StoryboardExporter.renderedPDF(document: snapshot, scenes: scenes, options: options, service: renderService)
-                guard let printable = PDFDocument(data: data),
+                let result = try await StoryboardExporter.renderedPDF(document: snapshot, scenes: scenes, options: options, service: renderService)
+                try Task.checkCancellation()
+                guard let printable = PDFDocument(data: result.data),
                       let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 printInfo.paperSize = options.paper.size
                 printInfo.orientation = options.orientation == .landscape ? .landscape : .portrait
                 printable.printOperation(for: printInfo, scalingMode: .pageScaleToFit, autoRotate: true)?.run()
-            } catch {
+                printWarning = result.warning
+            } catch is CancellationError {} catch {
                 errorMessage = L("The storyboard couldn’t be prepared for printing.")
             }
         }

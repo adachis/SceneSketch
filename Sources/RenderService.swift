@@ -12,6 +12,7 @@ struct RenderedFrame: Sendable {
     let seed: UInt64
     let referenceIDs: [UUID]
     let renderKind: RenderKind?
+    var renderedSceneFingerprint: Data? = nil
 }
 
 actor RenderService {
@@ -135,15 +136,23 @@ actor RenderService {
         }
     }
 
-    func render3DPreview(scene3D: JSONValue) async throws -> Data {
-        try await withForegroundModel(clearMLXCache: false) {
-            let sceneData = try scene3D.encodedData()
-            if let before3DRender {
-                try await before3DRender()
+    func render3DPreview(scene3D: JSONValue, waitForAvailability: Bool = false) async throws -> Data {
+        let sceneData = try scene3D.encodedData()
+        while true {
+            do {
+                return try await withForegroundModel(clearMLXCache: false) {
+                    if let before3DRender {
+                        try await before3DRender()
+                    }
+                    try Task.checkCancellation()
+                    let renderer = try await ensureSceneRenderer()
+                    let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
+                    return result.pngData
+                }
+            } catch RenderError.busy where waitForAvailability {
+                // Downloads run outside the render slot. Release the slot before waiting so catalog work can acquire it.
+                try await Task.sleep(for: .milliseconds(150))
             }
-            let renderer = try await ensureSceneRenderer()
-            let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
-            return result.pngData
         }
     }
 
@@ -202,7 +211,7 @@ actor RenderService {
         let sceneData = try scene3D.encodedData()
         let renderer = try await ensureSceneRenderer()
         let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
-        return RenderedFrame(image: result.pngData, prompt: "", seed: frame.seed, referenceIDs: [], renderKind: .scene3D)
+        return RenderedFrame(image: result.pngData, prompt: "", seed: frame.seed, referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene3D.sceneFingerprint)
     }
 
     private func generate(frame: StoryboardFrame, document: StoryboardDocument?, adapterURL: URL?, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
@@ -430,6 +439,6 @@ actor RenderService {
     }
 }
 
-private enum RenderError: Error {
+enum RenderError: Error {
     case busy, missingAdapter, encoding
 }

@@ -11,13 +11,14 @@ enum DocumentEditing {
         let looksChanged = previous.characterLooks != next.characterLooks
         for index in next.frames.indices {
             let frame = next.frames[index]
-            guard let old = oldFrames[frame.id] else { continue }
+            guard frame.approved else { continue }
+            if next.isImageStale(for: frame) {
+                next.frames[index].approved = false
+                continue
+            }
+            guard let old = oldFrames[frame.id], old.approved else { continue }
             let scene3DChanged = old.scene3D != frame.scene3D ||
                 (looksChanged && previous.resolvedScene3D(for: old) != next.resolvedScene3D(for: frame))
-            if scene3DChanged {
-                next.frames[index].needsScenePreview = frame.scene3D != nil && frame.canAccept3DPreview
-            }
-            guard frame.approved, old.approved else { continue }
             var linked = Set(EntityTokens.mentioned(frame.description, entities: next.entities).map(\.id))
             if let location = next.scenes.first(where: { $0.id == frame.sceneID })?.locationID { linked.insert(location) }
             let sceneChanged = previous.scenes.first(where: { $0.id == old.sceneID }) != next.scenes.first(where: { $0.id == frame.sceneID })

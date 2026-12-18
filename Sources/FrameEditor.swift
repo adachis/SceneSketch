@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,12 +9,12 @@ private enum FrameViewMode: String, CaseIterable, Identifiable {
 
 struct Scene3DPreviewKey: Equatable {
     let frameID: UUID
-    let fingerprint: SHA256.Digest
+    let fingerprint: Data
 
     init?(frameID: UUID, scene: JSONValue) {
-        guard let data = try? scene.encodedData(sortedKeys: true) else { return nil }
+        guard let fingerprint = scene.sceneFingerprint else { return nil }
         self.frameID = frameID
-        fingerprint = SHA256.hash(data: data)
+        self.fingerprint = fingerprint
     }
 }
 
@@ -33,6 +32,7 @@ final class Scene3DPreviewScheduler {
     }
 
     private var previews: [UUID: Preview] = [:]
+    @ObservationIgnored private var recentlyUsed: [UUID] = []
     @ObservationIgnored private var pending: [UUID: Request] = [:]
     @ObservationIgnored private var active: Scene3DPreviewKey?
     @ObservationIgnored private var workerTask: Task<Void, Never>?
@@ -45,11 +45,30 @@ final class Scene3DPreviewScheduler {
 
     func image(for key: Scene3DPreviewKey) -> Data? {
         guard let preview = previews[key.frameID], preview.key == key else { return nil }
+        markUsed(key.frameID)
         return preview.image
     }
 
     func store(_ image: Data, for key: Scene3DPreviewKey) {
         previews[key.frameID] = Preview(key: key, image: image)
+        markUsed(key.frameID)
+        if recentlyUsed.count > 64 {
+            previews.removeValue(forKey: recentlyUsed.removeFirst())
+        }
+    }
+
+    private func markUsed(_ frameID: UUID) {
+        recentlyUsed.removeAll { $0 == frameID }
+        recentlyUsed.append(frameID)
+    }
+
+    func retainFrames(_ frameIDs: Set<UUID>) {
+        for id in recentlyUsed where !frameIDs.contains(id) {
+            previews.removeValue(forKey: id)
+        }
+        recentlyUsed.removeAll { !frameIDs.contains($0) }
+        pending = pending.filter { frameIDs.contains($0.key) }
+        if let active, !frameIDs.contains(active.frameID) { self.active = nil }
     }
 
     func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void) {
@@ -90,6 +109,7 @@ final class Scene3DPreviewScheduler {
                     let png = try await self.renderService.render3DPreview(scene3D: request.scene)
                     try Task.checkCancellation()
                     self.lastRenderTime = self.clock.now
+                    guard self.active == request.key else { continue }
                     self.active = nil
                     onImage(request.key, png)
                 } catch is CancellationError {
@@ -102,6 +122,8 @@ final class Scene3DPreviewScheduler {
     }
 
     func cancelAll() {
+        previews.removeAll()
+        recentlyUsed.removeAll()
         pending.removeAll()
         active = nil
         workerToken = UUID()
@@ -158,7 +180,7 @@ struct FrameEditor: View {
                     } else if catalogReady {
                         setupStage(frame: frame)
                     } else {
-                        FrameImage(data: frame.image ?? previewImage)
+                        FrameImage(data: document.currentImage(for: frame) ?? previewImage)
                             .padding(24)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -180,7 +202,7 @@ struct FrameEditor: View {
                         HStack {
                             Toggle(L("Approved"), isOn: $document.frames[index].approved)
                                 .toggleStyle(.checkbox)
-                                .disabled(frame.image == nil || frame.needsScenePreview)
+                                .disabled(document.currentImage(for: frame) == nil)
                             Spacer()
                             Button(L("History…")) { showHistory = true }
                                 .disabled(document.frames[index].image == nil)
@@ -353,7 +375,7 @@ struct FrameEditor: View {
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                FrameImage(data: frame.image ?? previewImage)
+                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -375,9 +397,9 @@ struct FrameEditor: View {
 
     @ViewBuilder
     private func setupStage(frame: StoryboardFrame) -> some View {
-        if frame.image != nil {
+        if document.currentImage(for: frame) != nil || previewImage != nil {
             VStack(spacing: 12) {
-                FrameImage(data: frame.image ?? previewImage)
+                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
                 Button(L("Set up 3D scene")) {
                     setupScene3D()
                 }

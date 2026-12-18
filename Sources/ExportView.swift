@@ -19,6 +19,8 @@ struct ExportView: View {
     @State private var preparing = false
     @State private var exporting = false
     @State private var error = ""
+    @State private var warning: String?
+    @State private var exportTask: Task<Void, Never>?
     @State private var exportedURL: URL?
     @AppStorage("interfaceLanguage") private var interfaceLanguage = ""
     init(document: Binding<StoryboardDocument>, renderService: RenderService = .shared) {
@@ -83,22 +85,34 @@ struct ExportView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
+            if let warning {
+                ScrollView {
+                    Text(warning).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 70).padding(.horizontal, 18).padding(.top, 12)
+            }
             HStack {
                 if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.red).lineLimit(3) }
                 if let exportedURL { Button(L("Show export")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) } }
                 Spacer()
-                if exporting { ProgressView().controlSize(.small) }
+                if exporting {
+                    ProgressView().controlSize(.small)
+                    Button(L("Cancel export")) { exportTask?.cancel() }
+                }
                 Button(L("Export…"), action: export).buttonStyle(.borderedProminent)
                     .disabled(selected.isEmpty || exporting || (format == .pdf && (paperChoice.isEmpty || preparing || preview == nil)))
             }.padding(18)
         }.frame(width: 1000, height: 700)
+        .onDisappear { exportTask?.cancel() }
         .task(id: previewKey) {
+            warning = nil
             guard format == .pdf, !paperChoice.isEmpty else { preparing = false; preview = nil; return }
             preparing = true; preview = nil; error = ""
             let snapshot = document, scenes = selected, settings = options
             do {
-                let data = try await StoryboardExporter.renderedPDF(document: snapshot, scenes: scenes, options: settings, service: renderService)
-                try Task.checkCancellation(); preview = data; preparing = false
+                let result = try await StoryboardExporter.renderedPDF(document: snapshot, scenes: scenes, options: settings, service: renderService)
+                try Task.checkCancellation()
+                preview = result.data; warning = result.warning; preparing = false
             } catch is CancellationError {} catch { self.error = error.localizedDescription; preparing = false }
         }
     }
@@ -116,13 +130,19 @@ struct ExportView: View {
                     folder = parent.appendingPathComponent(StoryboardExporter.safeName(snapshot.title) + "-Export-\(suffix)"); suffix += 1
                 }
                 let target = folder; exporting = true; error = ""
-                Task {
+                warning = nil
+                exportTask = Task {
+                    defer { exporting = false; exportTask = nil }
                     do {
-                        let rendered = try await StoryboardExporter.renderMissing3DImages(document: snapshot, scenes: scenes, service: renderService)
-                        try await Task.detached { try StoryboardExporter.bundle(document: rendered, scenes: scenes, to: target, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps) }.value
+                        let prepared = try await StoryboardExporter.renderMissing3DImages(document: snapshot, scenes: scenes, service: renderService)
+                        let work = Task.detached {
+                            try StoryboardExporter.bundle(document: prepared.document, scenes: scenes, to: target,
+                                                          includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps)
+                        }
+                        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                        warning = prepared.warning
                         exportedURL = target
-                    } catch { self.error = error.localizedDescription }
-                    exporting = false
+                    } catch is CancellationError {} catch { self.error = error.localizedDescription }
                 }
             }
         } else {
@@ -133,17 +153,20 @@ struct ExportView: View {
             panel.begin { result in
                 guard result == .OK, let url = panel.url else { return }
                 exporting = true; error = ""
-                Task {
+                exportTask = Task {
+                    defer { exporting = false; exportTask = nil }
                     do {
-                        let rendered = isPDF || includeUnrendered ? snapshot :
+                        let prepared = isPDF || includeUnrendered ? StoryboardExporter.Prepared(document: snapshot) :
                             try await StoryboardExporter.renderMissing3DImages(document: snapshot, scenes: scenes, service: renderService)
-                        try await Task.detached {
-                            let data = try isPDF ? (pdfData ?? Data()) : StoryboardExporter.csv(document: rendered, scenes: scenes, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps)
+                        let work = Task.detached {
+                            let data = try isPDF ? (pdfData ?? Data()) : StoryboardExporter.csv(document: prepared.document, scenes: scenes, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps)
+                            try Task.checkCancellation()
                             try data.write(to: url, options: .atomic)
-                        }.value
+                        }
+                        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                        if !isPDF { warning = prepared.warning }
                         exportedURL = url
-                    } catch { self.error = L("The export couldn’t be saved.  Choose another destination.") }
-                    exporting = false
+                    } catch is CancellationError {} catch { self.error = L("The export couldn’t be saved.  Choose another destination.") }
                 }
             }
         }

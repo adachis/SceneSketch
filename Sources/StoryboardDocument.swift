@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -152,6 +153,11 @@ enum JSONValue: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
+    var sceneFingerprint: Data? {
+        guard let data = try? encodedData(sortedKeys: true) else { return nil }
+        return Data(SHA256.hash(data: data))
+    }
+
     static func decodeObject(from data: Data) throws -> JSONValue {
         let value = try JSONDecoder().decode(JSONValue.self, from: data)
         guard case .object = value else {
@@ -175,6 +181,7 @@ struct RenderVersion: Identifiable, Codable, Equatable, Sendable {
     var shot: CameraShot
     var referenceIDs: [UUID]
     var renderKind: RenderKind?
+    var renderedSceneFingerprint: Data?
 }
 
 enum ShotFilter: String, CaseIterable, Identifiable {
@@ -206,50 +213,47 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var renderedShot: CameraShot?
     var renderedReferenceIDs: [UUID] = []
     var renderedKind: RenderKind?
+    var renderedSceneFingerprint: Data?
     var scene3D: JSONValue? {
         didSet { scene3D = scene3D.map(Scene3DHelper.canonicalizeCastIDs) }
     }
-    // An undo snapshot can restore a scene edit while its preview is still pending.
-    // This flag is process-local and is deliberately omitted from CodingKeys.
-    var needsScenePreview = false
-
     var currentVersion: RenderVersion? {
         image.map { RenderVersion(id: imageRevision, createdAt: renderedAt, image: $0, prompt: renderedPrompt ?? "", seed: seed,
-            description: renderedDescription ?? description, shot: renderedShot ?? shot, referenceIDs: renderedReferenceIDs, renderKind: renderedKind) }
+            description: renderedDescription ?? description, shot: renderedShot ?? shot, referenceIDs: renderedReferenceIDs, renderKind: renderedKind, renderedSceneFingerprint: renderedSceneFingerprint) }
     }
     var versions: [RenderVersion] { (history + (currentVersion.map { [$0] } ?? [])).sorted { $0.createdAt > $1.createdAt } }
-    mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID], renderKind: RenderKind? = nil) {
+    mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID], renderKind: RenderKind? = nil, renderedSceneFingerprint: Data? = nil) {
         if let currentVersion { history.append(currentVersion) }
-        needsScenePreview = false
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
+        self.renderedSceneFingerprint = renderKind == .scene3D ? renderedSceneFingerprint : nil
     }
     var canAccept3DPreview: Bool {
         image == nil || renderedKind == .scene3D
     }
-    mutating func updatePreviewImage(_ image: Data) {
+    mutating func updatePreviewImage(_ image: Data, fingerprint: Data) {
         guard canAccept3DPreview else { return }
-        needsScenePreview = false
         self.image = image; renderedPrompt = ""; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D
+        renderedSceneFingerprint = fingerprint
     }
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
         let selected = history.remove(at: index)
-        needsScenePreview = false
         if let currentVersion { history.append(currentVersion) }
         image = selected.image; renderedPrompt = selected.prompt; seed = selected.seed; imageRevision = selected.id
         renderedAt = selected.createdAt; renderedDescription = selected.description; renderedShot = selected.shot
         renderedReferenceIDs = selected.referenceIDs; renderedKind = selected.renderKind; approved = false
+        renderedSceneFingerprint = selected.renderedSceneFingerprint
     }
     func duplicated() -> Self {
-        var copy = self; copy.needsScenePreview = false; copy.id = UUID(); copy.title = L("%@ copy", title); copy.seed = UInt64.random(in: 1...UInt64(UInt32.max))
+        var copy = self; copy.id = UUID(); copy.title = L("%@ copy", title); copy.seed = UInt64.random(in: 1...UInt64(UInt32.max))
         copy.image = nil; copy.history = []; copy.renderedPrompt = nil; copy.renderedDescription = nil
-        copy.renderedShot = nil; copy.renderedReferenceIDs = []; copy.renderedKind = nil; copy.imageRevision = UUID(); copy.approved = false
+        copy.renderedShot = nil; copy.renderedReferenceIDs = []; copy.renderedKind = nil; copy.renderedSceneFingerprint = nil; copy.imageRevision = UUID(); copy.approved = false
         return copy
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, scene3D }
+    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, renderedSceneFingerprint, scene3D }
     init(title: String = L("Untitled frame"), description: String = "", shot: CameraShot = .wide, image: Data? = nil, sceneID: UUID? = nil) {
         self.title = title; self.description = description; self.shot = shot; self.image = image; self.sceneID = sceneID
     }
@@ -275,6 +279,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         renderedShot = try c.decodeIfPresent(CameraShot.self, forKey: .renderedShot)
         renderedReferenceIDs = try c.decodeIfPresent([UUID].self, forKey: .renderedReferenceIDs) ?? []
         renderedKind = try c.decodeIfPresent(RenderKind.self, forKey: .renderedKind)
+        renderedSceneFingerprint = try c.decodeIfPresent(Data.self, forKey: .renderedSceneFingerprint)
         scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D).map(Scene3DHelper.canonicalizeCastIDs)
         guard Set(history.map(\.id)).count == history.count, !history.contains(where: { $0.id == imageRevision }) else { throw CocoaError(.fileReadCorruptFile) }
     }
@@ -311,6 +316,9 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         if scenes.isEmpty { scenes = [StoryScene()] }
         let sceneIDs = Set(scenes.map(\.id))
         for i in frames.indices where frames[i].sceneID == nil || !sceneIDs.contains(frames[i].sceneID!) { frames[i].sceneID = scenes[0].id }
+        for i in frames.indices where frames[i].approved && isImageStale(for: frames[i]) {
+            frames[i].approved = false
+        }
         guard Set(entities.map(\.id)).count == entities.count,
               Set(frames.map(\.id)).count == frames.count,
               Set(references.map(\.id)).count == references.count,
@@ -351,6 +359,16 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         }
         return .object(root)
     }
+    func isImageStale(for frame: StoryboardFrame) -> Bool {
+        guard frame.image != nil, frame.renderedKind == .scene3D else { return false }
+        guard let saved = frame.renderedSceneFingerprint, let scene = resolvedScene3D(for: frame) else { return true }
+        return saved != scene.sceneFingerprint
+    }
+
+    func currentImage(for frame: StoryboardFrame) -> Data? {
+        isImageStale(for: frame) ? nil : frame.image
+    }
+
     mutating func removeEntity(_ id: UUID) {
         guard let entity = entities.first(where: { $0.id == id }) else { return }
         let savedLook = characterLooks[id]

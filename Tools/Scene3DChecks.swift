@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import PDFKit
 import SwiftUI
 import WebKit
 
@@ -412,7 +413,7 @@ enum Scene3DChecks {
         _ = try SceneRenderer.decodePNGBase64(rendered.image.base64EncodedString())
 
         let source = frame
-        frame.storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind)
+        frame.storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind, renderedSceneFingerprint: rendered.renderedSceneFingerprint)
         precondition(frame.currentVersion?.renderKind == .scene3D)
 
         frame.storeRender(image: Data([1, 2, 3]), prompt: "2D prompt", seed: 99, source: source, referenceIDs: [], renderKind: nil)
@@ -436,7 +437,7 @@ enum Scene3DChecks {
         frame.approved = true
 
         // Reviewer sequence: preview update must not overwrite a FLUX image or clear approval.
-        frame.updatePreviewImage(Data([1, 2, 3]))
+        frame.updatePreviewImage(Data([1, 2, 3]), fingerprint: JSONValue.object([:]).sceneFingerprint!)
         precondition(frame.image == fluxImage)
         precondition(frame.history.isEmpty)
         precondition(frame.renderedPrompt == "flux prompt")
@@ -448,7 +449,9 @@ enum Scene3DChecks {
         frame3D.storeRender(image: Data([4, 5, 6]), prompt: "", seed: 7, source: frame3D, referenceIDs: [], renderKind: .scene3D)
         frame3D.approved = true
         let updatedPNG = Data([7, 8, 9])
-        frame3D.updatePreviewImage(updatedPNG)
+        let originalScene = JSONValue.object([:])
+        frame3D.scene3D = originalScene
+        frame3D.updatePreviewImage(updatedPNG, fingerprint: originalScene.sceneFingerprint!)
         precondition(frame3D.image == updatedPNG)
         precondition(frame3D.renderedKind == .scene3D)
         precondition(frame3D.approved)
@@ -472,7 +475,7 @@ enum Scene3DChecks {
         undo.endUndoGrouping()
         precondition(!doc.frames[0].approved)
         undo.undo()
-        precondition(doc.frames[0].approved && doc.frames[0].scene3D == nil)
+        precondition(doc.frames[0].approved && doc.frames[0].scene3D == originalScene)
         undo.redo()
         precondition(!doc.frames[0].approved && doc.frames[0].scene3D == newScene)
     }
@@ -1057,14 +1060,14 @@ enum Scene3DChecks {
 
         // 8. Frame image updates after committed change without a new history entry, and exports work
         let previewPNG1 = try await RenderService.shared.render3DPreview(scene3D: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!)
-        multiDoc.frames[0].updatePreviewImage(previewPNG1)
+        multiDoc.frames[0].updatePreviewImage(previewPNG1, fingerprint: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!.sceneFingerprint!)
         precondition(multiDoc.frames[0].image == previewPNG1)
         precondition(multiDoc.frames[0].history.isEmpty, "Preview update must not add a render history entry")
 
         updatedLook["outfit"] = .string("suit")
         multiDoc.characterLooks[mara.id] = .object(updatedLook)
         let previewPNG2 = try await RenderService.shared.render3DPreview(scene3D: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!)
-        multiDoc.frames[0].updatePreviewImage(previewPNG2)
+        multiDoc.frames[0].updatePreviewImage(previewPNG2, fingerprint: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!.sceneFingerprint!)
         precondition(multiDoc.frames[0].image == previewPNG2)
         precondition(multiDoc.frames[0].history.isEmpty, "Second preview update must not add a render history entry")
 
@@ -1076,7 +1079,7 @@ enum Scene3DChecks {
         let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc) { _ in }
         precondition(rendered.renderKind == .scene3D)
         let source = multiDoc.frames[0]
-        multiDoc.frames[0].storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind)
+        multiDoc.frames[0].storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind, renderedSceneFingerprint: rendered.renderedSceneFingerprint)
         precondition(multiDoc.frames[0].history.count == 1 && multiDoc.frames[0].history[0].renderKind == .scene3D)
 
         await RenderService.shared.teardownSceneRenderer()
@@ -1583,6 +1586,8 @@ enum Scene3DChecks {
         }
         try expect(tryEqualJSON(swiftMalformed, jsMalformed), "Malformed cast and props diverge between Swift and the renderer")
         print("PASS: removeCastMember parity across \(allScenes.count) scenes, \(parityCount) cast deletions, and malformed cast and props")
+
+        try await testSceneNormalizationParity(host: host)
 
         // Also check diagnostics.warnings and duplicate cast ID renaming in editor.js
         let dupIDScene = try JSONValue.decodeObject(from: Data("""
@@ -2425,6 +2430,11 @@ extension Scene3DChecks {
         let alternative = try JSONValue.decodeObject(from: Data(parityBedroomJSON.utf8))
         switch name {
         case "stale-preview": try await testBoardPreview(scene: scene, edit: alternative)
+        case "saved-preview", "merged-preview": try await testPendingPreview(scene: scene, edit: alternative, merge: name == "merged-preview")
+        case "export-busy", "export-failure": try await testExportRecovery(scene: scene, busy: name == "export-busy")
+        case "preview-cache": try await testPreviewEviction(scene: scene)
+        case "attach-duplicates": try testAttachDuplicates()
+        case "lone-objects": try testLoneSceneObjects()
         case "view-preview": try await testBoardPreview(scene: scene, edit: nil)
         case "remove-cast": try await testSynchronousRemoval()
         case "lowercase-ids": try testLowercaseCastIDs()
@@ -2477,6 +2487,180 @@ extension Scene3DChecks {
          "scene": String(decoding: try scene.encodedData(), as: UTF8.self)]
     }
 
+    private static func testPendingPreview(scene: JSONValue, edit: JSONValue, merge: Bool) async throws {
+        let gate = AsyncGate()
+        let held = RenderService(before3DRender: { await gate.wait() })
+        let oldImage = Data([1, 2, 3])
+        var document = StoryboardDocument()
+        document.frames[0].scene3D = scene
+        document.frames[0].storeRender(image: oldImage, prompt: "", seed: 1, source: document.frames[0],
+                                      referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
+        document.frames[0].approved = true
+        let pending = OpenBoard(document)
+        let id = document.frames[0].id
+        DocumentEditing.setScene3D(edit, for: id, in: pending.binding, undoManager: nil)
+        try expect(!pending.document.frames[0].approved, "Editing a rendered scene must clear approval")
+        if merge {
+            let other = StoryboardFrame(title: "Second shot", sceneID: document.scenes[0].id)
+            pending.document.frames.append(other)
+            let mergedID = pending.document.mergeShots([id, other.id])
+            try expect(mergedID == id, "Merge must keep the first shot")
+        }
+        let board = OpenBoard(try StoryboardDocument(data: pending.document.encodedData()))
+        let window = checkWindow(BoardEditor(document: board.binding, renderService: held))
+        defer { window.contentView = nil; window.close() }
+        do {
+            try await waitFor(merge ? "merged shot to schedule its stale preview" : "reopened shot to schedule its stale preview") { await gate.entered }
+        } catch {
+            await gate.open()
+            throw error
+        }
+        await gate.open()
+        try await waitFor("pending preview to replace the stale image") { board.document.frames[0].image != oldImage }
+    }
+
+    private actor ExportRenderProbe {
+        var calls = 0
+        func beforeRender(busy: Bool) throws {
+            calls += 1
+            if calls == 1 {
+                if busy { throw RenderError.busy }
+                throw RegressionFailure("Injected permanent render failure")
+            }
+        }
+    }
+
+    private static func testExportRecovery(scene: JSONValue, busy: Bool) async throws {
+        let probe = ExportRenderProbe()
+        let service = RenderService(before3DRender: { try await probe.beforeRender(busy: busy) })
+        var document = StoryboardDocument()
+        document.frames[0].title = "First view"
+        document.frames[0].scene3D = scene
+        var second = StoryboardFrame(title: "Second view", sceneID: document.scenes[0].id)
+        second.scene3D = scene
+        document.frames.append(second)
+        var options = StoryboardExportOptions()
+        options.includeUnrendered = false
+        let result = try await StoryboardExporter.renderedPDF(document: document, scenes: [document.scenes[0].id], options: options, service: service)
+        let pdf = PDFDocument(data: result.data)?.string ?? ""
+        let calls = await probe.calls
+        try expect(pdf.contains("Shot 1") && pdf.contains("Shot 2"), "PDF omitted one of the shots")
+        try expect(pdf.contains("3D view unavailable") == !busy, "PDF placeholder did not match the render result")
+        try expect(busy ? result.warning == nil : result.warning?.contains("First view") == true, "Export must identify the failed shot")
+        try expect(calls == (busy ? 3 : 2), "Export did not retry busy or continue past a failed frame")
+    }
+
+    private static func testPreviewEviction(scene: JSONValue) async throws {
+        var document = StoryboardDocument()
+        document.frames[0].scene3D = scene
+        let other = document.frames[0].duplicated()
+        document.frames.append(other)
+        let board = OpenBoard(document)
+        let scheduler = Scene3DPreviewScheduler()
+        let window = checkWindow(BoardEditor(document: board.binding, previewScheduler: scheduler))
+        defer { window.contentView = nil; window.close() }
+        let key = Scene3DPreviewKey(frameID: document.frames[0].id, scene: scene)!
+        let otherKey = Scene3DPreviewKey(frameID: other.id, scene: scene)!
+        let image = Data([1, 2, 3])
+        scheduler.store(image, for: key)
+        scheduler.store(image, for: otherKey)
+        try await Task.sleep(for: .milliseconds(100))
+        board.document.frames[0].scene3D = nil
+        board.document.frames.removeLast()
+        try await waitFor("removal to evict cached previews") {
+            scheduler.image(for: key) == nil && scheduler.image(for: otherKey) == nil
+        }
+        let keys = (0..<65).map { _ in Scene3DPreviewKey(frameID: UUID(), scene: scene)! }
+        for key in keys.dropLast() { scheduler.store(image, for: key) }
+        try expect(scheduler.image(for: keys[0]) == image, "Cache missed a recent preview")
+        scheduler.store(image, for: keys[64])
+        try expect(scheduler.image(for: keys[1]) == nil && scheduler.image(for: keys[0]) == image &&
+                   scheduler.image(for: keys[64]) == image, "Cache must keep the 64 most recently used previews")
+        scheduler.cancelAll()
+        try expect(keys.allSatisfy { scheduler.image(for: $0) == nil }, "Cancel left cached previews")
+    }
+
+    private static func testAttachDuplicates() throws {
+        let scene = try JSONValue.decodeObject(from: Data("""
+        {"cast":[{"id":"a"},{"id":"a"},{"id":"a-2"}],"camera":{"look_at":"a-2.head"}}
+        """.utf8))
+        let expected = try JSONValue.decodeObject(from: Data("""
+        {"cast":[{"id":"a"},{"id":"a-3"},{"id":"a-2"}],"camera":{"look_at":"a-2.head"}}
+        """.utf8))
+        try expect(tryEqualJSON(Scene3DHelper.deduplicateIDs(in: scene), expected), "Attach renamed an explicit ID")
+    }
+
+    private static func testSceneNormalizationParity(host: SceneEditorHost) async throws {
+        var random: UInt64 = 0xad39e5
+        func next(_ upperBound: Int) -> Int {
+            random = random &* 6364136223846793005 &+ 1442695040888963407
+            return Int((random >> 32) % UInt64(upperBound))
+        }
+
+        func scene(_ ids: [JSONValue]) -> JSONValue {
+            .object([
+                "cast": .array(ids.map { .object(["id": $0, "look": .object([:]), "at": .object([:]),
+                                                  "facing": .object(["toward": .string("a")])]) }),
+                "props": .array([]), "set": .object(["id": .string("set.bedroom_small")]),
+                "camera": .object(["from": .object(["front": .string("a-2")]), "look_at": .string("a.head")]),
+            ])
+        }
+
+        let chains = [["a", "a", "a-2"], ["a", "a", "a-2", "a-2", "a-2-2", "a-2-2"]]
+        var duplicates = chains.map { scene($0.map(JSONValue.string)) }
+        duplicates.append(scene([.int(1), .string("1"), .string("1-2"), .double(1e-6), .string("0.000001"),
+                                 .double(1e21), .string("1e+21"), .string("é"), .string("e\u{301}")]))
+        for _ in 0..<500 {
+            let pool = ["a", "a", "a-2", "a-3", "a-4", "a-2-2", "a-2-3", "a-2-2-2", "b", "b-2", "b-2-2"]
+            duplicates.append(scene((0..<(4 + next(30))).map { _ in .string(pool[next(pool.count)]) }))
+        }
+
+        let literals = [
+            #"{"cast":[{"id":"a"}],"props":{"id":"prop.crate"}}"#,
+            #"{"cast":{"id":"b"},"props":{"id":"prop.crate"}}"#,
+            #"{"cast":{"id":"a"},"props":null}"#,
+            #"{"cast":null,"props":false}"#,
+            #"{"cast":true,"props":4}"#,
+            #"{"cast":99,"props":"bad"}"#,
+            #"{"cast":"bad","props":[]}"#,
+            #"{"cast":[],"props":{"id":"prop.crate"}}"#,
+            #"{"cast":[{},[],null,2,false,"bad",{"id":"a"},{"id":"b"}],"props":[[],null,2,false,"bad",{"id":"prop.crate"}]}"#,
+            #"{}"#,
+        ]
+        let shapes = try literals.map { try JSONValue.decodeObject(from: Data($0.utf8)) }
+        let result = try await host.evaluateJS("""
+            const { normalizeScene } = await import('./normalize.js');
+            const [duplicates, shapes] = JSON.parse(input);
+            return JSON.stringify([
+              duplicates.map(scene => normalizeScene(scene)),
+              shapes.map(scene => window.SceneSketchRenderer.removeCastMember(scene, 'a')),
+            ]);
+            """, arguments: ["input": String(decoding: try JSONValue.array([.array(duplicates), .array(shapes)]).encodedData(), as: UTF8.self)])
+        guard let json = result as? String else { throw RegressionFailure("Renderer did not return scene parity results") }
+        let reference = try JSONDecoder().decode([[JSONValue]].self, from: Data(json.utf8))
+        let attached = duplicates.map { Scene3DHelper.deduplicateIDs(in: $0) }
+        let removed = shapes.map { Scene3DHelper.removeCastMember("a", from: $0) }
+        for (swift, js) in zip([attached, removed], reference) {
+            try expect(swift.count == js.count, "Scene parity case count differs")
+            for index in swift.indices {
+                try expect(tryEqualJSON(swift[index], js[index]), "Scene parity mismatch at index \(index)\nSwift: \(swift[index])\nJS: \(js[index])")
+            }
+        }
+        print("PASS: exact JSON parity for \(duplicates.count) duplicate casts and \(shapes.count) malformed cast and prop shapes")
+    }
+
+    private static func testLoneSceneObjects() throws {
+        let inputs = [
+            (#"{"cast":[{"id":"a"}],"props":{"id":"prop.crate"}}"#, #"{"cast":[],"props":[{"id":"prop.crate"}]}"#),
+            (#"{"cast":{"id":"b"},"props":null}"#, #"{"cast":[{"id":"b"}],"props":[]}"#),
+        ]
+        for (input, output) in inputs {
+            let scene = try JSONValue.decodeObject(from: Data(input.utf8))
+            let expected = try JSONValue.decodeObject(from: Data(output.utf8))
+            try expect(tryEqualJSON(Scene3DHelper.removeCastMember("a", from: scene), expected), "Lone scene objects were lost")
+        }
+    }
+
     private static func testBoardPreview(scene: JSONValue, edit: JSONValue?) async throws {
         let gate = AsyncGate()
         let service = RenderService(before3DRender: { await gate.wait() })
@@ -2485,7 +2669,7 @@ extension Scene3DChecks {
         let approvedImage = Data([1, 2, 3])
         if edit != nil {
             document.frames[0].storeRender(image: approvedImage, prompt: "", seed: 1,
-                                           source: document.frames[0], referenceIDs: [], renderKind: .scene3D)
+                                           source: document.frames[0], referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
             document.frames[0].approved = true
         }
         let savedBytes = try document.encodedData()
@@ -2520,7 +2704,7 @@ extension Scene3DChecks {
             undo.redo()
             try await waitFor("redo rendering the edited 3D scene") {
                 let frame = board.document.frames[0]
-                return frame.image != nil && frame.image != approvedImage && !frame.needsScenePreview
+                return frame.image != nil && frame.image != approvedImage && !board.document.isImageStale(for: frame)
             }
             try expect(board.document.frames[0].history.isEmpty && !board.document.frames[0].approved,
                        "An edited scene preview must preserve history and clear approval")
@@ -2537,7 +2721,7 @@ extension Scene3DChecks {
             let scenes = Set(board.document.scenes.map(\.id))
             let export = try await StoryboardExporter.renderMissing3DImages(document: board.document, scenes: scenes, service: service)
             let pdf = try await StoryboardExporter.renderedPDF(document: board.document, scenes: scenes, options: options, service: service)
-            try expect(export.frames[0].image != nil && !pdf.isEmpty && board.document.frames[0].image == nil && board.writes == 0,
+            try expect(export.document.frames[0].image != nil && !pdf.data.isEmpty && board.document.frames[0].image == nil && board.writes == 0,
                        "PDF, print, and image export must render an image-less 3D shot without changing the board")
         }
         await service.teardownSceneRenderer()

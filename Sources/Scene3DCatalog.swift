@@ -519,8 +519,8 @@ enum Scene3DHelper {
     }
 
     static func canonicalizeCastIDs(_ scene: JSONValue) -> JSONValue {
-        guard let cast = scene.objectValue?["cast"]?.arrayValue else { return scene }
-        let ids = Set(cast.compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
+        guard let cast = scene.objectValue?["cast"] else { return scene }
+        let ids = Set(sceneList(cast).compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
         guard !ids.isEmpty else { return scene }
 
         func canonicalize(_ value: JSONValue) -> JSONValue {
@@ -540,44 +540,77 @@ enum Scene3DHelper {
         return canonicalize(scene)
     }
 
+    private static func sceneList(_ value: JSONValue) -> [JSONValue] {
+        if case .object = value { return [value] }
+        return value.arrayValue ?? []
+    }
+
     static func deduplicateIDs(in scene: JSONValue) -> JSONValue {
         guard var root = canonicalizeCastIDs(scene).objectValue else { return scene }
-        if let castArr = root["cast"]?.arrayValue {
-            root["cast"] = .array(deduplicateIDArray(castArr))
+        if let cast = root["cast"] {
+            root["cast"] = .array(deduplicateIDArray(sceneList(cast), cast: true))
         }
-        if let propsArr = root["props"]?.arrayValue {
-            root["props"] = .array(deduplicateIDArray(propsArr))
+        if let props = root["props"] {
+            root["props"] = .array(deduplicateIDArray(sceneList(props), cast: false))
         }
         return .object(root)
     }
 
-    private static func deduplicateIDArray(_ items: [JSONValue]) -> [JSONValue] {
-        var seen = Set<String>()
-        return items.map { item in
-            guard var obj = item.objectValue,
-                  let rawID = obj["id"]?.stringValue,
-                  !rawID.isEmpty else {
-                return item
+    private static func deduplicateIDArray(_ items: [JSONValue], cast: Bool) -> [JSONValue] {
+        func explicitID(_ item: JSONValue) -> String? {
+            guard let id = item.objectValue?["id"] else { return nil }
+            if let string = id.stringValue, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return string
             }
-            if seen.insert(rawID).inserted {
-                return item
-            }
-            var suffix = 2
-            while !seen.insert("\(rawID)-\(suffix)").inserted {
-                suffix += 1
-            }
-            obj["id"] = .string("\(rawID)-\(suffix)")
-            return .object(obj)
+            guard cast, let number = id.doubleValue, number.isFinite else { return nil }
+            return rendererNumberID(number)
         }
+
+        // Reserve every explicit spelling before assigning any suffixes.
+        let ids = items.map(explicitID)
+        var reserved = Set(ids.compactMap { $0.map { Data($0.utf8) } })
+        var seen = Set<Data>()
+        return items.enumerated().compactMap { index, item in
+            guard var object = item.objectValue else { return nil }
+            let explicit = ids[index]
+            guard let base = explicit ?? (cast ? "cast-\(index + 1)" : nil) else { return item }
+            let baseBytes = Data(base.utf8)
+            let available = explicit == nil ? reserved.insert(baseBytes).inserted : seen.insert(baseBytes).inserted
+            var id = base
+            if !available {
+                var suffix = 2
+                repeat {
+                    id = "\(base)-\(suffix)"
+                    suffix += 1
+                } while !reserved.insert(Data(id.utf8)).inserted
+            }
+            object["id"] = .string(id)
+            return .object(object)
+        }
+    }
+
+    private static func rendererNumberID(_ number: Double) -> String {
+        guard number != 0 else { return "0" }
+        let sign = number < 0 ? "-" : ""
+        let parts = String(abs(number)).split(separator: "e")
+        let mantissa = parts[0].hasSuffix(".0") ? String(parts[0].dropLast(2)) : String(parts[0])
+        guard parts.count == 2, let exponent = Int(parts[1]) else { return sign + mantissa }
+        if exponent < -6 || exponent >= 21 {
+            return sign + mantissa + "e" + (exponent >= 0 ? "+" : "") + String(exponent)
+        }
+        let digits = mantissa.replacingOccurrences(of: ".", with: "")
+        let position = exponent + 1
+        if position <= 0 { return sign + "0." + String(repeating: "0", count: -position) + digits }
+        if position >= digits.count { return sign + digits + String(repeating: "0", count: position - digits.count) }
+        return sign + digits.prefix(position) + "." + digits.dropFirst(position)
     }
 
     static func removeCastMember(_ id: String, from scene: JSONValue) -> JSONValue {
         guard var root = scene.objectValue else { return .object([:]) }
-        if let props = root["props"]?.arrayValue {
-            root["props"] = .array(props.filter { $0.objectValue != nil })
+        if let props = root["props"] {
+            root["props"] = .array(sceneList(props).filter { $0.objectValue != nil })
         }
-        let existingCast = root["cast"]?.arrayValue ?? []
-        var remainingCast = existingCast.filter { item in
+        var remainingCast = sceneList(root["cast"] ?? .null).filter { item in
             guard let obj = item.objectValue else { return false }
             return obj["id"]?.stringValue != id
         }

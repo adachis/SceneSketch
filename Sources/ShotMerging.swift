@@ -38,11 +38,11 @@ extension StoryboardDocument {
             if version.id != active?.id { merged.history.append(version) }
         }
         if let active {
-            merged.needsScenePreview = false
             merged.image = active.image; merged.imageRevision = active.id; merged.renderedAt = active.createdAt
             merged.seed = active.seed; merged.renderedPrompt = active.prompt; merged.renderedDescription = active.description
             merged.renderedShot = active.shot; merged.renderedReferenceIDs = active.referenceIDs
             merged.renderedKind = active.renderKind
+            merged.renderedSceneFingerprint = active.renderedSceneFingerprint
         }
         let index = frames.firstIndex { $0.id == merged.id }!
         frames[index] = merged
