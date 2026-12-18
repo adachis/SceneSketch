@@ -9,13 +9,14 @@ struct SceneLayoutCharacter {
     let pose: CatalogPoseInfo
     let prop: CatalogPropInfo?
     let facing: String
+    let movement: LayoutMovement
 }
 
 extension SceneLayout {
     func characterChoices(
         action: String, characters: [StoryEntity], codes: [String], set: CatalogSetInfo,
         poses: [CatalogPoseInfo], props: [CatalogPropInfo],
-        priorCast: [String: JSONValue]
+        priorCast: [String: JSONValue], actorActions: [String]
     ) async throws -> (characters: [SceneLayoutCharacter], mentions: [SceneLayoutRules.PropMention]) {
         let mentions = SceneLayoutRules.propCandidates(in: action, catalog: props)
         guard !characters.isEmpty else { return ([], mentions) }
@@ -49,11 +50,16 @@ extension SceneLayout {
         })
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Storyboard a single visible moment.  Attribute actions, pronouns, and relative clauses to the person performing them.  Keep each person's previous posture when their posture is unstated.  Use standing for walking and running.  Report what is in the character's hands at the end of the visible action, or what they are carrying or actively passing in that moment.  When they set one object down and take another, choose the object they take.  Objects nearby, set down, or carried by somebody else do not count.  Choose a specific target when someone looks at, addresses, or approaches it.
+        Stage the visible action.  Track who performs each action, including pronouns and relative clauses.  Keep unstated posture.  Walking and running use standing.  Choose an item still in hand or being passed.  After an exchange, choose what they take.  Exclude dropped items and other people’s items.  Face the person or place they look at, speak to, or approach.
         Set: \(set.name)
         People: \(characters.map(\.name).joined(separator: ", "))
-        Shot: \(String(action.prefix(1600)))
+        Shot: \(String(action.prefix(1100)))
         """
+        let lowerAction = action.lowercased()
+        let hasDeparture = SceneLayoutRules.matches(SceneLayoutBlocking.departure, lowerAction)
+        let hasMotion = hasDeparture || SceneLayoutRules.matches(SceneLayoutBlocking.movement, lowerAction)
+        let names = characters.map(\.name)
+        let namesInAction = names.map { SceneLayoutRules.matches(SceneLayoutRules.namePattern($0, among: names), lowerAction) }
         var groups: [LayoutQuestionGroup] = []
         for (index, character) in characters.enumerated() {
             let label = "\(character.name) [\(codes[index])]"
@@ -63,15 +69,50 @@ extension SceneLayout {
                 .filter { id in props.contains { $0.id == id && $0.isHoldable } }
             let holding = previousProps.map { Scene3DHelper.humanLabel($0, droppingPrefix: "prop.") }
                 .joined(separator: ", ")
+            let localAction = actorActions[index].lowercased()
+            let silent = prior != nil && characters.count > 1 && !namesInAction[index] &&
+                localAction.isEmpty && !hasMotion &&
+                !SceneLayoutRules.matches(#"\b(?:he|she|they|his|her|their|everyone|both|woman|man|driver|passenger)\b"#, lowerAction)
+            let sitsUp = SceneLayoutRules.matches(SceneLayoutBlocking.sitsUp, localAction)
+            let rises = SceneLayoutRules.matches(SceneLayoutBlocking.rises, localAction)
+            let staysSeated = previousPose?.layoutPosture == .sitting && !rises
+            let namedSeat = SceneLayoutRules.matches(SceneLayoutBlocking.sits, localAction) &&
+                !SceneLayoutRules.matches(#"\b(?:beside|near|above) [^.]{0,40} who (?:sits?|sat)\b"#, localAction)
+            let quietSeat = (namedSeat || staysSeated) && !SceneLayoutRules.matches(
+                #"\b(?:lean\w*|slump\w*|bed|floor|ground|wheel|driv\w*|read\w*|whittl\w*|sprawl\w*|slouch\w*)\b"#, localAction)
+            let fixedPosture: LayoutPosture? = sitsUp || staysSeated || (namedSeat && !rises) ? .sitting
+                : rises && previousPose?.layoutPosture == .sitting ? .standing
+                : silent ? previousPose?.layoutPosture : nil
             let priorContext = "Only answer about \(character.name).  Previous posture: \(previousPose?.layoutPosture.rawValue ?? "unknown").  Previous prop: \(holding.isEmpty ? "nothing" : holding)."
-            let posture = LayoutSlot("How is \(label) positioned at the end of the action?", postures.map(\.rawValue))
+            let posture = LayoutSlot("How is \(label) positioned at the end of the action?", fixedPosture.map { [$0.rawValue] } ?? postures.map(\.rawValue))
             let candidateProps = mentions.map(\.id) + previousProps + rankedProps
+            let ownProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props)
+            let handAction = SceneLayoutRules.matches(
+                #"\b(?:hold\w*|carry\w*|carries|take\w*|grab\w*|grip\w*|giv\w*|offering|pass\w*|put\w*|lift\w*|rais\w*|lower\w*|drink\w*|us(?:e[sd]?|ing)|bring\w*|draw\w*|read\w*|play\w*|aim\w*|wield\w*|fight\w*|pick\w* up)\b"#, localAction)
+            let uninvolved = characters.count >= 4 && !localAction.isEmpty &&
+                ownProps.isEmpty && !handAction && previousProps.isEmpty
+            let holdOptions = silent || uninvolved ? [previousProps.first ?? "none"] : Array(candidateProps.prefix(8)) + ["none"]
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
-                                  Array(candidateProps.prefix(8)) + ["none"])
+                                  holdOptions)
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }
                 .map { ($0.id, $0.displayName) })
             held.labels["none"] = "empty hands"
-            var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: poseOptions)
+            var optionsByPosture = poseOptions
+            let explicitFloor = SceneLayoutRules.matches(#"\b(?:floor|ground|grass)\b"#, localAction)
+            if silent, let previousPose { optionsByPosture[previousPose.layoutPosture.rawValue] = [previousPose.id] }
+            else if staysSeated, !explicitFloor, prior?["at"]?["spot"]?.stringValue != nil,
+                    previousPose?.id != "pose.sit_floor" {
+                optionsByPosture[LayoutPosture.sitting.rawValue]?.removeAll { $0 == "pose.sit_floor" }
+            }
+            if !silent, quietSeat, !rises, characters.count >= 3,
+                    let neutralSeat = poseOptions[LayoutPosture.sitting.rawValue]?.first {
+                optionsByPosture[LayoutPosture.sitting.rawValue] = [neutralSeat]
+            }
+            if sitsUp, previousPose?.layoutPosture == .lying || set.spots?.contains(where: { $0.kind == "bed" }) == true,
+               poses.contains(where: { $0.id == "pose.sit_bed_edge" }) {
+                optionsByPosture[LayoutPosture.sitting.rawValue] = ["pose.sit_bed_edge"]
+            }
+            var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
             var facing = LayoutSlot("Whom or what does \(label) face?", ["camera", "away_from_camera"] + others.map { codes[$0] }
@@ -85,7 +126,51 @@ extension SceneLayout {
             for (token, spot) in zip(facingMarks, facingSpots) {
                 facing.labels[token] = Scene3DHelper.humanLabel(spot.id, droppingPrefix: "")
             }
-            groups.append(LayoutQuestionGroup(context: priorContext, slots: [posture, held, pose, facing]))
+            let watching = others.first { peer in
+                let pattern = SceneLayoutBlocking.watchesDeparture + SceneLayoutRules.namePattern(names[peer], among: names)
+                return SceneLayoutRules.matches(pattern, localAction)
+            }
+            let gazeCue = #"\b(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing)|gazes?|stares?|turns?) (?:back |out )?(?:at|to|toward)\s+"#
+            let explicitGaze = others.compactMap { peer -> (peer: Int, index: String.Index)? in
+                let pattern = gazeCue + SceneLayoutRules.namePattern(names[peer], among: names)
+                return localAction.range(of: pattern, options: [.regularExpression, .backwards])
+                    .map { (peer, $0.lowerBound) }
+            }.max { $0.index < $1.index }?.peer
+            if let watching, hasDeparture {
+                facing = LayoutSlot(facing.name, [codes[watching]])
+            } else if let explicitGaze {
+                facing = LayoutSlot(facing.name, [codes[explicitGaze]])
+            } else if silent || (uninvolved && !SceneLayoutRules.matches(
+                #"\b(?:look\w*|face[sd]?|facing|gaze\w*|stare\w*|eye[sd]?|watch\w*|glanc\w*|peer\w*|speak\w*|talk\w*|toward|approach\w*|follow\w*|wait\w* for)\b"#, localAction)) {
+                let target = prior?["facing"]?["toward"]?.stringValue ?? "camera"
+                let peer = others.first { characters[$0].id.uuidString.lowercased() == target }
+                let priorFacing = peer.map { codes[$0] } ?? target
+                facing = LayoutSlot(facing.name, [facing.options.contains(priorFacing) ? priorFacing : "camera"])
+            }
+            let movementOptions: [LayoutMovement]
+            let directlyArrives = SceneLayoutRules.matches(
+                #"\b(?:enter(?:s|ed|ing)?|arriv(?:es?|ed|ing)|return(?:s|ed|ing)? home)\b"#, localAction)
+            let directlyFollows = SceneLayoutRules.matches(SceneLayoutBlocking.follows, localAction)
+            let travels = SceneLayoutRules.matches(SceneLayoutBlocking.movement, localAction)
+            if silent || !hasMotion || (fixedPosture == .sitting && !rises) { movementOptions = [.staying] }
+            else if directlyFollows && !SceneLayoutRules.matches(SceneLayoutBlocking.watchesDeparture, localAction) {
+                movementOptions = [.following]
+            } else if directlyArrives && !SceneLayoutRules.matches(SceneLayoutBlocking.departure, localAction) {
+                movementOptions = [.arriving]
+            } else if hasDeparture { movementOptions = [.staying, .leaving, .withdrawing, .fleeing, .following, .approaching, .arriving] }
+            else if travels || localAction.isEmpty { movementOptions = [.staying, .approaching, .following, .arriving] }
+            else { movementOptions = [.staying] }
+            var movement = LayoutSlot("How does \(label) travel in this shot?", movementOptions.map(\.rawValue))
+            movement.labels = [
+                "staying": "stays in place (including turns and gestures)",
+                "leaving": "leaves the scene or goes out of sight",
+                "withdrawing": "moves away from another person",
+                "fleeing": "runs away or escapes pursuit",
+                "following": "follows or pursues another person",
+                "approaching": "moves toward a person, object, or place",
+                "arriving": "comes into the scene",
+            ]
+            groups.append(LayoutQuestionGroup(context: priorContext, slots: [posture, held, pose, facing, movement]))
         }
 
         let selections = try await model.chooseForCast(scene: context, groups: groups)
@@ -112,7 +197,7 @@ extension SceneLayout {
                 let name = characters[index].name
                 let task = """
                 Read the movement in the screenplay.  Carrying or lowering an object keeps it in hand.  Dropping or setting it down ends the hold.  Use only the actions of \(name).
-                Shot: \(String(action.prefix(1600)))
+                Shot: \(String(action.prefix(1100)))
                 """
                 let object = mention.missing ?? prop.displayName
                 let answer = try await choices(context: task, slots: [
@@ -120,7 +205,8 @@ extension SceneLayout {
                 ], scratchpad: false)
                 if answer.first == "yes" { attached = prop }
             }
-            decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3]))
+            guard let movement = LayoutMovement(rawValue: selected[4]) else { throw SceneLayoutError.invalidChoices }
+            decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3], movement: movement))
         }
         return (decisions, mentions)
     }

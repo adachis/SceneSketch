@@ -1056,6 +1056,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
           ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
           ...(rawCam?.pinned ? { pinned: true } : {}),
+          ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
         };
     const hasExplicitPos = Array.isArray(camSpec?.from?.position) || Boolean(camSpec?.pinned);
     const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, {

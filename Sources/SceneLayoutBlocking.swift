@@ -1,6 +1,18 @@
 import Foundation
 
+enum LayoutMovement: String, CaseIterable {
+    case staying, arriving, leaving, approaching, withdrawing, following, fleeing
+
+    var departs: Bool { self == .leaving || self == .withdrawing || self == .fleeing }
+}
+
 enum SceneLayoutBlocking {
+    static let departure = #"\b(?:exit(?:s|ed|ing)?|depart\w*|leav(?:e[sd]?|ing)|left|(?:walk|run|mov|head|go|push|storm|sprint|rush|stride|strid)\w* (?:back )?(?:off|away|out|through the (?:crowd|throng))|(?:watches?|sees?) [^.]{1,55} (?:go|leave)\b|out of sight|doesn['’]t look back|flees?|fleeing)\b"#
+    static let rises = #"\b(?:stand(?:s|ing)? up|stands|ris(?:e[sn]?|ing)|rose|get(?:s|ting)? (?:up|to (?:his|her|their) feet)|got up)\b"#
+    static let sitsUp = #"\b(?:sit(?:s|ting)?|sat) up\b"#
+    static let sits = #"\b(?:sit(?:s|ting)?|sat|seated)\b"#
+    static let watchesDeparture = #"\b(?:watch(?:es|ing)?|(?:eyes?|gaze) follow(?:s|ing)?)\b[^.!?]{0,70}"#
+
     static let movement = #"\b(?:walk\w*|runs?|running|follow\w*|approach\w*|step\w*|mov(?:es?|ed|ing)|enter\w*|exit\w*|rush\w*|sprint\w*|flee\w*|charge\w*|trudg\w*|leav\w*|pass(?:es|ing)|elbow\w*|march\w*|storm\w*|hik\w*|climb\w*|creep\w*|drag\w*|emerge\w*)\b"#
     static let follows = #"\b(?:follow\w*|chas\w*|trail(?:s|ing)|lags? behind|(?:runs?|walks?|sprints?|marches?) (?:close |right )?behind)\b"#
     static let leads = #"\b(?:into the lead|in the lead|elbows? past|(?:step|walk|run|march)\w* (?:\w+ )?ahead|leads?|leading the way)\b"#
@@ -100,6 +112,38 @@ enum SceneLayoutBlocking {
         .object(["yaw": .double(atan2(-direction.x, -direction.z) * 180 / .pi)])
     }
 
+    static func departurePlacement(from source: SIMD3<Double>, actor: SIMD3<Double>, set: CatalogSetInfo) -> (SIMD3<Double>, SIMD3<Double>) {
+        let width = max(0.28, (set.size?.first ?? 16) / 2 - 0.28)
+        let depth = max(0.28, (set.size?.last ?? 16) / 2 - 0.28)
+        let edge = [
+            SIMD3(width, actor.y, min(depth, max(-depth, actor.z))),
+            SIMD3(-width, actor.y, min(depth, max(-depth, actor.z))),
+            SIMD3(min(width, max(-width, actor.x)), actor.y, depth),
+            SIMD3(min(width, max(-width, actor.x)), actor.y, -depth),
+        ]
+        let exits = (set.spots ?? []).filter { ["door", "doorway", "exit"].contains($0.kind ?? "") }
+            .compactMap { position(.object(["spot": .string($0.id), "side": .string("inside")]), in: set.spots ?? []) }
+        let reference = direction(from: source, to: actor)
+        let candidates = (exits + edge).compactMap { goal -> (SIMD3<Double>, SIMD3<Double>, Double)? in
+            guard hypot(goal.x - source.x, goal.z - source.z) >= 0.7,
+                  let heading = direction(from: source, to: goal) else { return nil }
+            let sameSide = reference.map { $0.x * heading.x + $0.z * heading.z } ?? 1
+            guard sameSide >= -0.2 || exits.contains(goal) else { return nil }
+            let score = (exits.contains(goal) ? 8.0 : 0.0) + sameSide * 2 - hypot(goal.x - actor.x, goal.z - actor.z) * 0.08
+            return (goal, heading, score)
+        }
+        if let choice = candidates.max(by: { $0.2 < $1.2 }) {
+            // Keep a departing actor near the action while taking a clear step toward the exit or edge.
+            let delta = choice.0 - source
+            let separation = hypot(delta.x, delta.z)
+            let step = min(separation, max(0.95, hypot(actor.x - source.x, actor.z - source.z) + 0.6, separation * 0.62))
+            var position = source + step * choice.1
+            position.y = actor.y
+            return (position, choice.1)
+        }
+        return (actor, reference ?? SIMD3(0, 0, -1))
+    }
+
     static func resolve(in cast: inout [JSONValue], set: CatalogSetInfo, locked: Set<String>) {
         let spots = set.spots ?? []
         let width = max(0.28, (set.size?.first ?? 16) / 2 - 0.25)
@@ -170,7 +214,20 @@ enum SceneLayoutBlocking {
         }
         for index in cast.indices {
             guard var member = cast[index].objectValue, let from = position(member["at"], in: spots) else { continue }
-            if let pursuer = member["flees_from"]?.stringValue, let other = indexes[pursuer],
+            if let peer = member["leaving_from"]?.stringValue.flatMap({ indexes[$0] }),
+               let source = position(cast[peer]["at"], in: spots) {
+                if byFollower.values.contains(index), let yaw = member["facing"]?["yaw"]?.doubleValue {
+                    member["facing"] = .object(["yaw": .double(yaw)])
+                } else {
+                    let (point, heading) = departurePlacement(from: source, actor: from, set: set)
+                    if canMove(member) { member["at"] = at(point) }
+                    member["facing"] = facing(heading)
+                }
+            } else if member["leaving_from"] == .string("set") {
+                let (point, heading) = departurePlacement(from: .zero, actor: from, set: set)
+                if canMove(member) { member["at"] = at(point) }
+                member["facing"] = facing(heading)
+            } else if let pursuer = member["flees_from"]?.stringValue, let other = indexes[pursuer],
                let source = position(cast[other]["at"], in: spots),
                let away = direction(from: source, to: from)
                    ?? target(cast[index]).flatMap({ direction(from: source, to: $0) }) ?? direction(from: source, to: .zero) {

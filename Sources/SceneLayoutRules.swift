@@ -306,7 +306,7 @@ enum SceneLayoutRules {
                 var independent: (index: Int, range: Range<String.Index>)?
                 for next in mainNames.dropFirst() where next.range.lowerBound >= end {
                     let between = String(main[end..<next.range.lowerBound])
-                    if matches(#"^\s*(?:\([^()]*\)\s*)?,?\s*and\s+(?:the\s+)?$"#, between),
+                    if matches(#"^\s*(?:\([^()]*\)\s*)?(?:,\s*(?:and\s+)?|and\s+)(?:the\s+)?$"#, between),
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound

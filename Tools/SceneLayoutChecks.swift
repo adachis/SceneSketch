@@ -291,6 +291,50 @@ enum SceneLayoutChecks {
                    hypot(runnerPosition?.x ?? 0, runnerPosition?.z ?? 0) > 2,
                    "Follow spacing and shared facing, fleeing separation, and stationary leader position")
 
+        var departure = [
+            actor("observer", .zero, ["facing": .object(["toward": .string("traveler")])]),
+            actor("traveler", SIMD3(0.15, 0, 0), ["leaving_from": .string("observer")]),
+        ]
+        SceneLayoutBlocking.resolve(in: &departure, set: trail, locked: ["observer"])
+        let traveled = SceneLayoutBlocking.position(departure[1]["at"], in: trail.spots ?? [])
+        try expect(traveled.map { hypot($0.x, $0.z) >= 0.9 } == true
+                   && departure[1]["facing"]?["yaw"]?.doubleValue != nil
+                   && departure[0]["at"] == SceneLayoutBlocking.at(.zero)
+                   && departure[0]["facing"]?["toward"] == .string("traveler"),
+                   "A departing actor separates and turns outward while the observer keeps position and eyeline")
+
+        guard let bedroom = catalog.set(for: "set.bedroom_small") else { throw SceneLayoutError.unavailableCatalog }
+        let seatedActor = StoryEntity(kind: .character, name: "Casey", description: "")
+        var continuity = StoryboardDocument()
+        continuity.entities = [seatedActor]
+        continuity.scenes[0].title = "INT. SMALL BEDROOM"
+        let seatedID = seatedActor.id.uuidString.lowercased()
+        continuity.frames[0].setAutomaticScene3D(.object([
+            "set": .object(["id": .string(bedroom.id)]),
+            "cast": .array([.object([
+                "id": .string(seatedID), "pose": .string("pose.lie_floor_back"),
+                "at": .object(["spot": .string("bed_1")]),
+            ])]),
+        ]), shotSize: .medium)
+        for action in ["Casey sits up.", "Casey turns toward the window.", "Casey gets up."] {
+            var next = continuity.frames[0].duplicated()
+            next.scene3D = nil
+            next.description = action
+            continuity.frames.append(next)
+        }
+        let checking = Array(continuity.frames.dropFirst().map(\.id))
+        let blockedContinuity = try await SceneLayout(catalog: catalog, model: TestChooser()).run(
+            continuity, ids: Set(checking),
+            castByFrame: Dictionary(uniqueKeysWithValues: checking.map { ($0, Set([seatedActor.id])) }))
+        let sequence = checking.compactMap { blockedContinuity.shots[$0]?.scene["cast"]?.arrayValue?.first }
+        try expect(sequence.count == 3
+                   && sequence[0]["pose"] == .string("pose.sit_bed_edge")
+                   && sequence[0]["at"]?["spot"] == .string("bed_1")
+                   && sequence[1]["at"] == sequence[0]["at"]
+                   && sequence[1]["pose"]?.stringValue.flatMap { id in catalog.poses.first(where: { $0.id == id })?.layoutPosture } == .sitting
+                   && sequence[2]["pose"]?.stringValue.flatMap { id in catalog.poses.first(where: { $0.id == id })?.layoutPosture } == .standing,
+                   "Sitting up in bed, turning without relocation, and getting up preserve continuity")
+
         let exact = SceneLayoutRules.setCandidates(heading: "INT. LIVING ROOM", location: "", catalog: catalog)
         let unknown = SceneLayoutRules.setCandidates(heading: "EXT. UNKNOWN", location: "", catalog: catalog)
         let exteriorView = SceneLayoutRules.setCandidates(heading: "EXT. JUNE'S CAR", location: "", catalog: catalog)

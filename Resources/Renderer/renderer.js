@@ -211,6 +211,7 @@ export function resolveCamera(scene, options = {}) {
         ...resolveCameraSpec(sceneCopy, store.sets, rawCam?.shot || sceneCopy.shot_type, sceneCopy.focus),
         ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
         ...(rawCam?.pinned ? { pinned: true } : {}),
+        ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
         ...(rawCam?.frame_action ? { frame_action: true } : {}),
       };
   const castMap = buildSyncCastMap(sceneCopy, setSpec, []);
@@ -475,6 +476,7 @@ export async function render(sceneInput, options = {}) {
         ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
         ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
         ...(rawCam?.pinned ? { pinned: true } : {}),
+        ...(rawCam?.geometry_clearance ? { geometry_clearance: true } : {}),
         ...(rawCam?.frame_action ? { frame_action: true } : {}),
       };
   const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });

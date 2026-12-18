@@ -103,23 +103,31 @@ enum SceneLayoutModel {
                               groups: [LayoutQuestionGroup]) async throws -> [[String]] {
         try await container.perform { model in
             let letters = try optionTokens(model)
-            var firstPrompts: [[Int]] = []
             let slots = groups.map(\.activeSlots)
             let contexts = groups.map { scene + "\n" + $0.context }
-            if groups.count > 1, slots.allSatisfy({ ($0.first?.options.count ?? 0) > 1 }) {
-                for (context, questions) in zip(contexts, slots) {
+            var firstPrompts = [[Int]?](repeating: nil, count: groups.count)
+            for index in groups.indices {
+                var fixed: [String: String] = [:]
+                for slot in slots[index] {
                     try Task.checkCancellation()
-                    guard let first = questions.first else { throw SceneLayoutError.invalidChoices }
-                    let prepared = try await prepareQuestion(model: model,
-                                                             question: question(first, options: first.options),
-                                                             context: context)
-                    firstPrompts.append(prepared.text.tokens.asArray(Int.self))
+                    let options = slot.options(after: fixed)
+                    if options.count == 1 {
+                        fixed[slot.name] = options[0]
+                        continue
+                    }
+                    guard !options.isEmpty else { throw SceneLayoutError.invalidChoices }
+                    let prepared = try await prepareQuestion(model: model, question: question(slot, options: options),
+                                                             context: contexts[index])
+                    firstPrompts[index] = prepared.text.tokens.asArray(Int.self)
+                    break
                 }
             }
-            // Fork the shared script prefix so each character keeps a separate conversation.
+
+            // Fork shared prefill even when some actors have fixed first answers or need no inference.
+            let prompts = firstPrompts.compactMap { $0 }
             let prefix: PromptPrefix?
-            if let first = firstPrompts.first {
-                let length = firstPrompts.dropFirst().reduce(first.count - 1) { current, prompt in
+            if prompts.count > 1, let first = prompts.first {
+                let length = prompts.dropFirst().reduce(first.count - 1) { current, prompt in
                     zip(first.prefix(current), prompt.dropLast()).prefix { $0 == $1 }.count
                 }
                 if length > 0 {
@@ -137,9 +145,9 @@ enum SceneLayoutModel {
 
             var selections: [[String]] = []
             for index in groups.indices {
-                let initial = firstPrompts.isEmpty ? nil : firstPrompts[index]
+                let initial = firstPrompts[index]
                 let values = try await chooseInSequence(model: model, context: contexts[index], slots: slots[index],
-                                                        letters: letters, prefix: prefix, firstPrompt: initial)
+                                                        letters: letters, prefix: initial == nil ? nil : prefix, firstPrompt: initial)
                 selections.append(values)
             }
             return selections
