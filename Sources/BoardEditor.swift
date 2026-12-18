@@ -48,6 +48,9 @@ struct BoardEditor: View {
     @State private var draft: ScreenplayDraft?
     @State private var importDescription: ImportDescription
     @State private var previews: Scene3DPreviewScheduler
+    @State private var layoutTask: Task<Void, Never>?
+    @State private var layoutProgress: ImportDescription.Progress?
+    @State private var pendingLayout = Set<UUID>()
     @State private var showExport = false
     @State private var printTask: Task<Void, Never>?
     @State private var printWarning: String?
@@ -101,6 +104,11 @@ struct BoardEditor: View {
                     Button(L("Export selected image…"), action: exportImage).disabled(selectedIndex.map { !canExportImage(document.frames[$0]) } ?? true)
                     Button(L("Export 3D scene…"), action: exportScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
                     Divider()
+                    Button(L("Lay out 3D scenes")) { requestLayout(ids: Set(document.frames.map(\.id))) }
+                        .disabled(layoutTask != nil || document.frames.isEmpty)
+                    Button(L("Lay out again")) {
+                        if let selectedID { requestLayout(ids: [selectedID], replaceEdited: selectedID) }
+                    }.disabled(layoutTask != nil || selectedID == nil)
                     Button(L("Attach 3D scene…")) { importingScene3D = true }.disabled(selectedIndex == nil)
                     Button(L("Remove 3D scene"), role: .destructive, action: removeScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
                     Divider()
@@ -116,6 +124,8 @@ struct BoardEditor: View {
         }
         .onDisappear {
             importDescription.cancel()
+            layoutTask?.cancel()
+            pendingLayout.removeAll()
             previews.cancelAll()
             printTask?.cancel()
             recoveryTask?.cancel()
@@ -165,9 +175,12 @@ struct BoardEditor: View {
                 let (updated, imported) = approved.incorporating(into: document)
                 document = updated; selectedID = document.frames.last?.id; sceneID = document.scenes.last?.id
                 if describe {
-                    importDescription.enqueue(imported, document: trackedDocument, undoManager: undoManager, service: renderService)
+                    importDescription.enqueue(imported, document: trackedDocument, undoManager: undoManager, service: renderService) { ids in
+                        if models.catalog3DInstalled { requestLayout(ids: ids, automatic: true) }
+                    }
                 } else {
                     Task { await renderService.releaseUnusedEnrichment() }
+                    if models.catalog3DInstalled { requestLayout(ids: Set(imported.frames.map(\.id)), automatic: true) }
                 }
                 status = L("Imported scenes: %@. Shots: %@.", String(approved.scenes.count), String(approved.frames.count))
             }
@@ -210,6 +223,10 @@ struct BoardEditor: View {
                                     Spacer(minLength: 0)
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
                                 }.padding(.vertical, 4).tag(frame.id)
+                                    .contextMenu {
+                                        Button(L("Lay out again")) { requestLayout(ids: [frame.id], replaceEdited: frame.id) }
+                                            .disabled(layoutTask != nil)
+                                    }
                             }
                             .onMove { source, destination in moveFrames(sceneID: scene.id, source: source, destination: destination) }
                         } header: {
@@ -254,7 +271,8 @@ struct BoardEditor: View {
     private func schedulePreviews() {
         guard models.catalog3DInstalled, !models.isWorking else { return }
         for frame in storedDocument.frames
-        where storedDocument.isImageStale(for: frame) || (frame.id == selectedID && frame.image == nil) {
+        where storedDocument.isImageStale(for: frame) ||
+            ((frame.id == selectedID || frame.scene3DOrigin == .automatic) && frame.image == nil && cachedPreview(for: frame) == nil) {
             guard let scene = storedDocument.resolvedScene3D(for: frame) else { continue }
             previews.schedule(frameID: frame.id, resolvedScene: scene, onImage: acceptPreview)
         }
@@ -275,7 +293,7 @@ struct BoardEditor: View {
     }
 
     @ViewBuilder private var boardStatus: some View {
-        if importDescription.progress != nil || importDescription.failure != nil || printTask != nil ||
+        if layoutProgress != nil || importDescription.progress != nil || importDescription.failure != nil || printTask != nil ||
             printWarning != nil || (selectedIndex == nil && !status.isEmpty) {
             VStack(alignment: .leading, spacing: 8) {
                 if printTask != nil {
@@ -297,6 +315,18 @@ struct BoardEditor: View {
                 }
                 if selectedIndex == nil && !status.isEmpty {
                     Text(status).font(.callout).foregroundStyle(.secondary)
+                }
+                if let progress = layoutProgress {
+                    HStack(spacing: 12) {
+                        ProgressView(value: Double(progress.current - 1), total: Double(progress.total))
+                            .accessibilityLabel(L("3D layout progress"))
+                            .frame(width: 100)
+                        Text(progress.paused ? L("Waiting to lay out 3D scenes…")
+                             : L("Laying out shot %@ of %@…", String(progress.current), String(progress.total)))
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer(minLength: 8)
+                        Button(L("Cancel layout")) { pendingLayout.removeAll(); layoutTask?.cancel() }
+                    }
                 }
                 if let progress = importDescription.progress {
                     HStack(spacing: 12) {
@@ -463,6 +493,49 @@ struct BoardEditor: View {
         guard let frameID = selectedID else { return }
         DocumentEditing.setScene3D(nil, for: frameID, in: trackedDocument, undoManager: undoManager)
         status = L("3D scene removed.")
+    }
+
+    private func requestLayout(ids: Set<UUID>, replaceEdited: UUID? = nil, automatic: Bool = false) {
+        guard !ids.isEmpty else { return }
+        guard models.catalog3DInstalled else {
+            if !automatic { showSetup = true }
+            return
+        }
+        guard ShotEnricher.isModelAvailable else {
+            if !automatic { showSetup = true }
+            return
+        }
+        if layoutTask != nil {
+            if automatic { pendingLayout.formUnion(ids) }
+            return
+        }
+        let snapshot = document
+        let count = snapshot.frames.filter {
+            ids.contains($0.id) && ($0.scene3D == nil || $0.scene3DOrigin == .automatic || $0.id == replaceEdited)
+        }.count
+        guard count > 0 else { return }
+        let catalog = Scene3DCatalogStore.shared.current()
+        layoutProgress = .init(current: 1, total: count, paused: true)
+        layoutTask = Task {
+            defer {
+                layoutProgress = nil
+                layoutTask = nil
+                let pending = pendingLayout
+                pendingLayout.removeAll()
+                if !Task.isCancelled { requestLayout(ids: pending, automatic: true) }
+            }
+            do {
+                let layout = try await renderService.layoutScenes(in: snapshot, catalog: catalog, ids: ids, replaceEdited: replaceEdited) { current, total in
+                    layoutProgress = .init(current: current, total: total, paused: false)
+                }
+                try Task.checkCancellation()
+                DocumentEditing.applyLayout(layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited)
+            } catch is CancellationError {
+                return
+            } catch {
+                errorMessage = L("The 3D scenes couldn’t be laid out.")
+            }
+        }
     }
 
     private func generate(ids: [UUID]) {

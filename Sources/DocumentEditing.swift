@@ -32,6 +32,46 @@ enum DocumentEditing {
         restore(next, to: binding, undoManager: undoManager, name: name)
     }
 
+    @discardableResult
+    static func applyLayout(
+        _ layout: SceneLayoutResult, from snapshot: StoryboardDocument, to binding: Binding<StoryboardDocument>,
+        undoManager: UndoManager?, replaceEdited: UUID? = nil
+    ) -> Bool {
+        guard !Task.isCancelled else { return false }
+        var next = binding.wrappedValue
+        guard next.production.period == snapshot.production.period else { return false }
+        let original = Dictionary(snapshot.frames.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let currentScenes = Dictionary(next.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let originalScenes = Dictionary(snapshot.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let currentIDs = Set(next.entities.map(\.id))
+        let originalIDs = Set(snapshot.entities.map(\.id))
+        var usedLooks = Set<UUID>()
+        var applied = false
+        for index in next.frames.indices {
+            let frame = next.frames[index]
+            guard let update = layout.shots[frame.id], let old = original[frame.id],
+                  frame.scene3D == old.scene3D, frame.scene3DOrigin == old.scene3DOrigin,
+                  frame.description == old.description, frame.sourceText == old.sourceText,
+                  frame.sceneID == old.sceneID, frame.layoutShotSize == old.layoutShotSize,
+                  frame.sceneID.map({ currentScenes[$0] == originalScenes[$0] }) ?? true,
+                  frame.scene3D == nil || frame.scene3DOrigin == .automatic || frame.id == replaceEdited
+            else { continue }
+            let cast = Scene3DHelper.castIDs(in: update.scene)
+            let knownCast = cast.intersection(originalIDs)
+            guard knownCast.isSubset(of: currentIDs) else { continue }
+            next.frames[index].setAutomaticScene3D(update.scene, shotSize: update.size)
+            usedLooks.formUnion(knownCast)
+            applied = true
+        }
+        guard applied else { return false }
+        for id in usedLooks where next.characterLooks[id] == nil {
+            next.characterLooks[id] = layout.looks[id]
+        }
+        apply(next, to: binding, undoManager: undoManager,
+              name: replaceEdited == nil ? L("Lay out 3D scenes") : L("Lay out again"))
+        return true
+    }
+
     static func setScene3D(_ scene3D: JSONValue?, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {
         var next = binding.wrappedValue
         guard let index = next.frames.firstIndex(where: { $0.id == id }) else { return }

@@ -421,6 +421,34 @@ actor RenderService {
                                  enrichedShots: counts.enriched, fallbackShots: counts.fallback, peakMemoryBytes: peak)
     }
 
+    func layoutScenes(
+        in document: StoryboardDocument, catalog: Scene3DCatalog, ids: Set<UUID>, replaceEdited: UUID? = nil,
+        forceFallback: Bool = false, scratchpad: Bool = false,
+        progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> SceneLayoutResult {
+        try await withModelSlot(afterRenderBatch: true) {
+            try await withModelJob {
+                let session = try await languageSession(forceFallback: forceFallback)
+                guard let chooser = session as? any SceneLayoutChoosing else {
+                    await unloadEnrichment()
+                    throw SceneLayoutError.invalidChoices
+                }
+                let outcome: Result<SceneLayoutResult, Error>
+                do {
+                    let engine = SceneLayout(catalog: catalog, model: chooser, scratchpad: scratchpad)
+                    outcome = .success(try await engine.run(document, ids: ids, replaceEdited: replaceEdited) { current, total in
+                        await progress(current, total)
+                    })
+                } catch {
+                    outcome = .failure(error)
+                }
+                await unloadEnrichment()
+                try Task.checkCancellation()
+                return try outcome.get()
+            }
+        }
+    }
+
     nonisolated static func modelDirectory() throws -> URL {
         let directory = try ModelPaths.root()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
