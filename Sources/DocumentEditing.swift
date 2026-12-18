@@ -7,15 +7,23 @@ enum DocumentEditing {
         let previous = binding.wrappedValue
         guard previous != proposed else { return }
         var next = proposed
-        for index in next.frames.indices where next.frames[index].approved {
+        let oldFrames = Dictionary(previous.frames.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let looksChanged = previous.characterLooks != next.characterLooks
+        for index in next.frames.indices {
             let frame = next.frames[index]
-            guard let old = previous.frames.first(where: { $0.id == frame.id }), old.approved else { continue }
+            guard let old = oldFrames[frame.id] else { continue }
+            let scene3DChanged = old.scene3D != frame.scene3D ||
+                (looksChanged && previous.resolvedScene3D(for: old) != next.resolvedScene3D(for: frame))
+            if scene3DChanged {
+                next.frames[index].needsScenePreview = frame.scene3D != nil && frame.canAccept3DPreview
+            }
+            guard frame.approved, old.approved else { continue }
             var linked = Set(EntityTokens.mentioned(frame.description, entities: next.entities).map(\.id))
             if let location = next.scenes.first(where: { $0.id == frame.sceneID })?.locationID { linked.insert(location) }
             let sceneChanged = previous.scenes.first(where: { $0.id == old.sceneID }) != next.scenes.first(where: { $0.id == frame.sceneID })
             if old.description != frame.description || old.shot != frame.shot || old.referenceIDs != frame.referenceIDs ||
                 old.selectedReferenceIDs != frame.selectedReferenceIDs || old.imageRevision != frame.imageRevision ||
-                old.scene3D != frame.scene3D || previous.resolvedScene3D(for: old) != next.resolvedScene3D(for: frame) || sceneChanged ||
+                scene3DChanged || sceneChanged ||
                 previous.entities.filter({ linked.contains($0.id) }) != next.entities.filter({ linked.contains($0.id) }) {
                 next.frames[index].approved = false
             }
@@ -26,7 +34,6 @@ enum DocumentEditing {
     static func setScene3D(_ scene3D: JSONValue?, for id: UUID, in binding: Binding<StoryboardDocument>, undoManager: UndoManager?) {
         var next = binding.wrappedValue
         guard let index = next.frames.firstIndex(where: { $0.id == id }) else { return }
-        guard next.frames[index].scene3D != scene3D else { return }
         next.frames[index].scene3D = scene3D
         let actionName = scene3D == nil ? L("Remove 3D scene") : L("Attach 3D scene")
         apply(next, to: binding, undoManager: undoManager, name: actionName)

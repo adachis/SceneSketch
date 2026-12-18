@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,53 +8,94 @@ private enum FrameViewMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct Scene3DPreviewKey: Equatable {
+    let frameID: UUID
+    let fingerprint: SHA256.Digest
+
+    init?(frameID: UUID, scene: JSONValue) {
+        guard let data = try? scene.encodedData(sortedKeys: true) else { return nil }
+        self.frameID = frameID
+        fingerprint = SHA256.hash(data: data)
+    }
+}
+
 @MainActor
 @Observable
 final class Scene3DPreviewScheduler {
-    private var pending: [UUID: JSONValue] = [:]
-    private var workerTask: Task<Void, Never>?
-    private var workerToken = UUID()
-    private var lastRenderTime: ContinuousClock.Instant?
+    private struct Request {
+        let key: Scene3DPreviewKey
+        let scene: JSONValue
+    }
+
+    private struct Preview {
+        let key: Scene3DPreviewKey
+        let image: Data
+    }
+
+    private var previews: [UUID: Preview] = [:]
+    @ObservationIgnored private var pending: [UUID: Request] = [:]
+    @ObservationIgnored private var active: Scene3DPreviewKey?
+    @ObservationIgnored private var workerTask: Task<Void, Never>?
+    @ObservationIgnored private var workerToken = UUID()
+    @ObservationIgnored private var lastRenderTime: ContinuousClock.Instant?
     private let clock = ContinuousClock()
     private let renderService: RenderService
 
     init(renderService: RenderService = .shared) { self.renderService = renderService }
 
-    func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (UUID, Data) -> Void) {
-        pending[frameID] = resolvedScene
+    func image(for key: Scene3DPreviewKey) -> Data? {
+        guard let preview = previews[key.frameID], preview.key == key else { return nil }
+        return preview.image
+    }
+
+    func store(_ image: Data, for key: Scene3DPreviewKey) {
+        previews[key.frameID] = Preview(key: key, image: image)
+    }
+
+    func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void) {
+        guard let key = Scene3DPreviewKey(frameID: frameID, scene: resolvedScene) else { return }
+        if let image = image(for: key) {
+            pending.removeValue(forKey: frameID)
+            onImage(key, image)
+            return
+        }
+        if active == key {
+            pending.removeValue(forKey: frameID)
+            return
+        }
+        pending[frameID] = Request(key: key, scene: resolvedScene)
         guard workerTask == nil else { return }
+
         let token = UUID()
         workerToken = token
         workerTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if self.workerToken == token {
+                    self.active = nil
                     self.workerTask = nil
                 }
             }
             while !self.pending.isEmpty {
-                if Task.isCancelled { return }
-                // Coalesce rapid edits and render at most twice a second (500 ms interval).
-                if let last = self.lastRenderTime {
-                    let elapsed = last.duration(to: self.clock.now)
-                    let minGap = Duration.milliseconds(500)
-                    if elapsed < minGap {
-                        try? await Task.sleep(for: minGap - elapsed)
-                    }
-                }
-                if Task.isCancelled { return }
-                guard let nextID = self.pending.keys.first,
-                      let nextScene = self.pending.removeValue(forKey: nextID) else {
-                    continue
-                }
                 do {
-                    let png = try await self.renderService.render3DPreview(scene3D: nextScene)
-                    self.lastRenderTime = self.clock.now
-                    if !Task.isCancelled {
-                        onImage(nextID, png)
+                    try Task.checkCancellation()
+                    // Coalesce rapid edits and render at most twice a second.
+                    if let last = self.lastRenderTime {
+                        let remaining = Duration.milliseconds(500) - last.duration(to: self.clock.now)
+                        if remaining > .zero { try await Task.sleep(for: remaining) }
                     }
+                    guard let id = self.pending.keys.first,
+                          let request = self.pending.removeValue(forKey: id) else { continue }
+                    self.active = request.key
+                    let png = try await self.renderService.render3DPreview(scene3D: request.scene)
+                    try Task.checkCancellation()
+                    self.lastRenderTime = self.clock.now
+                    self.active = nil
+                    onImage(request.key, png)
+                } catch is CancellationError {
+                    return
                 } catch {
-                    // Ignore transient cancellation or busy errors during editing.
+                    self.active = nil
                 }
             }
         }
@@ -61,6 +103,7 @@ final class Scene3DPreviewScheduler {
 
     func cancelAll() {
         pending.removeAll()
+        active = nil
         workerToken = UUID()
         workerTask?.cancel()
         workerTask = nil
@@ -74,9 +117,8 @@ struct FrameEditor: View {
     let status: String
     @Binding var showHistory: Bool
     let generate: () -> Void
-    var onPreviewImage: @MainActor (UUID, Data) -> Void = { _, _ in }
     var catalogInstalledOverride: Bool? = nil
-    var renderService: RenderService = .shared
+    var previewImage: Data? = nil
 
     @State private var insertion: UUID?
     @State private var showReferences = false
@@ -90,30 +132,12 @@ struct FrameEditor: View {
     @State private var diagnostics: Scene3DDiagnostics?
     @State private var models = ModelManager.shared
     @State private var activity = RuntimeActivity.shared
-    @State private var previewScheduler: Scene3DPreviewScheduler?
-    @State private var observedFrameID: UUID?
-    @State private var observedSceneKey: String?
-    @State private var observedLooksKey: String?
-    @State private var observedLooks: [UUID: JSONValue] = [:]
-
     private var index: Int? { document.frames.firstIndex { $0.id == frameID } }
     private var context: StoryContext? { index.flatMap { try? StoryContext(frame: document.frames[$0], document: document) } }
 
     private var resolvedScene: JSONValue? {
         guard let index else { return nil }
         return document.resolvedScene3D(for: document.frames[index])
-    }
-
-    private var resolvedSceneKey: String? {
-        guard let resolvedScene,
-              let data = try? resolvedScene.encodedData(sortedKeys: true) else { return nil }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    private var looksKey: String {
-        let obj: [String: JSONValue] = Dictionary(document.characterLooks.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { _, last in last })
-        guard let data = try? JSONValue.object(obj).encodedData(sortedKeys: true) else { return "" }
-        return String(decoding: data, as: UTF8.self)
     }
 
     private var blockingMessages: [String] {
@@ -134,7 +158,7 @@ struct FrameEditor: View {
                     } else if catalogReady {
                         setupStage(frame: frame)
                     } else {
-                        FrameImage(data: frame.image)
+                        FrameImage(data: frame.image ?? previewImage)
                             .padding(24)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -156,7 +180,7 @@ struct FrameEditor: View {
                         HStack {
                             Toggle(L("Approved"), isOn: $document.frames[index].approved)
                                 .toggleStyle(.checkbox)
-                                .disabled(document.frames[index].image == nil)
+                                .disabled(frame.image == nil || frame.needsScenePreview)
                             Spacer()
                             Button(L("History…")) { showHistory = true }
                                 .disabled(document.frames[index].image == nil)
@@ -253,62 +277,10 @@ struct FrameEditor: View {
                 .frame(minWidth: 310, idealWidth: 350, maxWidth: 400)
                 .disabled(busy)
             }
-            .onAppear {
-                if previewScheduler == nil { previewScheduler = Scene3DPreviewScheduler(renderService: renderService) }
-                observedFrameID = frameID
-                observedSceneKey = resolvedSceneKey
-                observedLooksKey = looksKey
-                observedLooks = document.characterLooks
-                if catalogReady, frame.image == nil, let resolvedScene {
-                    previewScheduler?.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
-                }
-            }
-            .onDisappear {
-                previewScheduler?.cancelAll()
-            }
-            .onChange(of: frameID) { _, newID in
-                observedFrameID = newID
-                observedSceneKey = resolvedSceneKey
-                observedLooksKey = looksKey
-                observedLooks = document.characterLooks
+            .onChange(of: frameID) {
                 selectedItemID = nil
                 diagnostics = nil
                 viewMode = .scene3D
-                if catalogReady, let idx = document.frames.firstIndex(where: { $0.id == newID }),
-                   document.frames[idx].image == nil,
-                   let resolved = document.resolvedScene3D(for: document.frames[idx]) {
-                    previewScheduler?.schedule(frameID: newID, resolvedScene: resolved, onImage: onPreviewImage)
-                }
-            }
-            .onChange(of: resolvedSceneKey) { _, newKey in
-                guard observedFrameID == frameID else { return }
-                if observedSceneKey != newKey, let newKey, let resolvedScene {
-                    observedSceneKey = newKey
-                    if catalogReady, document.frames[index].canAccept3DPreview {
-                        previewScheduler?.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
-                    }
-                } else {
-                    observedSceneKey = newKey
-                }
-            }
-            .onChange(of: looksKey) { _, newLooksKey in
-                guard observedLooksKey != newLooksKey else { return }
-                observedLooksKey = newLooksKey
-                let previousLooks = observedLooks
-                let currentLooks = document.characterLooks
-                observedLooks = currentLooks
-                guard catalogReady else { return }
-                let affected = Scene3DHelper.framesAffectedByLookChange(
-                    previousLooks: previousLooks,
-                    currentLooks: currentLooks,
-                    frames: document.frames,
-                    excluding: frameID
-                )
-                for other in affected {
-                    if let resolved = document.resolvedScene3D(for: other) {
-                        previewScheduler?.schedule(frameID: other.id, resolvedScene: resolved, onImage: onPreviewImage)
-                    }
-                }
             }
             .sheet(isPresented: $showHistory) { RenderHistoryView(document: $document, frameID: frameID) }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
@@ -381,7 +353,7 @@ struct FrameEditor: View {
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                FrameImage(data: frame.image)
+                FrameImage(data: frame.image ?? previewImage)
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -405,7 +377,7 @@ struct FrameEditor: View {
     private func setupStage(frame: StoryboardFrame) -> some View {
         if frame.image != nil {
             VStack(spacing: 12) {
-                FrameImage(data: frame.image)
+                FrameImage(data: frame.image ?? previewImage)
                 Button(L("Set up 3D scene")) {
                     setupScene3D()
                 }

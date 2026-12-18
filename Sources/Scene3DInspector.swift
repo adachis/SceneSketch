@@ -11,22 +11,19 @@ struct Scene3DInspector: View {
     @State private var expandedLookIDs: Set<String>
     @State private var draftLens: Double?
     @State private var lensCommitTask: Task<Void, Never>?
-    private let onRemoveCastMember: (@MainActor (JSONValue, String) async -> JSONValue?)?
 
     init(
         document: Binding<StoryboardDocument>,
         frameIndex: Int,
         selectedItemID: Binding<String?>,
         catalog: Scene3DCatalog,
-        initialExpandedLookIDs: Set<String> = [],
-        onRemoveCastMember: (@MainActor (JSONValue, String) async -> JSONValue?)? = nil
+        initialExpandedLookIDs: Set<String> = []
     ) {
         _document = document
         self.frameIndex = frameIndex
         _selectedItemID = selectedItemID
         self.catalog = catalog
         _expandedLookIDs = State(initialValue: initialExpandedLookIDs)
-        self.onRemoveCastMember = onRemoveCastMember
     }
 
     private var frame: StoryboardFrame {
@@ -135,7 +132,7 @@ struct Scene3DInspector: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    removeCastMember(at: index, id: id)
+                    removeCastMember(id: id)
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -631,38 +628,16 @@ struct Scene3DInspector: View {
         selectedItemID = idStr
     }
 
-    func removeCastMember(at index: Int, id: String) {
-        guard let currentScene = frame.scene3D else { return }
-        let targetFrameID = frame.id
-        if selectedItemID == id {
-            selectedItemID = nil
-        }
-        expandedLookIDs.remove(id)
-        if let onRemoveCastMember {
-            Task { @MainActor in
-                let updated = await onRemoveCastMember(currentScene, id)
-                    ?? Scene3DHelper.removeCastMember(id, from: currentScene)
-                var nextDoc = document
-                guard let targetIndex = nextDoc.frames.firstIndex(where: { $0.id == targetFrameID }) else { return }
-                nextDoc.frames[targetIndex].scene3D = updated
-                document = nextDoc
-            }
-            return
-        }
-        if let host = SceneEditorHost.activeHost(for: targetFrameID), host.canEvaluateRenderer {
-            Task { @MainActor in
-                let updated = await host.removeCastMember(scene: currentScene, id: id)
-                    ?? Scene3DHelper.removeCastMember(id, from: currentScene)
-                var nextDoc = document
-                guard let targetIndex = nextDoc.frames.firstIndex(where: { $0.id == targetFrameID }) else { return }
-                nextDoc.frames[targetIndex].scene3D = updated
-                document = nextDoc
-            }
-            return
-        }
+    func removeCastMember(id: String) {
         updateScene { root in
             let updated = Scene3DHelper.removeCastMember(id, from: .object(root))
             root = updated.objectValue ?? root
+        }
+        if selectedItemID == id {
+            selectedItemID = nil
+        }
+        if expandedLookIDs.contains(id) {
+            expandedLookIDs.remove(id)
         }
     }
 

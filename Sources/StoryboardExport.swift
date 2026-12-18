@@ -60,6 +60,30 @@ struct ExportParticipant: Codable, Equatable, Sendable {
 }
 
 enum StoryboardExporter {
+    static func renderMissing3DImages(
+        document: StoryboardDocument, scenes: Set<UUID>, service: RenderService
+    ) async throws -> StoryboardDocument {
+        var snapshot = document
+        guard CatalogPaths.isInstalled() else { return snapshot }
+        for index in snapshot.frames.indices {
+            let frame = snapshot.frames[index]
+            guard frame.image == nil, let sceneID = frame.sceneID, scenes.contains(sceneID),
+                  let scene = document.resolvedScene3D(for: frame) else { continue }
+            try Task.checkCancellation()
+            snapshot.frames[index].updatePreviewImage(try await service.render3DPreview(scene3D: scene))
+        }
+        return snapshot
+    }
+
+    static func renderedPDF(
+        document: StoryboardDocument, scenes: Set<UUID>, options: StoryboardExportOptions, service: RenderService
+    ) async throws -> Data {
+        let snapshot = try await renderMissing3DImages(document: document, scenes: scenes, service: service)
+        let work = Task.detached(priority: .userInitiated) { try pdf(document: snapshot, scenes: scenes, options: options) }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+
     static func shots(document: StoryboardDocument, scenes: Set<UUID>, includeUnrendered: Bool = true) throws -> [ExportShot] {
         var result: [ExportShot] = []
         for (sceneIndex, scene) in document.scenes.enumerated() where scenes.contains(scene.id) {

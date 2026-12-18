@@ -206,7 +206,12 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var renderedShot: CameraShot?
     var renderedReferenceIDs: [UUID] = []
     var renderedKind: RenderKind?
-    var scene3D: JSONValue?
+    var scene3D: JSONValue? {
+        didSet { scene3D = scene3D.map(Scene3DHelper.canonicalizeCastIDs) }
+    }
+    // An undo snapshot can restore a scene edit while its preview is still pending.
+    // This flag is process-local and is deliberately omitted from CodingKeys.
+    var needsScenePreview = false
 
     var currentVersion: RenderVersion? {
         image.map { RenderVersion(id: imageRevision, createdAt: renderedAt, image: $0, prompt: renderedPrompt ?? "", seed: seed,
@@ -215,6 +220,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var versions: [RenderVersion] { (history + (currentVersion.map { [$0] } ?? [])).sorted { $0.createdAt > $1.createdAt } }
     mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID], renderKind: RenderKind? = nil) {
         if let currentVersion { history.append(currentVersion) }
+        needsScenePreview = false
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
     }
@@ -223,19 +229,21 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     }
     mutating func updatePreviewImage(_ image: Data) {
         guard canAccept3DPreview else { return }
+        needsScenePreview = false
         self.image = image; renderedPrompt = ""; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D
     }
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
         let selected = history.remove(at: index)
+        needsScenePreview = false
         if let currentVersion { history.append(currentVersion) }
         image = selected.image; renderedPrompt = selected.prompt; seed = selected.seed; imageRevision = selected.id
         renderedAt = selected.createdAt; renderedDescription = selected.description; renderedShot = selected.shot
         renderedReferenceIDs = selected.referenceIDs; renderedKind = selected.renderKind; approved = false
     }
     func duplicated() -> Self {
-        var copy = self; copy.id = UUID(); copy.title = L("%@ copy", title); copy.seed = UInt64.random(in: 1...UInt64(UInt32.max))
+        var copy = self; copy.needsScenePreview = false; copy.id = UUID(); copy.title = L("%@ copy", title); copy.seed = UInt64.random(in: 1...UInt64(UInt32.max))
         copy.image = nil; copy.history = []; copy.renderedPrompt = nil; copy.renderedDescription = nil
         copy.renderedShot = nil; copy.renderedReferenceIDs = []; copy.renderedKind = nil; copy.imageRevision = UUID(); copy.approved = false
         return copy
@@ -267,7 +275,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         renderedShot = try c.decodeIfPresent(CameraShot.self, forKey: .renderedShot)
         renderedReferenceIDs = try c.decodeIfPresent([UUID].self, forKey: .renderedReferenceIDs) ?? []
         renderedKind = try c.decodeIfPresent(RenderKind.self, forKey: .renderedKind)
-        scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D)
+        scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D).map(Scene3DHelper.canonicalizeCastIDs)
         guard Set(history.map(\.id)).count == history.count, !history.contains(where: { $0.id == imageRevision }) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }

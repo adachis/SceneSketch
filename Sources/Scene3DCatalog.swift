@@ -518,8 +518,30 @@ enum Scene3DHelper {
         }
     }
 
+    static func canonicalizeCastIDs(_ scene: JSONValue) -> JSONValue {
+        guard let cast = scene.objectValue?["cast"]?.arrayValue else { return scene }
+        let ids = Set(cast.compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
+        guard !ids.isEmpty else { return scene }
+
+        func canonicalize(_ value: JSONValue) -> JSONValue {
+            switch value {
+            case .string(let raw):
+                let idPart = raw.prefix(while: { $0 != "." })
+                guard let id = UUID(uuidString: String(idPart)), ids.contains(id) else { return value }
+                return .string(id.uuidString + raw.dropFirst(idPart.count))
+            case .array(let items):
+                return .array(items.map(canonicalize))
+            case .object(let object):
+                return .object(object.mapValues(canonicalize))
+            default:
+                return value
+            }
+        }
+        return canonicalize(scene)
+    }
+
     static func deduplicateIDs(in scene: JSONValue) -> JSONValue {
-        guard var root = scene.objectValue else { return scene }
+        guard var root = canonicalizeCastIDs(scene).objectValue else { return scene }
         if let castArr = root["cast"]?.arrayValue {
             root["cast"] = .array(deduplicateIDArray(castArr))
         }
@@ -551,6 +573,9 @@ enum Scene3DHelper {
 
     static func removeCastMember(_ id: String, from scene: JSONValue) -> JSONValue {
         guard var root = scene.objectValue else { return .object([:]) }
+        if let props = root["props"]?.arrayValue {
+            root["props"] = .array(props.filter { $0.objectValue != nil })
+        }
         let existingCast = root["cast"]?.arrayValue ?? []
         var remainingCast = existingCast.filter { item in
             guard let obj = item.objectValue else { return false }

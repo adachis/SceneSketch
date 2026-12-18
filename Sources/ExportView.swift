@@ -9,6 +9,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
 struct ExportView: View {
     @Binding var document: StoryboardDocument
+    private let renderService: RenderService
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<UUID>
     @State private var options: StoryboardExportOptions
@@ -20,7 +21,8 @@ struct ExportView: View {
     @State private var error = ""
     @State private var exportedURL: URL?
     @AppStorage("interfaceLanguage") private var interfaceLanguage = ""
-    init(document: Binding<StoryboardDocument>) {
+    init(document: Binding<StoryboardDocument>, renderService: RenderService = .shared) {
+        self.renderService = renderService
         _document = document
         _selected = State(initialValue: Set(document.wrappedValue.scenes.map(\.id)))
         var value = StoryboardExportOptions()
@@ -94,9 +96,8 @@ struct ExportView: View {
             guard format == .pdf, !paperChoice.isEmpty else { preparing = false; preview = nil; return }
             preparing = true; preview = nil; error = ""
             let snapshot = document, scenes = selected, settings = options
-            let work = Task.detached(priority: .userInitiated) { try StoryboardExporter.pdf(document: snapshot, scenes: scenes, options: settings) }
             do {
-                let data = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                let data = try await StoryboardExporter.renderedPDF(document: snapshot, scenes: scenes, options: settings, service: renderService)
                 try Task.checkCancellation(); preview = data; preparing = false
             } catch is CancellationError {} catch { self.error = error.localizedDescription; preparing = false }
         }
@@ -117,7 +118,8 @@ struct ExportView: View {
                 let target = folder; exporting = true; error = ""
                 Task {
                     do {
-                        try await Task.detached { try StoryboardExporter.bundle(document: snapshot, scenes: scenes, to: target, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps) }.value
+                        let rendered = try await StoryboardExporter.renderMissing3DImages(document: snapshot, scenes: scenes, service: renderService)
+                        try await Task.detached { try StoryboardExporter.bundle(document: rendered, scenes: scenes, to: target, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps) }.value
                         exportedURL = target
                     } catch { self.error = error.localizedDescription }
                     exporting = false
@@ -133,8 +135,10 @@ struct ExportView: View {
                 exporting = true; error = ""
                 Task {
                     do {
+                        let rendered = isPDF || includeUnrendered ? snapshot :
+                            try await StoryboardExporter.renderMissing3DImages(document: snapshot, scenes: scenes, service: renderService)
                         try await Task.detached {
-                            let data = try isPDF ? (pdfData ?? Data()) : StoryboardExporter.csv(document: snapshot, scenes: scenes, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps)
+                            let data = try isPDF ? (pdfData ?? Data()) : StoryboardExporter.csv(document: rendered, scenes: scenes, includeUnrendered: includeUnrendered, includeCharacters: includeCharacters, includeProps: includeProps)
                             try data.write(to: url, options: .atomic)
                         }.value
                         exportedURL = url
