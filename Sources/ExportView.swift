@@ -195,6 +195,14 @@ struct ProductionDetailsView: View {
                 TextField(L("Storyboard artist"), text: $details.artist)
                 TextField(L("Revision"), text: $details.revision)
                 TextField(L("Date"), text: $details.date)
+                Picker(L("Setting"), selection: Binding(
+                    get: { details.period ?? .modern },
+                    set: { details.period = $0 }
+                )) {
+                    ForEach(ProductionPeriod.allCases, id: \.self) { period in
+                        Text(period.label).tag(period)
+                    }
+                }
             }.formStyle(.grouped)
         }.frame(width: 550, height: 380)
     }

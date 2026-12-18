@@ -44,6 +44,9 @@ struct ScreenplayDraft: Identifiable, Sendable {
             importedSpeakers[frame.id] = precedingSpeakers[originalID]
         }
         if original.title == "Untitled story" || original.title == L("Untitled story") { result.title = title }
+        if result.production.period == nil {
+            result.production.period = .guess(from: scenes.map(\.sourceText).joined(separator: "\n"))
+        }
         let importedEntityIDs = Set(mapping.values)
         let imported = ScreenplayDraft(
             title: title,

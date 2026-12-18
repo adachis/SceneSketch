@@ -210,7 +210,15 @@ struct FrameEditor: View {
                         Picker(L("Scene"), selection: $document.frames[index].sceneID) {
                             ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) }
                         }
-                        Picker(L("Camera"), selection: $document.frames[index].shot) {
+                        Picker(L("Camera"), selection: Binding(
+                            get: { document.frames[index].shot },
+                            set: { size in
+                                var next = document
+                                next.frames[index].shot = size
+                                next.frames[index].hasExplicitShotSize = true
+                                document = next
+                            }
+                        )) {
                             ForEach(CameraShot.allCases) { Text(L($0.rawValue)).tag($0) }
                         }
                         HStack {

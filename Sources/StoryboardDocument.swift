@@ -11,12 +11,32 @@ enum CameraShot: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+enum ProductionPeriod: String, Codable, CaseIterable, Sendable {
+    case modern, period, fantasy
+
+    static func guess(from screenplay: String) -> Self {
+        let text = screenplay.lowercased()
+        if text.range(of: #"\b(?:cimmerian|dragon|sorcerer|tavern keeper|sword and sorcery)\b"#, options: .regularExpression) != nil { return .fantasy }
+        if text.range(of: #"\b(?:medieval|victorian|civil war|old west|1[4-9]\d{2})\b"#, options: .regularExpression) != nil { return .period }
+        return .modern
+    }
+
+    var label: String {
+        switch self {
+        case .modern: L("Modern")
+        case .period: L("Period")
+        case .fantasy: L("Fantasy")
+        }
+    }
+}
+
 struct ProductionDetails: Codable, Equatable, Sendable {
     var production = ""
     var director = ""
     var artist = ""
     var revision = ""
     var date = ""
+    var period: ProductionPeriod?
 }
 
 struct ShotDetails: Codable, Equatable, Sendable {
@@ -192,6 +212,10 @@ enum ShotFilter: String, CaseIterable, Identifiable {
     }
 }
 
+enum Scene3DOrigin: String, Codable, Sendable {
+    case automatic, userEdited
+}
+
 struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
     var title = L("Untitled frame")
@@ -215,7 +239,24 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var renderedKind: RenderKind?
     var renderedSceneFingerprint: Data?
     var scene3D: JSONValue? {
-        didSet { scene3D = scene3D.map(Scene3DHelper.canonicalizeCastIDs) }
+        didSet {
+            scene3D = scene3D.map(Scene3DHelper.canonicalizeCastIDs)
+            if oldValue != scene3D { scene3DOrigin = scene3D == nil ? nil : .userEdited }
+        }
+    }
+    var scene3DOrigin: Scene3DOrigin?
+    var hasExplicitShotSize: Bool?
+
+    var layoutShotSize: CameraShot? {
+        (hasExplicitShotSize ?? (shot != .wide)) ? shot : nil
+    }
+
+    mutating func setAutomaticScene3D(_ scene: JSONValue, shotSize: CameraShot) {
+        let existingSize = layoutShotSize
+        scene3D = scene
+        scene3DOrigin = .automatic
+        shot = existingSize ?? shotSize
+        hasExplicitShotSize = existingSize != nil
     }
     var currentVersion: RenderVersion? {
         image.map { RenderVersion(id: imageRevision, createdAt: renderedAt, image: $0, prompt: renderedPrompt ?? "", seed: seed,
@@ -253,7 +294,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         return copy
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, renderedSceneFingerprint, scene3D }
+    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, renderedSceneFingerprint, scene3D, scene3DOrigin, hasExplicitShotSize }
     init(title: String = L("Untitled frame"), description: String = "", shot: CameraShot = .wide, image: Data? = nil, sceneID: UUID? = nil) {
         self.title = title; self.description = description; self.shot = shot; self.image = image; self.sceneID = sceneID
     }
@@ -281,6 +322,8 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         renderedKind = try c.decodeIfPresent(RenderKind.self, forKey: .renderedKind)
         renderedSceneFingerprint = try c.decodeIfPresent(Data.self, forKey: .renderedSceneFingerprint)
         scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D).map(Scene3DHelper.canonicalizeCastIDs)
+        scene3DOrigin = try c.decodeIfPresent(Scene3DOrigin.self, forKey: .scene3DOrigin) ?? (scene3D == nil ? nil : .userEdited)
+        hasExplicitShotSize = try c.decodeIfPresent(Bool.self, forKey: .hasExplicitShotSize)
         guard Set(history.map(\.id)).count == history.count, !history.contains(where: { $0.id == imageRevision }) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }

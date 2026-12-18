@@ -225,6 +225,7 @@ struct Scene3DInspector: View {
             mutate(&nextLook)
             if let uuid {
                 nextDoc.characterLooks[uuid] = .object(nextLook)
+                nextDoc.frames[frameIndex].scene3DOrigin = .userEdited
             } else if var root = nextDoc.frames[frameIndex].scene3D?.objectValue,
                       var castArr = root["cast"]?.arrayValue,
                       let idx = castArr.firstIndex(where: { $0.objectValue?["id"]?.stringValue == id }),
@@ -770,6 +771,7 @@ struct Scene3DInspector: View {
     private func updateCameraShot(_ shot: CameraShot) {
         var nextDoc = document
         nextDoc.frames[frameIndex].shot = shot
+        nextDoc.frames[frameIndex].hasExplicitShotSize = true
         let root = nextDoc.frames[frameIndex].scene3D?.objectValue ?? [:]
         let updatedRoot = Self.applyingCameraShot(shot, to: root, castMembers: castMembers)
         nextDoc.frames[frameIndex].scene3D = .object(updatedRoot)

@@ -4,6 +4,7 @@ struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let kind: String?
     let sides: [String]?
+    var position: [Double]? = nil
 }
 
 struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
@@ -19,6 +20,12 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
     let group: String?
     let tags: [String]?
 
+    var layoutTags: [String] {
+        let modern = ["pose.talk_phone", "pose.hold_flashlight", "pose.lean_binoculars",
+                      "pose.look_binoculars", "pose.sit_drive", "pose.stand_hands_pockets"]
+        return (tags ?? []) + (modern.contains(id) ? ["modern_only"] : [])
+    }
+
     var displayName: String {
         Scene3DHelper.humanLabel(id, droppingPrefix: "pose.")
     }
@@ -29,6 +36,19 @@ struct CatalogPropInfo: Codable, Equatable, Identifiable, Sendable {
     let category: String?
     let holdable: String?
     let tags: [String]?
+
+    var placeOn: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, category, holdable, tags
+        case placeOn = "place_on"
+    }
+
+    var layoutTags: [String] {
+        let modern = #"^(?:laptop|radio|television.*|car_.*|streetlight|flashlight|binoculars|steering_wheel|smartphone|turntable|toaster|kitchen_coffee_machine|soda.*|cardboard_box.*|money_bills|whiskey_carton|medical_chart|blueprint)$"#
+        let name = String(id.dropFirst("prop.".count))
+        return (tags ?? []) + (SceneLayoutRules.matches(modern, name) ? ["modern_only"] : [])
+    }
 
     var isHoldable: Bool {
         holdable != nil && holdable != "none"
@@ -253,7 +273,9 @@ enum Scene3DHelper {
         let femaleHits = countRegex(#"(?i)\b(?:she|her|hers|woman|girl|lady|mother|mom|sister|daughter|wife|aunt|grandmother)\b"#, in: combined)
         let maleHits = countRegex(#"(?i)\b(?:he|him|his|man|boy|gentleman|guy|father|dad|brother|son|husband|uncle|grandfather)\b"#, in: combined)
         let sex: String
-        if beard != "none" {
+        if matchesRegex(#"(?i)\bfemale\b"#, in: entityText) {
+            sex = "female"
+        } else if matchesRegex(#"(?i)\bmale\b"#, in: entityText) || beard != "none" {
             sex = "male"
         } else if maleHits > femaleHits {
             sex = "male"
@@ -266,9 +288,9 @@ enum Scene3DHelper {
         let build: String
         if age <= 13 {
             build = "average"
-        } else if matchesRegex(#"(?i)\b(?:thin|slim|slender|lean|gaunt|slight)\b"#, in: combined) {
+        } else if matchesRegex(#"(?i)\b(?:thin|slim|slender|lean|gaunt|slight|gangly)\b"#, in: combined) {
             build = "thin"
-        } else if matchesRegex(#"(?i)\b(?:heavy|heavyset|stout|burly|stocky|large)\b"#, in: combined) {
+        } else if matchesRegex(#"(?i)\b(?:heavy|heavyset|stout|burly|stocky|large|hulking|muscular)\b"#, in: combined) {
             build = "heavy"
         } else {
             build = "average"
@@ -284,7 +306,7 @@ enum Scene3DHelper {
         else if matchesRegex(#"(?i)\bsilver\b"#, in: combined) { hairColor = "silver" }
         else if matchesRegex(#"(?i)\b(?:white\s+hair|white-haired)\b"#, in: combined) { hairColor = "white" }
         else if matchesRegex(#"(?i)\b(?:gray|grey)\b"#, in: combined) { hairColor = "gray" }
-        else if matchesRegex(#"(?i)\b(?:redhead|red\s+hair|red-haired)\b"#, in: combined) { hairColor = "red" }
+        else if matchesRegex(#"(?i)\b(?:redhead|red\s+hair|red-haired|red(?=[, ]+(?:two |long )?braids))\b"#, in: combined) { hairColor = "red" }
         else if matchesRegex(#"(?i)\b(?:black\s+hair|raven|jet\s+black)\b"#, in: combined) { hairColor = "black" }
         else { hairColor = "brown" }
 
@@ -293,6 +315,7 @@ enum Scene3DHelper {
         else if matchesRegex(#"(?i)\b(?:bun|topknot)\b"#, in: combined) { hairStyle = "bun" }
         else if matchesRegex(#"(?i)\bbangs\b"#, in: combined) { hairStyle = "bob_bangs" }
         else if matchesRegex(#"(?i)\bbob\b"#, in: combined) { hairStyle = "bob_inverted" }
+        else if matchesRegex(#"(?i)\bbraids?\b"#, in: combined) { hairStyle = "long_straight" }
         else if matchesRegex(#"(?i)\blong\s+straight\b"#, in: combined) { hairStyle = "long_straight" }
         else if matchesRegex(#"(?i)\blong\b"#, in: combined) { hairStyle = "long_straight" }
         else if matchesRegex(#"(?i)\bcurly\b"#, in: combined) { hairStyle = "short_curly" }
