@@ -38,7 +38,11 @@ enum SceneLayoutRules {
             else if matches(#"^\s*int\.?\s+"#, headingText) { true }
             else if matches(#"^\s*ext\.?\s+"#, headingText) { false }
             else { nil }
-        let options = catalog.sets.filter { interior == nil || $0.interior == interior }
+        let railSpace = matches(#"\b(?:railway|railroad|train|carriage|rail station|train station|station\s*(?:[-:]\s*)?platform)\b"#,
+                                (location + " " + heading).lowercased())
+        let options = catalog.sets.filter { set in
+            (interior == nil || set.interior == interior) && (!railSpace || set.id != "set.car_interior")
+        }
         func key(_ name: String) -> String {
             name.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ").lowercased()
         }
