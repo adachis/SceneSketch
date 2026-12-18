@@ -336,13 +336,17 @@ enum SceneLayoutChecks {
         board.scenes[0].title = shots[firstID]?.location.name ?? "Imported shots"
         let sceneID = board.scenes[0].id
         board.frames = []
+        var boardCamera: Scene3DDiagnostics.Camera?
         for (index, file) in files.prefix(5).enumerated() {
             let scene = try JSONValue.decodeObject(from: Data(contentsOf: file))
-            let image = try await renderer.render(scene.encodedData(), size: CGSize(width: 768, height: 432)).pngData
+            let rendered = try await renderer.render(scene.encodedData(), size: CGSize(width: 768, height: 432))
+            if index == 0, let diagnostics = rendered.diagnosticsJSON {
+                boardCamera = try JSONDecoder().decode(Scene3DDiagnostics.self, from: Data(diagnostics.utf8)).camera
+            }
             let id = file.lastPathComponent.replacingOccurrences(of: ".scene.json", with: "")
             var frame = StoryboardFrame(title: "Shot \(index + 1)", description: shots[id]?.text ?? "", sceneID: sceneID)
             frame.setAutomaticScene3D(scene, shotSize: Scene3DHelper.cameraShot(from: scene["camera"]?["shot"]?.stringValue))
-            if let fingerprint = scene.sceneFingerprint { frame.updatePreviewImage(image, fingerprint: fingerprint) }
+            if let fingerprint = scene.sceneFingerprint { frame.updatePreviewImage(rendered.pngData, fingerprint: fingerprint) }
             board.frames.append(frame)
         }
 
@@ -362,7 +366,7 @@ enum SceneLayoutChecks {
                                          catalog: catalog, resolvedCamera: diagnostics.camera)
         for (scheme, name) in [(ColorScheme.light, "light"), (.dark, "dark")] {
             try await Scene3DChecks.renderHostedImage(
-                boardSnapshot(board, catalog: catalog).environment(\.colorScheme, scheme),
+                boardSnapshot(board, catalog: catalog, camera: boardCamera).environment(\.colorScheme, scheme),
                 size: CGSize(width: 1400, height: 900), to: out.appendingPathComponent("board-\(name).png")
             )
             try await Scene3DChecks.renderHostedImage(
@@ -380,7 +384,9 @@ enum SceneLayoutChecks {
         print("PASS: generated board and resolved camera inspector screenshots in both themes")
     }
 
-    private static func boardSnapshot(_ board: StoryboardDocument, catalog: Scene3DCatalog) -> some View {
+    private static func boardSnapshot(
+        _ board: StoryboardDocument, catalog: Scene3DCatalog, camera: Scene3DDiagnostics.Camera?
+    ) -> some View {
         // The offscreen bitmap capture cannot composite a WKWebView surface.
         // Display the actual rendered shot in the same board columns.
         HStack(alignment: .top, spacing: 0) {
@@ -420,7 +426,7 @@ enum SceneLayoutChecks {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(board.frames[0].title).font(.title2)
                     Scene3DInspector(document: .constant(board), frameIndex: 0, selectedItemID: .constant(nil),
-                                     catalog: catalog)
+                                     catalog: catalog, resolvedCamera: camera)
                 }
                 .padding(20)
             }
