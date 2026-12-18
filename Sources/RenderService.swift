@@ -422,12 +422,14 @@ actor RenderService {
     }
 
     func layoutScenes(
-        in document: StoryboardDocument, catalog: Scene3DCatalog, ids: Set<UUID>, replaceEdited: UUID? = nil,
+        in document: StoryboardDocument, ids: Set<UUID>, replaceEdited: UUID? = nil,
         forceFallback: Bool = false, scratchpad: Bool = false,
         progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> SceneLayoutResult {
         try await withModelSlot(afterRenderBatch: true) {
-            try await withModelJob {
+            let catalog = await Scene3DCatalogStore.shared.current()
+            guard !catalog.sets.isEmpty, !catalog.poses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
+            return try await withModelJob {
                 let session = try await languageSession(forceFallback: forceFallback)
                 guard let chooser = session as? any SceneLayoutChoosing else {
                     await unloadEnrichment()

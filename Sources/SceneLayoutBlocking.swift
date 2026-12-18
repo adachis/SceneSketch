@@ -7,16 +7,7 @@ enum LayoutMovement: String, CaseIterable {
 }
 
 enum SceneLayoutBlocking {
-    static let departure = #"\b(?:exit(?:s|ed|ing)?|depart\w*|leav(?:e[sd]?|ing)|left|(?:walk|run|mov|head|go|push|storm|sprint|rush|stride|strid)\w* (?:back )?(?:off|away|out|through the (?:crowd|throng))|(?:watches?|sees?) [^.]{1,55} (?:go|leave)\b|out of sight|doesn['’]t look back|flees?|fleeing)\b"#
-    static let rises = #"\b(?:stand(?:s|ing)? up|stands|ris(?:e[sn]?|ing)|rose|get(?:s|ting)? (?:up|to (?:his|her|their) feet)|got up)\b"#
-    static let sitsUp = #"\b(?:sit(?:s|ting)?|sat) up\b"#
-    static let sits = #"\b(?:sit(?:s|ting)?|sat|seated)\b"#
-    static let watchesDeparture = #"\b(?:watch(?:es|ing)?|(?:eyes?|gaze) follow(?:s|ing)?)\b[^.!?]{0,70}"#
 
-    static let movement = #"\b(?:walk\w*|runs?|running|follow\w*|approach\w*|step\w*|mov(?:es?|ed|ing)|enter\w*|exit\w*|rush\w*|sprint\w*|flee\w*|charge\w*|trudg\w*|leav\w*|pass(?:es|ing)|elbow\w*|march\w*|storm\w*|hik\w*|climb\w*|creep\w*|drag\w*|emerge\w*)\b"#
-    static let follows = #"\b(?:follow\w*|chas\w*|trail(?:s|ing)|pursu\w*|lags? behind|(?:runs?|walks?|sprints?|marches?) (?:(?:close |right )?behind|after))\b"#
-    static let leads = #"\b(?:into the lead|in the lead|elbows? past|(?:step|walk|run|march)\w* (?:\w+ )?ahead|leads?|leading the way)\b"#
-    static let flees = #"\b(?:flee\w*|(?:sprints?|runs?|walks?|moves?|storms?|steps?|running|walking|moving)[, ]+away)\b"#
 
     static func destination(in action: String, spots: [CatalogSpotInfo], previous: JSONValue? = nil) -> String? {
         let lower = action.lowercased()
@@ -39,7 +30,7 @@ enum SceneLayoutBlocking {
             (#"\bfence\b"#, { $0.id.hasPrefix("fence_") }),
             (#"\b(?:exit|entrance|doorway|door)\b"#, { $0.kind == "door" }),
             (#"\bdesk\b"#, { movement ? $0.id.hasSuffix("desk_front") : $0.id.contains("desk") }),
-            (#"\b(?:treehouse|ladder)\b"#, { $0.id.contains("ladder") }),
+            (#"\bladder\b"#, { $0.id.contains("ladder") }),
             (#"\bwindow\b"#, { $0.kind == "window" }),
         ]
         // Choose the first mentioned destination and prefer compound mark names such as "back door."
@@ -159,7 +150,7 @@ enum SceneLayoutBlocking {
             SIMD3(min(width, max(-width, point.x)), point.y, min(depth, max(-depth, point.z)))
         }
         func canMove(_ member: [String: JSONValue]) -> Bool {
-            member["id"]?.stringValue.map { !locked.contains($0) } ?? false
+            member["pinned"] != .bool(true) && (member["id"]?.stringValue.map { !locked.contains($0) } ?? false)
         }
         // Treat directed follow choices as a graph so a chain remains ordered when a leader also follows.
         let byFollower = cast.reduce(into: [Int: Int]()) { edges, member in
@@ -205,15 +196,29 @@ enum SceneLayoutBlocking {
             let preferredLead = canMove(leader) ? bounded(destination ?? leaderPoint) : leaderPoint
             let desiredFollower = preferredLead - travel * 1.25
             let finalFollower = bounded(desiredFollower)
+            // Spread followers when a shared destination or room boundary would overlap them.
+            let right = SIMD3(-travel.z, 0, travel.x)
+            let others = cast.indices.filter { $0 != index && $0 != leaderIndex }
+                .compactMap { position(cast[$0]["at"], in: spots) } + [preferredLead]
+            func separated(_ point: SIMD3<Double>) -> Bool {
+                others.allSatisfy { hypot(point.x - $0.x, point.z - $0.z) >= 0.55 }
+            }
+            var candidate = finalFollower
+            if !separated(candidate) {
+                let sideBySide = [0.65, -0.65, 1.30, -1.30, 1.95, -1.95]
+                    .map { bounded(desiredFollower + right * $0) }
+                let inLine = [0.65, 1.30, 1.95].map { bounded(desiredFollower - travel * $0) }
+                candidate = (sideBySide + inLine + [followerPoint]).first(where: separated) ?? followerPoint
+            }
             if canMove(leader) { leader["at"] = at(bounded(finalFollower + travel * 1.25)) }
-            if canMove(follower) { follower["at"] = at(finalFollower) }
-            leader["facing"] = facing(travel)
-            follower["facing"] = facing(travel)
+            if canMove(follower) { follower["at"] = at(candidate) }
+            if leader["pinned"] != .bool(true) { leader["facing"] = facing(travel) }
+            if follower["pinned"] != .bool(true) { follower["facing"] = facing(travel) }
             cast[index] = .object(follower)
             cast[leaderIndex] = .object(leader)
         }
         for index in cast.indices {
-            guard var member = cast[index].objectValue, let from = position(member["at"], in: spots) else { continue }
+            guard var member = cast[index].objectValue, member["pinned"] != .bool(true), let from = position(member["at"], in: spots) else { continue }
             if let peer = member["leaving_from"]?.stringValue.flatMap({ indexes[$0] }),
                let source = position(cast[peer]["at"], in: spots) {
                 if byFollower.values.contains(index), let yaw = member["facing"]?["yaw"]?.doubleValue {
@@ -242,6 +247,7 @@ enum SceneLayoutBlocking {
                     member["facing"] = facing(direction)
                 }
             } else if byFollower[index] == nil, !byFollower.values.contains(index),
+                      member["facing"]?["toward"] == .string("camera"),
                       let goal = target(cast[index]), let heading = direction(from: from, to: goal) {
                 member["facing"] = facing(heading)
             }

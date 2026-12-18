@@ -63,6 +63,7 @@ enum DocumentEditing {
             let knownCast = cast.intersection(originalEntities.keys)
             guard knownCast.allSatisfy({ currentEntities[$0] == originalEntities[$0] }) else { continue }
             next.frames[index].setAutomaticScene3D(update.scene, shotSize: update.size)
+            if Scene3DHelper.hasPins(update.scene) { next.frames[index].scene3DOrigin = .userEdited }
             usedLooks.formUnion(knownCast)
             applied = true
         }

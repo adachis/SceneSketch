@@ -139,6 +139,7 @@ enum SceneLayoutChecks {
         let session = try await ShotEnricher.Session.load(modelRoot: root, forceFallback: fallback)
         let loadSeconds = seconds(since: start)
         var timing: [String: Double] = [:]
+        var inference: [String: [String: Int]] = [:]
         do {
             for production in suite.productions {
                 let fixture = fixture(production, shots: suite.shots.filter { $0.production == production.id })
@@ -153,6 +154,8 @@ enum SceneLayoutChecks {
                     try scene.encodedData(sortedKeys: true, prettyPrinted: true)
                         .write(to: output.appendingPathComponent(id + ".scene.json"), options: .atomic)
                     timing[id] = result.seconds
+                    inference[id] = ["turns": result.inference.turns, "generatedTokens": result.inference.generatedTokens,
+                                     "maxTurnsPerCharacter": result.inference.maxTurnsPerCharacter]
                     print(String(format: "%@ %.3f s", id, result.seconds))
                 }
             }
@@ -165,7 +168,7 @@ enum SceneLayoutChecks {
         let document: [String: Any] = [
             "model": choice.label, "scratchpad": scratchpad, "shotCount": timing.count,
             "loadSeconds": loadSeconds, "meanSeconds": mean, "maxSeconds": timing.values.max() ?? 0,
-            "shots": timing,
+            "shots": timing, "inferenceByShot": inference,
         ]
         let data = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: output.appendingPathComponent("timing.json"), options: .atomic)
@@ -203,6 +206,10 @@ enum SceneLayoutChecks {
                 let preferred: String?
                 if slot.name == "set" {
                     preferred = "set.living_room"
+                } else if slot.name.hasPrefix("How is Casey") {
+                    preferred = context.contains("gets up") ? "standing" : "sitting"
+                } else if slot.name.hasPrefix("What is Casey") && slot.selector != nil {
+                    preferred = "pose.sit_bed_edge"
                 } else if slot.name.hasPrefix("How is Rae") {
                     preferred = "sitting"
                 } else if slot.name.hasPrefix("What is Rae") && slot.selector != nil {
@@ -245,8 +252,6 @@ enum SceneLayoutChecks {
         let namedProps = SceneLayoutRules.propCandidates(in: "She sets the binoculars down and grips the cord.", catalog: catalog.props)
         try expect(namedProps.map(\.id) == ["prop.binoculars", "prop.rope_bundle_b"],
                    "Candidate retrieval supplies both objects without assigning ownership")
-        let ledger = SceneLayoutRules.propCandidates(in: "He holds two account books.", catalog: catalog.props)
-        try expect(ledger.first?.missing == "ledger" && ledger.first?.id == "prop.journal_closed", "Missing prop substitute")
         let smokeData = Data(#"{"id":"pose.smoke","needs_prop":"cigarette","posture":"standing"}"#.utf8)
         let smoking = try JSONDecoder().decode(CatalogPoseInfo.self, from: smokeData)
         try expect(smoking.requiredProp == "cigarette" &&
@@ -258,7 +263,7 @@ enum SceneLayoutChecks {
         try expect(SceneLayoutRules.propCandidates(in: "She picks up her iPhone.", catalog: catalog.props)
             .contains { $0.id == "prop.smartphone" }, "Compound words can match a catalog prop")
 
-        let viewpoint = SceneLayoutRules.cameraCue(in: "Through Rivera's binoculars toward the beach.",
+        let viewpoint = SceneLayoutRules.cameraCue(in: "POV from Rivera toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
         let shoulder = SceneLayoutRules.cameraCue(in: "Reverse over Kim’s shoulder.",
                                                   names: ["Officer Rivera", "Kim"])
@@ -340,15 +345,17 @@ enum SceneLayoutChecks {
         let exteriorView = SceneLayoutRules.setCandidates(heading: "EXT. JUNE'S CAR", location: "", catalog: catalog)
         let railPlatform = SceneLayoutRules.setCandidates(heading: "INT. CENTRAL STATION - PLATFORM",
                                                           location: "", catalog: catalog)
-        try expect(railPlatform.options.allSatisfy { $0.id != "set.car_interior" },
-                   "A station or train compartment can use an interior set with more room than a road vehicle")
+        try expect(railPlatform.options.contains { $0.id == "set.car_interior" } && railPlatform.options.count > 1,
+                   "An unavailable location leaves the stand-in choice to the model")
         try expect(exact.exact?.id == "set.living_room" && exteriorView.exact?.id == "set.car_interior" && unknown.exact == nil &&
                    unknown.options.count > 1 && unknown.options.allSatisfy { $0.interior == false },
                    "Exact set names and exterior options for unknown locations")
-        let sampler = LayoutChoiceSampler(allowedTokens: [[0, 2], [1, 3]])
-        let logits = MLXArray([Float(1), 1_000, 3, 2_000, 1_000_000])
-        try expect(sampler.sample(logits: logits).item(Int.self) == 2 &&
-                   sampler.sample(logits: logits).item(Int.self) == 3, "Disallowed tokens outrank all allowed tokens")
+        try expect(SceneLayoutModel.code(for: 0, count: 27) == [0, 0] &&
+                   SceneLayoutModel.code(for: 26, count: 27) == [1, 0], "Long menus use unique answer codes")
+        do {
+            try SceneLayoutModel.validateMenus([LayoutSlot("set", ["room"]), LayoutSlot("empty", [])])
+            throw CocoaError(.coderInvalidValue)
+        } catch SceneLayoutError.invalidChoices {}
 
         let postureSlot = LayoutSlot("posture", ["standing", "sitting"])
         let dependentPose = LayoutSlot("pose", selector: postureSlot,
@@ -454,8 +461,9 @@ enum SceneLayoutChecks {
             pinned.scenes[0].title = "INT. KITCHEN"
             let refresh = try await engine.run(pinned, ids: [pinned.frames[0].id], replaceEdited: pinned.frames[0].id)
             let replacement = refresh.shots[pinned.frames[0].id]?.scene
-            try expect(replacement?["camera"] == pinned.frames[0].scene3D?["camera"] &&
-                       replacement?["cast"] == pinned.frames[0].scene3D?["cast"] &&
+            let pinnedScene = pinned.frames[0].scene3D.map { Scene3DHelper.canonicalizeCastIDs($0, lowercase: true) }
+            try expect(replacement?["camera"] == pinnedScene?["camera"] &&
+                       replacement?["cast"] == pinnedScene?["cast"] &&
                        replacement?["set"]?["id"] == .string("set.bedroom_small"),
                        "Targeted layout preserves pinned placement and its set")
 

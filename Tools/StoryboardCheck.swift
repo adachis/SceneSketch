@@ -16,8 +16,13 @@ struct StoryboardCheck {
         } else if mode == "layout3d-screenshots" {
             try await SceneLayoutChecks.screenshots(args: Array(args.dropFirst()))
             return
+        } else if mode == "layout3d-review" {
+            do { try await SceneLayoutReviewChecks.run(filter: args.dropFirst().first) }
+            catch { print(error.localizedDescription); exit(1) }
+            return
         } else if mode == "layout3d-unit" {
-            try await SceneLayoutChecks.unit()
+            do { try await SceneLayoutChecks.unit() }
+            catch { print(error.localizedDescription); exit(1) }
             return
         } else if mode == "render3d" {
             try await Scene3DChecks.runRender3D(args: Array(args.dropFirst()))

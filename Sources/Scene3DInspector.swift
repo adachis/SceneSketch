@@ -727,6 +727,15 @@ struct Scene3DInspector: View {
         var nextRoot = root
         var cam = nextRoot["camera"]?.objectValue ?? [:]
         cam["shot"] = .string(Scene3DHelper.sceneShotString(for: shot))
+        let intent = cam["side_intent"]?.stringValue
+        if (intent == "pov" && shot != .pov) || (intent == "over_shoulder" && shot != .shoulder) {
+            cam.removeValue(forKey: "side_intent")
+            cam.removeValue(forKey: "pinned")
+        }
+        if shot != .pov {
+            cam.removeValue(forKey: "through_opening")
+            cam.removeValue(forKey: "outside_opening")
+        }
         if isFreeCamera(cam) {
             let existingDist = cam["from"]?.objectValue?["distance"]?.doubleValue ?? 2.6
             let existingHeight = cam["from"]?.objectValue?["height"]?.stringValue ?? "eye"
@@ -786,13 +795,24 @@ struct Scene3DInspector: View {
         }
     }
 
+    static func applyingCameraLens(_ lensMM: Double, to root: [String: JSONValue],
+                                   resolved camera: Scene3DDiagnostics.Camera?) -> [String: JSONValue] {
+        var next = root
+        var spec = root["camera"]?.objectValue ?? [:]
+        spec["lens_mm"] = .int(Int64(min(85, max(18, lensMM.rounded()))))
+        if let position = camera?.position, let target = camera?.target,
+           position.count == 3, target.count == 3 {
+            spec["from"] = .object(["position": .array(position.map(JSONValue.double))])
+            spec["look_at"] = .array(target.map(JSONValue.double))
+        }
+        spec["pinned"] = .bool(true)
+        next["camera"] = .object(spec)
+        return next
+    }
+
     private func updateCameraLens(_ lensMM: Double) {
-        let clamped = Int64(min(85, max(18, lensMM.rounded())))
         updateScene { root in
-            var cam = root["camera"]?.objectValue ?? [:]
-            cam["lens_mm"] = .int(clamped)
-            cam["pinned"] = .bool(true)
-            root["camera"] = .object(cam)
+            root = Self.applyingCameraLens(lensMM, to: root, resolved: resolvedCamera)
         }
     }
 }

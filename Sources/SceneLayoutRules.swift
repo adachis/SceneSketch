@@ -38,11 +38,7 @@ enum SceneLayoutRules {
             else if matches(#"^\s*int\.?\s+"#, headingText) { true }
             else if matches(#"^\s*ext\.?\s+"#, headingText) { false }
             else { nil }
-        let railSpace = matches(#"\b(?:railway|railroad|train|carriage|rail station|train station|station\s*(?:[-:]\s*)?platform)\b"#,
-                                (location + " " + heading).lowercased())
-        let options = catalog.sets.filter { set in
-            (interior == nil || set.interior == interior) && (!railSpace || set.id != "set.car_interior")
-        }
+        let options = catalog.sets.filter { interior == nil || $0.interior == interior }
         func key(_ name: String) -> String {
             name.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ").lowercased()
         }
@@ -120,7 +116,6 @@ enum SceneLayoutRules {
             let name = patterns[index]
             let viewpoints = [
                 name + #"['’]s (?:point of view|pov)\b"#,
-                #"\b(?:through|from)\s+"# + name + #"['’]s (?:eyes|binoculars)\b"#,
                 #"\bthrough the eyes of\s+"# + name,
                 #"\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name,
             ]
@@ -154,7 +149,7 @@ enum SceneLayoutRules {
         }
         for index in patterns.indices {
             for target in patterns.indices where target != index {
-                if matches(patterns[index] + #"\s*(?:\([^()]*\)\s*)?\s+(?:watches|observes|looks at)\s+(?:the )?"# + patterns[target], text) {
+                if matches(patterns[index] + #"(?:\s*+\([^()\r\n]{0,200}\))?\s++(?:watches|observes|looks at)\s++(?:the )?"# + patterns[target] + #"(?!['’]s)"#, text) {
                     return .init(size: .shoulder, anchor: index, target: target, explicit: false)
                 }
             }
@@ -164,7 +159,6 @@ enum SceneLayoutRules {
 
     struct PropMention {
         let id: String
-        var missing: String? = nil
     }
 
     static func propCandidates(in action: String, catalog: [CatalogPropInfo]) -> [PropMention] {
@@ -192,11 +186,7 @@ enum SceneLayoutRules {
             (#"small box(?:es)?|box(?:es)?"#, "prop.box_small"),
             (#"sacks?"#, "prop.sack"),
             (#"sodas?"#, "prop.soda"),
-            (#"whiskey cartons?"#, "prop.whiskey_carton"),
             (#"back[- ]?packs?|ruck[- ]?sacks?"#, "prop.backpack"),
-        ]
-        let substitutions: [(String, String, String)] = [
-            (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
         ]
         let lower = splitCompoundWords(action).lowercased()
         let available = Set(catalog.filter(\.isHoldable).map(\.id))
@@ -209,25 +199,20 @@ enum SceneLayoutRules {
             candidates += regex.matches(in: lower, range: range).map { ($0.range, mention) }
         }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
-        for (pattern, item, id) in substitutions {
-            let exact = "prop." + item.replacingOccurrences(of: " ", with: "_")
-            let mention = !available.contains(exact) ? PropMention(id: id, missing: item) : PropMention(id: exact)
-            collect(pattern, mention)
-        }
         for prop in catalog where prop.isHoldable {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
             collect(NSRegularExpression.escapedPattern(for: name), .init(id: prop.id))
             for alias in prop.aliases ?? [] { collect(NSRegularExpression.escapedPattern(for: alias.lowercased()), .init(id: prop.id)) }
         }
 
-        var taken: [NSRange] = []
+        var endOfMatch = 0
         var seen = Set<String>()
         var mentions: [PropMention] = []
         for candidate in candidates.sorted(by: {
             $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location
-        }) where !taken.contains(where: { NSIntersectionRange($0, candidate.range).length != 0 }) {
+        }) where candidate.range.location >= endOfMatch {
             if seen.insert(candidate.mention.id).inserted { mentions.append(candidate.mention) }
-            taken.append(candidate.range)
+            endOfMatch = NSMaxRange(candidate.range)
         }
         return mentions
     }
@@ -254,7 +239,8 @@ enum SceneLayoutRules {
     }
 
     static func namePattern(_ name: String, among names: [String]) -> String {
-        let lower = name.lowercased()
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return "(?!)" }
         let words = lower.split(separator: " ")
         var alternatives = [lower]
         if words.count > 1, let last = words.last, last.count >= 4, !last.hasPrefix("#"),
@@ -268,9 +254,13 @@ enum SceneLayoutRules {
     }
 
     static func actorActions(_ names: [String], in action: String) -> [String] {
-        guard names.count > 1 else { return names.map { _ in action } }
+        guard names.count > 1 else {
+            return names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : action }
+        }
         let text = action.lowercased()
         let patterns = names.map { namePattern($0, among: names) }
+        let namedIndices = names.indices.filter { patterns[$0] != "(?!)" }
+        let mentionPatterns = patterns.map { try? NSRegularExpression(pattern: $0 + #"(?!['’]s)"#) }
         var actions = names.map { _ in [String]() }
         var active: [Int] = []
         let breaks = #"\b(?:while|whereas|then|as)\b|[;!?]|(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)\.|\n"#
@@ -280,8 +270,8 @@ enum SceneLayoutRules {
         func mentions(in clause: String) -> [(index: Int, range: Range<String.Index>)] {
             var result: [(index: Int, range: Range<String.Index>)] = []
             let bounds = NSRange(clause.startIndex..., in: clause)
-            for (index, pattern) in patterns.enumerated() {
-                guard let regex = try? NSRegularExpression(pattern: pattern + #"(?!['’]s)"#) else { continue }
+            for index in namedIndices {
+                guard let regex = mentionPatterns[index] else { continue }
                 for match in regex.matches(in: clause, range: bounds) {
                     if let range = Range(match.range, in: clause) { result.append((index, range)) }
                 }
@@ -299,7 +289,7 @@ enum SceneLayoutRules {
             }
             if matches(#"^\s*they\b"#, clause) {
                 let objects = Set(found.map(\.index))
-                for index in names.indices where !objects.contains(index) { actions[index].append(clause) }
+                for index in namedIndices where !objects.contains(index) { actions[index].append(clause) }
                 continue
             }
             // A named relative clause starts a new action for the preceding actor.
@@ -391,13 +381,13 @@ enum SceneLayoutRules {
         }
         let synonyms: [(String, [String])] = [
             ("sofa", ["couch"]), ("tankard", ["mug", "cup"]), ("beer", ["mug", "crate", "bottle"]),
-            ("beef", ["meat", "raw"]), ("unconscious", ["lie", "floor", "facedown"]),
+            ("unconscious", ["lie", "floor", "facedown"]),
             ("collapses", ["fall", "lie", "floor"]), ("bench", ["seat", "sit"]),
-            ("steer", ["sit", "drive", "driver"]), ("lower", ["reach"]), ("slips", ["give", "receive"]), ("drag", ["walk", "lie", "floor"]), ("sprint", ["run"]), ("elbow", ["shove", "past"]),
-            ("peer", ["lean", "doorway"]), ("clasps", ["hold", "rope"]),
+            ("steer", ["sit", "drive", "driver"]), ("lower", ["reach"]), ("slips", ["give", "receive"]), ("drag", ["walk", "lie", "floor"]), ("sprint", ["run"]),
+            ("peer", ["lean", "doorway"]),
             ("tv", ["television"]), ("glance", ["look"]), ("toast", ["bread", "toaster"]),
-            ("silver", ["coin"]), ("liquor", ["whiskey", "bottle"]), ("box", ["crate", "carton"]),
-            ("treehouse", ["ladder"]), ("wait", ["stand", "sit"]), ("trudge", ["walk"]),
+            ("liquor", ["whiskey", "bottle"]), ("box", ["crate", "carton"]),
+            ("wait", ["stand", "sit"]), ("trudge", ["walk"]),
         ]
         for (word, links) in synonyms where expanded.contains(word) { expanded.formUnion(links) }
         return expanded

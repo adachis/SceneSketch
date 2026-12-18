@@ -16,8 +16,12 @@ enum ProductionPeriod: String, Codable, CaseIterable, Sendable {
 
     static func guess(from screenplay: String) -> Self {
         let text = screenplay.lowercased()
-        if text.range(of: #"\b(?:dragon|sorcerer|sorcery|spellcasting|enchanted kingdom)\b"#, options: .regularExpression) != nil { return .fantasy }
-        if text.range(of: #"\b(?:medieval|victorian|civil war|old west|1[4-9]\d{2})\b"#, options: .regularExpression) != nil { return .period }
+        if text.range(of: #"\b(?:spellcasting|casts? (?:a |the )spell|enchanted kingdom|dragon (?:breathes? fire|flies|attacks?))\b"#,
+                      options: .regularExpression) != nil { return .fantasy }
+        let era = #"\b(?:medieval|victorian|old west|(?:american|u\.s\.) civil war) (?:era|period|england|london|village|town|setting|battlefield)\b"#
+        let year = #"(?m)(?:^\s*(?:year|circa|c\.)\s+|^\s*(?:int|ext)\.[^\n]*?[–—-]\s*)1[4-8]\d{2}(?:[ \t]*(?:ad|ce))?[ \t]*$"#
+        if text.range(of: era, options: .regularExpression) != nil ||
+            text.range(of: year, options: .regularExpression) != nil { return .period }
         return .modern
     }
 

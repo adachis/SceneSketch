@@ -225,7 +225,7 @@ struct BoardEditor: View {
                                 }.padding(.vertical, 4).tag(frame.id)
                                     .contextMenu {
                                         Button(models.catalog3DInstalled ? L("Lay out again") : L("Download 3D catalog…")) { requestLayout(ids: [frame.id], replaceEdited: frame.id) }
-                                            .disabled(layoutTask != nil)
+                                            .disabled(busy || layoutTask != nil)
                                     }
                             }
                             .onMove { source, destination in moveFrames(sceneID: scene.id, source: source, destination: destination) }
@@ -514,7 +514,6 @@ struct BoardEditor: View {
             ids.contains($0.id) && ($0.scene3D == nil || $0.scene3DOrigin == .automatic || $0.id == replaceEdited)
         }.count
         guard count > 0 else { return }
-        let catalog = Scene3DCatalogStore.shared.current()
         layoutProgress = .init(current: 1, total: count, paused: true)
         layoutTask = Task {
             defer {
@@ -525,11 +524,15 @@ struct BoardEditor: View {
                 if !Task.isCancelled { requestLayout(ids: pending, automatic: true) }
             }
             do {
-                let layout = try await renderService.layoutScenes(in: snapshot, catalog: catalog, ids: ids, replaceEdited: replaceEdited) { current, total in
+                let layout = try await renderService.layoutScenes(in: snapshot, ids: ids, replaceEdited: replaceEdited) { current, total in
                     layoutProgress = .init(current: current, total: total, paused: false)
                 }
                 try Task.checkCancellation()
                 DocumentEditing.applyLayout(layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited)
+                if !layout.unavailablePinnedSets.isEmpty {
+                    errorMessage = L("Scenes with pins were kept because their sets aren’t installed.") + " " +
+                        layout.unavailablePinnedSets.sorted().joined(separator: ", ")
+                }
             } catch is CancellationError {
                 return
             } catch {

@@ -241,6 +241,8 @@ struct Scene3DDiagnostics: Codable, Equatable, Sendable {
         let side: String?
         let requestedSide: String?
         let sideAdjustment: String?
+        var position: [Double]? = nil
+        var target: [Double]? = nil
     }
 
     var camera: Camera? = nil
@@ -363,7 +365,7 @@ enum Scene3DHelper {
         else if matchesRegex(#"(?i)\bsilver\b"#, in: combined) { hairColor = "silver" }
         else if matchesRegex(#"(?i)\b(?:white\s+hair|white-haired)\b"#, in: combined) { hairColor = "white" }
         else if matchesRegex(#"(?i)\b(?:gray|grey)\b"#, in: combined) { hairColor = "gray" }
-        else if matchesRegex(#"(?i)\b(?:redhead|red\s+hair|red-haired|red(?=[, ]+(?:two |long )?braids))\b"#, in: combined) { hairColor = "red" }
+        else if matchesRegex(#"(?i)\b(?:redhead|red\s+hair|red-haired)\b"#, in: combined) { hairColor = "red" }
         else if matchesRegex(#"(?i)\b(?:black\s+hair|raven|jet\s+black)\b"#, in: combined) { hairColor = "black" }
         else { hairColor = "brown" }
 
@@ -605,7 +607,21 @@ enum Scene3DHelper {
         }
     }
 
+    static func hasPins(_ scene: JSONValue?) -> Bool {
+        scene?["camera"]?["pinned"] == .bool(true) ||
+            ["cast", "props"].contains { !pinnedMembers(in: scene, list: $0).isEmpty }
+    }
+
+    static func pinnedMembers(in scene: JSONValue?, list: String) -> [JSONValue] {
+        guard let members = scene?[list] else { return [] }
+        return sceneList(members).filter { $0["pinned"] == .bool(true) }
+    }
+
     static func canonicalizeCastIDs(_ scene: JSONValue) -> JSONValue {
+        canonicalizeCastIDs(scene, lowercase: false)
+    }
+
+    static func canonicalizeCastIDs(_ scene: JSONValue, lowercase: Bool) -> JSONValue {
         guard let cast = scene.objectValue?["cast"] else { return scene }
         let ids = Set(sceneList(cast).compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
         guard !ids.isEmpty else { return scene }
@@ -615,7 +631,7 @@ enum Scene3DHelper {
             case .string(let raw):
                 let idPart = raw.prefix(while: { $0 != "." })
                 guard let id = UUID(uuidString: String(idPart)), ids.contains(id) else { return value }
-                return .string(id.uuidString + raw.dropFirst(idPart.count))
+                return .string((lowercase ? id.uuidString.lowercased() : id.uuidString) + raw.dropFirst(idPart.count))
             case .array(let items):
                 return .array(items.map(canonicalize))
             case .object(let object):
