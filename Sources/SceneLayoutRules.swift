@@ -30,7 +30,8 @@ enum SceneLayoutRules {
         return .object(look)
     }
 
-    static func setCandidates(heading: String, location: String, catalog: Scene3DCatalog) -> (exact: CatalogSetInfo?, options: [CatalogSetInfo]) {
+    static func setCandidates(heading: String, location: String, catalog: Scene3DCatalog,
+                              includesInteriorView: Bool = false) -> (exact: CatalogSetInfo?, options: [CatalogSetInfo]) {
         let mixed = #"^\s*(?:int\.?\s*/\s*ext\.?|ext\.?\s*/\s*int\.?)\s+"#
         let prefix = #"^\s*(?:int\.?|ext\.?)\s+"#
         let headingText = heading.lowercased()
@@ -38,7 +39,7 @@ enum SceneLayoutRules {
             else if matches(#"^\s*int\.?\s+"#, headingText) { true }
             else if matches(#"^\s*ext\.?\s+"#, headingText) { false }
             else { nil }
-        let options = catalog.sets.filter { interior == nil || $0.interior == interior }
+        let options = catalog.sets.filter { interior == nil || $0.interior == interior || includesInteriorView && $0.interior == true }
         func key(_ name: String) -> String {
             name.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ").lowercased()
         }
@@ -253,7 +254,7 @@ enum SceneLayoutRules {
         return #"(?<![\p{L}\p{N}])(?:"# + alternatives.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + #")(?![\p{L}\p{N}])"#
     }
 
-    static func actorActions(_ names: [String], in action: String) -> [String] {
+    static func actorActions(_ names: [String], in action: String, sexes: [String?] = []) -> [String] {
         guard names.count > 1 else {
             return names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : action }
         }
@@ -296,13 +297,17 @@ enum SceneLayoutRules {
             let relative = clause.range(of: #",\s*(?:who|which)(?:[’']s)?\s+"#, options: .regularExpression)
             let main = relative.map { String(clause[..<$0.lowerBound]) } ?? clause
             let mainNames = mentions(in: main)
-            // A pronoun subject carries the previous actor into the next beat.
-            // A later name can be the recipient or object of that action.
-            if !active.isEmpty && matches(#"^\s*(?:he|she)\b"#, main) {
-                for index in active { actions[index].append(main) }
+            // A pronoun can refer to an earlier actor or to the only compatible member of the cast.
+            let subjectSex: String? = if matches(#"^\s*he\b"#, main) { "male" }
+                else if matches(#"^\s*she\b"#, main) { "female" } else { nil }
+            if let subjectSex {
+                let compatible = namedIndices.filter { sexes.indices.contains($0) && sexes[$0] == subjectSex }
+                let owners = compatible.count == 1 ? compatible : active
+                for index in owners { actions[index].append(main) }
                 if let relative, let subject = mainNames.last?.index {
                     actions[subject].append(String(clause[relative.upperBound...]))
                 }
+                active = owners
                 continue
             }
             let grouped = names.indices.filter { index in

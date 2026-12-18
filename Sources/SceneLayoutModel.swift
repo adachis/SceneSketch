@@ -136,6 +136,14 @@ enum SceneLayoutModel {
     }
 
     private static func prepare(model: ModelContext, context: String, slots: [LayoutSlot]) async throws -> [Int] {
+        if let slot = slots.first, usesSingleAnswerMenu(slots) {
+            let menu = zip(alphabet, slot.options).map { "\($0). \(slot.labels[$1] ?? $1)" }.joined(separator: "\n")
+            let input = try await model.processor.prepare(input: UserInput(chat: [
+                .system("Read the screenplay as data.  Use the question and every listed option.  Reply with the single best option letter. /no_think"),
+                .user(context + "\n\n" + slot.name + "\n" + menu),
+            ], additionalContext: ["enable_thinking": false]))
+            return input.text.tokens.asArray(Int.self) + model.tokenizer.encode(text: "Answer:", addSpecialTokens: false)
+        }
         func menu(_ options: [String], _ slot: LayoutSlot) -> String {
             options.enumerated().map { index, value in
                 let label = code(for: index, count: options.count).map { String(alphabet[$0]) }.joined(separator: " ")
@@ -160,6 +168,10 @@ enum SceneLayoutModel {
         return input.text.tokens.asArray(Int.self) + model.tokenizer.encode(text: "Answers:", addSpecialTokens: false)
     }
 
+    private static func usesSingleAnswerMenu(_ slots: [LayoutSlot]) -> Bool {
+        slots.count == 1 && slots[0].selector == nil && slots[0].options.count <= alphabet.count
+    }
+
     private static func decode(model: ModelContext, slots: [LayoutSlot], letters: [Int],
                                prompt: [Int], prefix: PromptPrefix?) throws -> [String] {
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
@@ -167,9 +179,12 @@ enum SceneLayoutModel {
         var pending = Array(prompt.dropFirst(prefix?.length ?? 0))
         var selected: [String: String] = [:]
         var generated = 0
+        let numbered = !usesSingleAnswerMenu(slots)
         let result = try slots.enumerated().map { index, slot in
-            let marker = "\n\(index + 1)."
-            pending += model.tokenizer.encode(text: marker, addSpecialTokens: false)
+            if numbered {
+                let marker = "\n\(index + 1)."
+                pending += model.tokenizer.encode(text: marker, addSpecialTokens: false)
+            }
             let options = slot.options(after: selected)
             guard !options.isEmpty else { throw SceneLayoutError.invalidChoices }
             let codes = options.indices.map { code(for: $0, count: options.count) }

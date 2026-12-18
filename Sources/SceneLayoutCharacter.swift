@@ -40,7 +40,7 @@ extension SceneLayout {
                                                 action: shotText, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  An object put down before the moment ends is no longer held.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
+        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  Someone who lowers or raises a prop still holds it.  A released object is absent from the hands after it has been put down or passed.  When depicting the decisive moment of a throw, include the object as it leaves the hands.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
         Set: \(set.name)
         People: \(zip(codes, characters).map { "\($0): \($1.name)" }.joined(separator: ", "))
         Shot: \(shotText)
@@ -161,7 +161,10 @@ extension SceneLayout {
                 #"\b(?:leav\w*|left|exit\w*|depart\w*|offscreen|out of sight|(?:walk|run|sprint|stride|rush|head|go|goes|went|mov|storm|push)\w* (?:straight |back )?(?:out|off|away)|(?:go|leave)\b)\b"#,
                 movementText)
             let follows = SceneLayoutRules.matches(
-                #"\b(?:follow\w*|pursu\w*|chas\w*|trail\w*|lag(?:s|ged|ging)?(?: behind)?|(?:walk|run|march|hurry)\w* (?:behind|after))\b"#,
+                #"\b(?:follow\w*|pursu\w*|chas\w*|trail(?:s|ed|ing)?\s+(?:close |right )?behind|lag(?:s|ged|ging)?(?: behind)?|(?:walk|run|sprint|march|hurry|stride|dash)\w* (?:(?:close|right|just) )?(?:behind|after))\b"#,
+                movementText)
+            let passes = SceneLayoutRules.matches(
+                #"\b(?:ahead|takes? the lead|in the lead|lead(?:s|ing)?|led|(?:pass|elbow|move|step|run|walk|sidle|push)\w* (?:ahead of|past))\b"#,
                 movementText)
             let escapes = SceneLayoutRules.matches(
                 #"\b(?:flee\w*|escap\w*|bolts?|(?:run|rush|sprint|break)\w* [^.!?]{0,42}\baway\b|(?:run|rush|sprint)\w* for (?:the |an? )?(?:exit|door))\b"#,
@@ -171,6 +174,7 @@ extension SceneLayout {
             var possibleMovement: [LayoutMovement] = [.staying]
             if !silent {
                 if follows { possibleMovement.append(.following) }
+                if passes { possibleMovement.append(.passing) }
                 possibleMovement.append(.approaching)
                 if enters { possibleMovement.append(.arriving) }
                 if exits || escapes { possibleMovement += [.withdrawing, .leaving] }
@@ -184,9 +188,11 @@ extension SceneLayout {
                 "approaching": "physically walks or runs toward a place or another person in the scene",
                 "withdrawing": "physically moves away from someone while remaining in the scene",
                 "following": "keeps moving behind a person, including trailing or lagging behind them",
+                "passing": "moves ahead of another person or leads them in the same direction",
                 "fleeing": "runs away from danger or pursuit",
             ]
-            let motionNote = follows ? "\nConsider following if this actor is physically behind someone in motion." : ""
+            let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
+                follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""
             groups.append(LayoutQuestionGroup(context: priorContext + motionNote, slots: [movement, posture, held, facing, pose]))
         }
 

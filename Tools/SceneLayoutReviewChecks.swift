@@ -253,6 +253,17 @@ enum SceneLayoutReviewChecks {
                     try expect(decisions.allSatisfy { $0.movement == .staying }, action)
                 }
             }),
+            ("15 leading and close pursuit remain model choices", {
+                let action = "Alice leads Bob through the courtyard. Bob sprints close behind her."
+                let selected = try await choices(action, ["How does Alice": "passing", "How does Bob": "following"])
+                try expect(selected[0].movement == .passing && selected[1].movement == .following,
+                           "The model must be able to select the lead and trailing positions separately")
+                let figurative = try await choices("Alice leads the discussion from her chair while Bob follows the agenda.", [:])
+                try expect(figurative.allSatisfy { $0.movement == .staying }, "Leading a discussion does not force movement")
+                let roles = SceneLayoutRules.actorActions(names, in: "He heads off as Alice stays seated.",
+                                                          sexes: ["female", "male", "female"])
+                try expect(roles[1].contains("heads off") && !roles[0].contains("heads off"), "An opening pronoun can identify the actor")
+            }),
             ("16 grasp and gaze cue counterexamples", {
                 for action in ["Alice grabs a book, then puts it on the shelf and picks up a mug.",
                                "Bob holds back a laugh as he looks at the bottle on the table.",
@@ -296,6 +307,10 @@ enum SceneLayoutReviewChecks {
                 }
                 let outside = SceneLayoutRules.setCandidates(heading: "EXT. WAGON TRAIN - DUSK", location: "", catalog: catalog)
                 try expect(outside.options.allSatisfy { $0.interior == false }, "Exterior candidates follow the heading")
+                let crossBoundary = SceneLayoutRules.setCandidates(heading: "EXT. COTTAGE WINDOW - DUSK", location: "", catalog: catalog,
+                                                                   includesInteriorView: true)
+                try expect(crossBoundary.options.contains(where: { $0.interior == true }) &&
+                           crossBoundary.options.contains(where: { $0.interior == false }), "An exterior viewpoint can show either side of an opening")
             }),
             ("20 catalog language generalizes", {
                 let described = StoryEntity(kind: .character, name: "Alice", description: "red, two braids")

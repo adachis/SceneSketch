@@ -1,7 +1,7 @@
 import Foundation
 
 enum LayoutMovement: String, CaseIterable {
-    case staying, arriving, leaving, approaching, withdrawing, following, fleeing
+    case staying, arriving, leaving, approaching, withdrawing, following, passing, fleeing
 
     var departs: Bool { self == .leaving || self == .withdrawing || self == .fleeing }
 }

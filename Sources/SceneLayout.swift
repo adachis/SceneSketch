@@ -200,7 +200,11 @@ struct SceneLayout: Sendable {
                 let heading = storyScene?.title ?? ""
                 let action = ShotEnrichmentPolicy.actionText(for: frame, entities: document.entities)
                 let locationName = location?.name ?? ""
-                let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog)
+                let description = location?.description ?? ""
+                let outsideLookingIn = SceneLayoutRules.matches(#"\boutside\b[^.!?]{0,120}\b(?:look\w*|view\w*)\s+(?:inside|in)\b"#,
+                                                                 description.lowercased())
+                let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog,
+                                                                includesInteriorView: outsideLookingIn)
                 let set: CatalogSetInfo
                 if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
                 else if let prior = sets[group] { set = prior }
@@ -208,19 +212,15 @@ struct SceneLayout: Sendable {
                 else {
                     let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
                     let task = """
-                    Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Choose a vehicle interior only for action inside that kind of vehicle.  A road vehicle interior is a small cabin with seats.  For a location nearby or a public space, match the space that contains the action.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
+                    Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
                     Period: \(period.rawValue)
                     Heading: \(heading)
                     Location: \(locationName)
-                    Description: \(location?.description ?? "")
+                    Description: \(description)
                     First shot: \(String(firstAction.prefix(900)))
-                    """
+                    """ + (outsideLookingIn ? "\nConsider an interior set that shows the action through its exterior opening." : "")
                     // Put catalog matches first and leave the final choice to the model.
-                    let natural = candidates.options.filter { set in
-                        set.interior == false && (set.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
-                    }
-                    let options = period == .fantasy && candidates.options.allSatisfy { $0.interior == false } && !natural.isEmpty
-                        ? natural : candidates.options
+                    let options = candidates.options
                     let ranked = SceneLayoutRules.rank(options.map { ($0.id, $0.tags ?? []) },
                                                        action: locationName + " " + (location?.description ?? heading),
                                                        limit: candidates.options.count)
@@ -229,7 +229,11 @@ struct SceneLayout: Sendable {
                         let rightArea = (right.size?.first ?? 0) * (right.size?.last ?? 0)
                         return leftArea == rightArea ? left.id < right.id : leftArea > rightArea
                     }
-                    var slot = LayoutSlot("set", ranked + bySize.map(\.id))
+                    let natural = options.filter { candidate in
+                        period == .fantasy && candidate.interior == false &&
+                            (candidate.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
+                    }
+                    var slot = LayoutSlot("set", ranked + natural.map(\.id) + bySize.map(\.id))
                     slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
                         let marks = (set.spots ?? []).prefix(7).map {
                             Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
@@ -307,7 +311,8 @@ struct SceneLayout: Sendable {
                                     uniquingKeysWith: { first, _ in first })
         let pinnedPropIDs = Set(pinnedProps.compactMap { $0["id"]?.stringValue })
         let names = characters.map(\.name)
-        let actorActions = SceneLayoutRules.actorActions(names, in: action)
+        let sexes = characters.map { looks[$0.id]?["sex"]?.stringValue }
+        let actorActions = SceneLayoutRules.actorActions(names, in: action, sexes: sexes)
         let decisions = try await characterChoices(action: action, characters: characters, codes: codes, set: set,
                                                    poses: validPoses, props: validProps, priorCast: priorCast.merging(pinnedByID) { _, pin in pin }, actorActions: actorActions)
         let staticCandidates = SceneLayoutRules.rank(
@@ -396,6 +401,8 @@ struct SceneLayout: Sendable {
                 relation = targets(observers, prefix: "leaving_from") + (observers.isEmpty ? ["leaving_from:set"] : [])
             } else if moves && movements[index] == .following {
                 relation = targets([], prefix: "follows")
+            } else if moves && movements[index] == .passing {
+                relation = targets([], prefix: "leads")
             } else {
                 relation = ["none"]
             }
@@ -403,9 +410,13 @@ struct SceneLayout: Sendable {
             castContext.append("\(label): \(String(character.description.prefix(90))); \(decision.posture.rawValue), \(movements[index].rawValue), faces \(decision.facing)" +
                 (canKeep ? "; previous spot: " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
                 (localAction == action ? "" : "; relevant action: " + String(localAction.prefix(170))))
+            var destinationSlot = LayoutSlot("\(label) moving toward", motionOptions)
+            if let destination {
+                destinationSlot.labels[destination] = Scene3DHelper.humanLabel(destination) + " (matches a direction stated for this actor)"
+            }
             slots += [
                 LayoutSlot("\(label) spot (keep when unchanged)", spotOptions),
-                LayoutSlot("\(label) moving toward", motionOptions),
+                destinationSlot,
                 LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation),
             ]
         }
