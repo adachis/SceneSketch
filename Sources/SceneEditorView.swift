@@ -63,6 +63,7 @@ final class SceneEditorHost: NSObject {
     private let catalogSchemeHandler: SafeFolderSchemeHandler
 
     private var pageLoadTask: Task<Void, Error>?
+    private var pageLoadToken = UUID()
     private var readyContinuation: CheckedContinuation<Void, Error>?
     private var pageLoadWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var readyError: Error?
@@ -186,8 +187,11 @@ final class SceneEditorHost: NSObject {
 
         guard !isMounted || sceneChanged || toolChanged || selectionChanged else { return }
 
-        syncTask?.cancel()
-        syncTask = Task { [weak self] in
+        let previousSync = syncTask
+        previousSync?.cancel()
+        syncTask = Task { @MainActor [weak self] in
+            await previousSync?.value
+            guard !Task.isCancelled else { return }
             await self?.performSync(
                 scene: scene,
                 sceneText: sceneText,
@@ -199,6 +203,12 @@ final class SceneEditorHost: NSObject {
     }
 
     func waitUntilMounted(scene: JSONValue, tool: SceneEditorTool = .arrange, selectedID: String? = nil) async throws {
+        guard !isTornDown else { return }
+        let previousSync = syncTask
+        syncTask = nil
+        previousSync?.cancel()
+        await previousSync?.value
+        try Task.checkCancellation()
         guard !isTornDown else { return }
         pendingScene = scene
         currentTool = tool
@@ -552,9 +562,15 @@ final class SceneEditorHost: NSObject {
             guard let url = URL(string: "\(SceneRenderer.rendererScheme)://renderer/renderer.html") else {
                 throw SceneRendererError.pageLoadFailed("Invalid renderer URL")
             }
+            let token = UUID()
+            pageLoadToken = token
             let created = Task { @MainActor [weak self] in
                 guard let self else { throw CancellationError() }
-                defer { self.pageLoadTask = nil }
+                defer {
+                    if self.pageLoadToken == token {
+                        self.pageLoadTask = nil
+                    }
+                }
                 try await self.awaitPageReady(url: url)
             }
             pageLoadTask = created
