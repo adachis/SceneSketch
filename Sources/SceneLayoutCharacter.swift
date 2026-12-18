@@ -92,11 +92,10 @@ extension SceneLayout {
             let priorContext = "Only answer about \(character.name).  Previous posture: \(previousPose?.layoutPosture.rawValue ?? "unknown").  Previous prop: \(holding.isEmpty ? "nothing" : holding)."
             let posture = LayoutSlot("How is \(label) positioned at the end of the action?", fixedPosture.map { [$0.rawValue] } ?? postures.map(\.rawValue))
             let candidateProps = mentions.map(\.id) + previousProps + rankedProps
-            let ownProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props)
             let handAction = SceneLayoutRules.matches(
                 #"\b(?:hold\w*|carry\w*|carries|take\w*|grab\w*|grip\w*|giv\w*|offering|pass\w*|put\w*|lift\w*|rais\w*|lower\w*|drink\w*|us(?:e[sd]?|ing)|bring\w*|draw\w*|read\w*|play\w*|aim\w*|wield\w*|fight\w*|pick\w* up)\b"#, localAction)
-            let uninvolved = characters.count >= 4 && !localAction.isEmpty &&
-                ownProps.isEmpty && !handAction && previousProps.isEmpty
+            let uninvolved = characters.count >= 4 && !localAction.isEmpty && !handAction && previousProps.isEmpty &&
+                (mentions.isEmpty || SceneLayoutRules.propCandidates(in: localAction, catalog: props).isEmpty)
             let graspCue = #"\b(?:clasp\w*|clutch\w*|grasp\w*|grab\w*|grip\w*|seiz\w*|hold(?:s|ing)?|carr(?:y|ies|ying)) (?:both hands (?:tightly )?on )?(?:the |a |an |his |her |their )?"#
             let explicitHold = localAction.range(of: graspCue, options: .regularExpression).flatMap { cue -> String? in
                 let objectPhrase = String(localAction[cue.upperBound...].prefix { !".;,!?".contains($0) })
