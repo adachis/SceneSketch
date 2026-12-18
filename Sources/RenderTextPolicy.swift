@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import Vision
 
@@ -5,7 +6,13 @@ enum RenderTextPolicy {
     static func letteringScore(_ image: CGImage, cpuOnly: Bool = false) -> Int {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = cpuOnly ? .fast : .accurate
-        if cpuOnly { request.usesCPUOnly = true }
+        if cpuOnly, let stages = try? request.supportedComputeStageDevices {
+            for (stage, devices) in stages {
+                if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
+        }
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
         request.minimumTextHeight = 0.012

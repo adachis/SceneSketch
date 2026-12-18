@@ -534,11 +534,14 @@ struct BoardEditor: View {
                     layoutProgress = .init(current: current, total: total, paused: false)
                 }
                 try Task.checkCancellation()
-                DocumentEditing.applyLayout(layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited)
-                if automaticDrawOver && models.drawingReady && SceneDrawOver.canDraw {
+                let applied = DocumentEditing.applyLayout(
+                    layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited
+                )
+                if applied && automaticDrawOver && models.drawingReady && SceneDrawOver.canDraw {
                     pendingDrawOvers.formUnion(document.frames.filter { frame in
-                        ids.contains(frame.id) && frame.scene3DOrigin == .automatic &&
-                            (frame.renderedKind != .drawOver || document.isImageStale(for: frame))
+                        guard let shot = layout.shots[frame.id], frame.scene3DOrigin == .automatic,
+                              frame.scene3D == shot.scene else { return false }
+                        return frame.renderedKind != .drawOver || document.isImageStale(for: frame)
                     }.map(\.id))
                     startPendingDrawOvers()
                 }

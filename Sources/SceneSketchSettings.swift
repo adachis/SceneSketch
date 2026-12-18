@@ -10,22 +10,7 @@ struct SceneSketchSettings: View {
     @AppStorage("interfaceLanguage") private var language = ""
     var body: some View {
         TabView {
-            Form {
-                Picker(L("Language"), selection: $language) {
-                    Text(L("System language")).tag("")
-                    ForEach(Localization.languages) { Text($0.displayName).tag($0.code) }
-                }
-                Toggle(L("Clean up short frame descriptions before rendering"), isOn: $promptCleanup)
-                Toggle(L("Draw over 3D scenes automatically"), isOn: $drawOver)
-                Section(L("Export defaults")) {
-                    Picker(L("Paper"), selection: $paper) {
-                        Text(L("Ask when exporting")).tag("")
-                        ForEach(ExportPaper.allCases) { Text(L($0.rawValue)).tag($0.rawValue) }
-                    }
-                    Picker(L("Orientation"), selection: $orientation) { ForEach(ExportOrientation.allCases) { Text(L($0.rawValue)).tag($0.rawValue) } }
-                    Picker(L("Layout"), selection: $layout) { ForEach(ExportLayout.allCases) { Text(L($0.label)).tag($0.rawValue) } }
-                }
-            }.formStyle(.grouped).tabItem { Label(L("General"), systemImage: "gearshape") }
+            generalPane.tabItem { Label(L("General"), systemImage: "gearshape") }
             ModelManagementView().padding(22).tabItem { Label(L("Models"), systemImage: "externaldrive") }
         }.frame(width: 700, height: 640)
             .onChange(of: language) { _, value in
@@ -35,6 +20,25 @@ struct SceneSketchSettings: View {
             .environment(\.locale, Locale(identifier: Localization.code))
             .environment(\.layoutDirection, Localization.isRightToLeft ? .rightToLeft : .leftToRight)
             .id(language)
+    }
+
+    var generalPane: some View {
+        Form {
+            Picker(L("Language"), selection: $language) {
+                Text(L("System language")).tag("")
+                ForEach(Localization.languages) { Text($0.displayName).tag($0.code) }
+            }
+            Toggle(L("Clean up short frame descriptions before rendering"), isOn: $promptCleanup)
+            Toggle(L("Draw over 3D scenes automatically"), isOn: $drawOver)
+            Section(L("Export defaults")) {
+                Picker(L("Paper"), selection: $paper) {
+                    Text(L("Ask when exporting")).tag("")
+                    ForEach(ExportPaper.allCases) { Text(L($0.rawValue)).tag($0.rawValue) }
+                }
+                Picker(L("Orientation"), selection: $orientation) { ForEach(ExportOrientation.allCases) { Text(L($0.rawValue)).tag($0.rawValue) } }
+                Picker(L("Layout"), selection: $layout) { ForEach(ExportLayout.allCases) { Text(L($0.label)).tag($0.rawValue) } }
+            }
+        }.formStyle(.grouped)
     }
 }
 

@@ -211,6 +211,9 @@ struct FrameEditor: View {
                         if document.isImageStale(for: frame), frame.renderedKind == .drawOver {
                             Text(L("Drawing is out of date")).font(.callout).foregroundStyle(.secondary)
                         }
+                        if hasScene3D && catalogReady {
+                            generationButton(frame: frame, sceneAvailable: true)
+                        }
                         Picker(L("Scene"), selection: $document.frames[index].sceneID) {
                             ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) }
                         }
@@ -296,19 +299,9 @@ struct FrameEditor: View {
                             )
                             .padding(.top, 4)
                         }
-                        Button {
-                            if hasScene3D { viewMode = .image }
-                            generate()
-                        } label: {
-                            Label(
-                                generationLabel(frame: frame, sceneAvailable: hasScene3D && catalogReady),
-                                systemImage: "pencil.and.outline"
-                            )
-                            .frame(maxWidth: .infinity)
+                        if !hasScene3D || !catalogReady {
+                            generationButton(frame: frame, sceneAvailable: false)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (document.frames[index].scene3D == nil || !models.catalog3DInstalled))
                     }
                     .padding(20)
                 }
@@ -340,6 +333,19 @@ struct FrameEditor: View {
                 Button(L("Remove reference"), role: .destructive) { if let id = removing { document.frames[index].referenceIDs.removeAll { $0 == id }; document.removeUnusedReferences() }; removing = nil }
             }
         }
+    }
+
+    private func generationButton(frame: StoryboardFrame, sceneAvailable: Bool) -> some View {
+        Button {
+            if sceneAvailable { viewMode = .image }
+            generate()
+        } label: {
+            Label(generationLabel(frame: frame, sceneAvailable: sceneAvailable), systemImage: "pencil.and.outline")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!sceneAvailable && frame.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private func generationLabel(frame: StoryboardFrame, sceneAvailable: Bool) -> String {
