@@ -139,7 +139,8 @@ enum SceneLayoutChecks {
         let session = try await ShotEnricher.Session.load(modelRoot: root, forceFallback: fallback)
         let loadSeconds = seconds(since: start)
         var timing: [String: Double] = [:]
-        var inference: [String: [String: Int]] = [:]
+        var inference: [String: LayoutInferenceMetrics] = [:]
+        MLX.Memory.peakMemory = 0
         do {
             for production in suite.productions {
                 let fixture = fixture(production, shots: suite.shots.filter { $0.production == production.id })
@@ -154,8 +155,7 @@ enum SceneLayoutChecks {
                     try scene.encodedData(sortedKeys: true, prettyPrinted: true)
                         .write(to: output.appendingPathComponent(id + ".scene.json"), options: .atomic)
                     timing[id] = result.seconds
-                    inference[id] = ["turns": result.inference.turns, "generatedTokens": result.inference.generatedTokens,
-                                     "maxTurnsPerCharacter": result.inference.maxTurnsPerCharacter]
+                    inference[id] = result.inference
                     print(String(format: "%@ %.3f s", id, result.seconds))
                 }
             }
@@ -165,10 +165,11 @@ enum SceneLayoutChecks {
         }
         await session.unload()
         let mean = timing.values.reduce(0, +) / Double(timing.count)
+        let inferenceData = try JSONSerialization.jsonObject(with: JSONEncoder().encode(inference))
         let document: [String: Any] = [
             "model": choice.label, "scratchpad": scratchpad, "shotCount": timing.count,
             "loadSeconds": loadSeconds, "meanSeconds": mean, "maxSeconds": timing.values.max() ?? 0,
-            "shots": timing, "inferenceByShot": inference,
+            "shots": timing, "inferenceByShot": inferenceData, "peakMemoryBytes": MLX.Memory.peakMemory,
         ]
         let data = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: output.appendingPathComponent("timing.json"), options: .atomic)

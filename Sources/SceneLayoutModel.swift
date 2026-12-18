@@ -114,10 +114,12 @@ enum SceneLayoutModel {
                     zip(first.prefix(length), next.dropLast()).prefix { $0 == $1 }.count
                 }
                 if length > 0 {
+                    let start = ContinuousClock.now
                     let cache = model.model.newCache(parameters: nil)
                     let tokens = MLXArray(Array(first.prefix(length)))
                     let output = model.model(.init(tokens: tokens[.newAxis]), cache: cache, state: nil)
                     eval(cache)
+                    LayoutInferenceMetrics.current?.recordPrompt(prefilled: length, since: start)
                     prefix = PromptPrefix(length: length, cache: cache, state: output.state)
                 } else {
                     prefix = nil
@@ -180,6 +182,8 @@ enum SceneLayoutModel {
         var selected: [String: String] = [:]
         var generated = 0
         let numbered = !usesSingleAnswerMenu(slots)
+        let metrics = LayoutInferenceMetrics.current
+        var firstForward = true
         let result = try slots.enumerated().map { index, slot in
             if numbered {
                 let marker = "\n\(index + 1)."
@@ -197,12 +201,21 @@ enum SceneLayoutModel {
                     token = digits[0]
                     pending.append(letters[token])
                 } else {
+                    let start = ContinuousClock.now
                     let input = MLXArray(pending)
                     let output = model.model(.init(tokens: input[.newAxis]), cache: cache, state: state)
                     state = output.state
                     let allowed = MLXArray(digits.map { Int32(letters[$0]) })
                     let scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)
                     token = digits[argMax(scores, axis: -1).item(Int.self)]
+                    if firstForward {
+                        let cached = prefix?.length ?? 0
+                        metrics?.recordPrompt(tokens: prompt.count, prefilled: prompt.count - cached,
+                                              cached: cached, since: start)
+                        firstForward = false
+                    } else {
+                        metrics?.recordDecode(since: start)
+                    }
                     pending = [letters[token]]
                 }
                 remaining = remaining.filter { codes[$0][place] == token }

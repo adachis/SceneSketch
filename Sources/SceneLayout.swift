@@ -90,6 +90,11 @@ struct LayoutInferenceMetrics: Codable, Sendable {
     var turns = 0
     var generatedTokens = 0
     var maxTurnsPerCharacter = 0
+    var promptTokens = 0
+    var prefilledTokens = 0
+    var cachedTokens = 0
+    var prefillSeconds = 0.0
+    var decodeSeconds = 0.0
 
     final class Counter: Sendable {
         private let value = OSAllocatedUnfairLock(initialState: LayoutInferenceMetrics())
@@ -101,6 +106,21 @@ struct LayoutInferenceMetrics: Codable, Sendable {
             }
         }
 
+        func recordPrompt(tokens: Int = 0, prefilled: Int, cached: Int = 0, since start: ContinuousClock.Instant) {
+            let seconds = start.duration(to: .now).seconds
+            value.withLock {
+                $0.promptTokens += tokens
+                $0.prefilledTokens += prefilled
+                $0.cachedTokens += cached
+                $0.prefillSeconds += seconds
+            }
+        }
+
+        func recordDecode(since start: ContinuousClock.Instant) {
+            let seconds = start.duration(to: .now).seconds
+            value.withLock { $0.decodeSeconds += seconds }
+        }
+
         func recordCharacter(turns: Int) {
             value.withLock { $0.maxTurnsPerCharacter = max($0.maxTurnsPerCharacter, turns) }
         }
@@ -109,6 +129,12 @@ struct LayoutInferenceMetrics: Codable, Sendable {
     }
 
     @TaskLocal static var current: Counter?
+}
+
+private extension Duration {
+    var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
 }
 
 struct SceneLayoutResult: Sendable {
