@@ -1,8 +1,24 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+/** Quantize a position or distance (meters) to a 0.1 mm integer grid. */
+export function gridPos(v) {
+  return Math.round(v * 1e4) || 0;
+}
+
+/** Quantize an angle (degrees) to a 0.001 degree integer grid. */
+export function gridAngle(v) {
+  return Math.round(v * 1e3) || 0;
+}
+
+/** Quantize a score or normalized projection coordinate to a 1e-6 integer grid. */
+export function gridScore(v) {
+  return Math.round(v * 1e6) || 0;
+}
 
 const LOW_POSES = new Set([
   'pose.lie_floor_unconscious',
@@ -245,7 +261,7 @@ function computeEmptyCastPosition(targetSpotId, setSpec, shotType) {
     const dx = cx - tx;
     const dz = cz - tz;
     const norm = Math.hypot(dx, dz);
-    if (norm > 0.2) {
+    if (gridPos(norm) > gridPos(0.2)) {
       vx = dx / norm;
       vz = dz / norm;
     } else {
@@ -255,7 +271,7 @@ function computeEmptyCastPosition(targetSpotId, setSpec, shotType) {
   } else {
     vx = -Math.sin(yawRad);
     vz = -Math.cos(yawRad);
-    if (Math.abs(vx) < 1e-4 && Math.abs(vz) < 1e-4) {
+    if (gridScore(Math.abs(vx)) < gridScore(1e-4) && gridScore(Math.abs(vz)) < gridScore(1e-4)) {
       vx = 0;
       vz = 1;
     }
@@ -536,7 +552,7 @@ export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, foc
   const subTw = subject.facing?.toward || '';
   const othTw = other.facing?.toward || '';
 
-  if (sep > 2.3 && subTw === other.id) {
+  if (gridPos(sep) > gridPos(2.3) && subTw === other.id) {
     return {
       shot: v0Shot,
       from: { behind: subId, distance: 2.2, height: heightForCast(other) },
@@ -544,7 +560,7 @@ export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, foc
       lens_mm: lens,
     };
   }
-  if (sep > 2.3 && othTw === subId) {
+  if (gridPos(sep) > gridPos(2.3) && othTw === subId) {
     return {
       shot: v0Shot,
       from: { behind: other.id, distance: 2.2, height: heightForCast(subject) },
@@ -648,7 +664,7 @@ export function resolveAtPlacement(at, setSpec, warnings = null) {
 export function computeYawToward(sourcePos, targetPos) {
   const dx = targetPos.x - sourcePos.x;
   const dz = targetPos.z - sourcePos.z;
-  if (dx * dx + dz * dz < 1e-6) {
+  if (gridPos(Math.hypot(dx, dz)) < gridPos(1e-3)) {
     return 0;
   }
   return Math.atan2(-dx, -dz) * RAD2DEG;
@@ -741,7 +757,7 @@ function resolveOpeningInfo(subject, setSpec) {
       const minY = op.kind === 'window' ? oy + 0.78 : oy;
       const maxY = op.kind === 'window' ? oy + 2.12 : oy + 2.1;
       const td = op.through_dir || [0, 0, -1];
-      const alongX = Math.abs(td[2]) > Math.abs(td[0]);
+      const alongX = gridScore(Math.abs(td[2])) > gridScore(Math.abs(td[0]));
       const corners = [
         new THREE.Vector3(ox + (alongX ? -halfW : 0), minY, oz + (alongX ? 0 : -halfW)),
         new THREE.Vector3(ox + (alongX ? halfW : 0), minY, oz + (alongX ? 0 : halfW)),
@@ -771,7 +787,7 @@ function isInsideInteriorRoom(pos, setSpec, margin = 0.22) {
     const n = w.normal;
     const c = w.center;
     const dot = (pos.x - c[0]) * n[0] + (pos.y - c[1]) * n[1] + (pos.z - c[2]) * n[2];
-    if (dot < margin) {
+    if (gridPos(dot) < gridPos(margin)) {
       return false;
     }
   }
@@ -787,7 +803,7 @@ function clampInsideRoom(pos, setSpec, margin = 0.26) {
     const n = new THREE.Vector3(w.normal[0], w.normal[1], w.normal[2]).normalize();
     const c = new THREE.Vector3(w.center[0], w.center[1], w.center[2]);
     const dot = out.clone().sub(c).dot(n);
-    if (dot < margin) {
+    if (gridPos(dot) < gridPos(margin)) {
       out.addScaledVector(n, margin - dot);
     }
   }
@@ -825,7 +841,7 @@ function projectBoxNdc(box, camera) {
   let inFront = 0;
   for (const p of pts) {
     const pCam = p.clone().applyMatrix4(camera.matrixWorldInverse);
-    if (pCam.z < -0.02) inFront++;
+    if (gridPos(pCam.z) < gridPos(-0.02)) inFront++;
     p.project(camera);
     minX = Math.min(minX, p.x);
     minY = Math.min(minY, p.y);
@@ -844,12 +860,13 @@ function boxOverlapRatio(a, b) {
   const by0 = Math.max(-1, b.minY);
   const bx1 = Math.min(1, b.maxX);
   const by1 = Math.min(1, b.maxY);
-  if (ax1 <= ax0 || ay1 <= ay0 || bx1 <= bx0 || by1 <= by0) return 0;
+  if (gridScore(ax1) <= gridScore(ax0) || gridScore(ay1) <= gridScore(ay0) ||
+      gridScore(bx1) <= gridScore(bx0) || gridScore(by1) <= gridScore(by0)) return 0;
   const ix0 = Math.max(ax0, bx0);
   const iy0 = Math.max(ay0, by0);
   const ix1 = Math.min(ax1, bx1);
   const iy1 = Math.min(ay1, by1);
-  if (ix1 <= ix0 || iy1 <= iy0) return 0;
+  if (gridScore(ix1) <= gridScore(ix0) || gridScore(iy1) <= gridScore(iy0)) return 0;
   const iArea = (ix1 - ix0) * (iy1 - iy0);
   const areaA = (ax1 - ax0) * (ay1 - ay0);
   const areaB = (bx1 - bx0) * (by1 - by0);
@@ -864,7 +881,7 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
 
   const toBg = bgHead.clone().sub(fgHead);
   toBg.y = 0;
-  if (toBg.lengthSq() < 1e-4) {
+  if (gridPos(toBg.length()) < gridPos(0.01)) {
     const yawRad = (fgEntry.yaw || 0) * DEG2RAD;
     toBg.set(-Math.sin(yawRad), 0, -Math.cos(yawRad));
   }
@@ -873,14 +890,14 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
 
   const isCar = setSpec?.id === 'set.car_interior';
   const sep = fgHead.distanceTo(bgHead);
-  const dists = isCar ? [0.95, 1.15] : (sep < 1.1 ? [0.95, 1.18, 1.45, 1.75] : [1.15, 1.40, 1.70, 2.05]);
-  const azList = sep < 1.1 ? [42, 54, 66, 78, 86] : [28, 38, 48, 60, 72, 84];
+  const dists = isCar ? [0.95, 1.15] : (gridPos(sep) < gridPos(1.1) ? [0.95, 1.18, 1.45, 1.75] : [1.15, 1.40, 1.70, 2.05]);
+  const azList = gridPos(sep) < gridPos(1.1) ? [42, 54, 66, 78, 86] : [28, 38, 48, 60, 72, 84];
   const lensList = [baseLens, 38, 30, 26];
   const heightDiff = Math.abs(fgHead.y - bgHead.y);
-  const camYChoices = heightDiff > 0.45
+  const camYChoices = gridPos(heightDiff) > gridPos(0.45)
     ? [camY, (fgHead.y + bgHead.y) * 0.5 + 0.35, bgHead.y + 0.65]
     : [camY];
-  const targetYChoices = heightDiff > 0.45
+  const targetYChoices = gridPos(heightDiff) > gridPos(0.45)
     ? [bgHead.y * 0.55 + fgHead.y * 0.45, bgHead.y * 0.35 + fgHead.y * 0.65, bgHead.y * 0.72 + fgHead.y * 0.28]
     : [bgHead.y * 0.72 + fgHead.y * 0.28];
 
@@ -907,11 +924,11 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
             if (!isCar && setSpec?.interior) {
               candPos = clampInsideRoom(candPos, setSpec, 0.28);
             }
-            if (candPos.distanceTo(fgHead) < 0.60) continue;
+            if (gridPos(candPos.distanceTo(fgHead)) < gridPos(0.60)) continue;
 
             const camToBg = bgHead.clone().sub(candPos);
             camToBg.y = 0;
-            const camRight = camToBg.lengthSq() > 1e-4
+            const camRight = gridPos(camToBg.length()) > gridPos(0.01)
               ? new THREE.Vector3().crossVectors(camToBg.normalize(), WORLD_UP).normalize()
               : sideRight;
 
@@ -926,33 +943,37 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
 
                 const fgNdc = fgHead.clone().project(cam);
                 const bgNdc = bgHead.clone().project(cam);
-                if (fgNdc.z > 1 || bgNdc.z > 1 || fgNdc.z < -1 || bgNdc.z < -1) continue;
+                if (gridScore(fgNdc.z) > gridScore(1) || gridScore(bgNdc.z) > gridScore(1) ||
+                    gridScore(fgNdc.z) < gridScore(-1) || gridScore(bgNdc.z) < gridScore(-1)) continue;
 
                 const fgAbsX = Math.abs(fgNdc.x);
                 const bgAbsX = Math.abs(bgNdc.x);
-                if (fgAbsX < 0.44 || fgAbsX > 0.84) continue;
-                if (fgNdc.y < -0.62 || fgNdc.y > 0.85) continue;
-                if (bgAbsX > 0.78 || bgNdc.y < -0.70 || bgNdc.y > 0.82) continue;
-                if (Math.sign(fgNdc.x) === Math.sign(bgNdc.x) && Math.abs(fgNdc.x - bgNdc.x) < 0.45) continue;
+                if (gridScore(fgAbsX) < gridScore(0.44) || gridScore(fgAbsX) > gridScore(0.84)) continue;
+                if (gridScore(fgNdc.y) < gridScore(-0.62) || gridScore(fgNdc.y) > gridScore(0.85)) continue;
+                if (gridScore(bgAbsX) > gridScore(0.78) || gridScore(bgNdc.y) < gridScore(-0.70) ||
+                    gridScore(bgNdc.y) > gridScore(0.82)) continue;
+                if (Math.sign(gridScore(fgNdc.x)) === Math.sign(gridScore(bgNdc.x)) &&
+                    gridScore(Math.abs(fgNdc.x - bgNdc.x)) < gridScore(0.45)) continue;
 
                 const fgScr = projectBoxNdc(fgBox, cam);
                 const bgScr = projectBoxNdc(bgBox, cam);
                 if (fgScr.inFront < 4 || bgScr.inFront < 4) continue;
                 const fgBoxCenterX = (fgScr.minX + fgScr.maxX) * 0.5;
-                if (Math.abs(fgBoxCenterX) < 0.42) continue;
+                if (gridScore(Math.abs(fgBoxCenterX)) < gridScore(0.42)) continue;
 
                 const overlap = boxOverlapRatio(fgScr, bgScr);
                 let behindCount = 0;
                 for (const other of allCast) {
                   const pCam = (other.headWorld || other.position).clone().applyMatrix4(cam.matrixWorldInverse);
-                  if (pCam.z >= -0.20) behindCount++;
+                  if (gridPos(pCam.z) >= gridPos(-0.20)) behindCount++;
                 }
 
-                if (overlap + behindCount * 0.5 < fallbackOverlap) {
-                  fallbackOverlap = overlap + behindCount * 0.5;
+                const fbScore = overlap + behindCount * 0.5;
+                if (gridScore(fbScore) < gridScore(fallbackOverlap)) {
+                  fallbackOverlap = fbScore;
                   fallbackBest = { position: candPos.clone(), target: target.clone(), fov };
                 }
-                if (overlap >= 0.16) continue;
+                if (gridScore(overlap) >= gridScore(0.16)) continue;
 
                 const insideBonus = isInsideInteriorRoom(candPos, setSpec, 0.22) ? 0 : 50;
                 const fgTargetDist = Math.abs(fgAbsX - 0.55);
@@ -966,7 +987,7 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
                   (azDeg - 26) * 0.03 +
                   (lens !== baseLens ? 1.5 : 0);
 
-                if (score < bestScore) {
+                if (gridScore(score) < gridScore(bestScore)) {
                   bestScore = score;
                   best = { position: candPos.clone(), target: target.clone(), fov };
                 }
@@ -976,7 +997,7 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
         }
       }
     }
-    if (best && bestScore < 6) break;
+    if (best && gridScore(bestScore) < gridScore(6)) break;
   }
 
   return best || fallbackBest;
@@ -1013,26 +1034,28 @@ function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = n
   for (const c of castList) {
     const headPt = c.headWorld || c.position.clone().add(new THREE.Vector3(0, 1.35, 0));
     const headCam = headPt.clone().applyMatrix4(cam.matrixWorldInverse);
-    if (headCam.z >= -0.22) return false;
+    if (gridPos(headCam.z) >= gridPos(-0.22)) return false;
     const posCam = c.position.clone().applyMatrix4(cam.matrixWorldInverse);
-    if (posCam.z >= -0.15) return false;
+    if (gridPos(posCam.z) >= gridPos(-0.15)) return false;
 
     if (isOts) {
       // In OTS, foreground shoulder may extend past edge; require foreground head & background upper body in frame.
       if (c.id === fgBehindId) {
         const hp = headPt.clone().project(cam);
-        if (Math.abs(hp.x) > 0.94 || Math.abs(hp.y) > 0.92) return false;
+        if (gridScore(Math.abs(hp.x)) > gridScore(0.94) || gridScore(Math.abs(hp.y)) > gridScore(0.92)) return false;
       } else if (primaryIds.has(c.id)) {
         const head = c.headWorld || c.position.clone().add(new THREE.Vector3(0, 1.4, 0));
         const chest = c.chestWorld || c.position.clone().add(new THREE.Vector3(0, 1.0, 0));
         for (const pt of [head, chest]) {
           const p = pt.clone().project(cam);
-          if (p.z < -1 || p.z > 1 || Math.abs(p.x) > 0.94 || Math.abs(p.y) > 0.94) return false;
+          if (gridScore(p.z) < gridScore(-1) || gridScore(p.z) > gridScore(1) ||
+              gridScore(Math.abs(p.x)) > gridScore(0.94) || gridScore(Math.abs(p.y)) > gridScore(0.94)) return false;
         }
       } else {
         // Non-primary cast (e.g. spot-targeted OTS like bw_08): ensure head is inside frustum.
         const hp = headPt.clone().project(cam);
-        if (hp.z < -1 || hp.z > 1 || Math.abs(hp.x) > 0.96 || Math.abs(hp.y) > 0.96) return false;
+        if (gridScore(hp.z) < gridScore(-1) || gridScore(hp.z) > gridScore(1) ||
+            gridScore(Math.abs(hp.x)) > gridScore(0.96) || gridScore(Math.abs(hp.y)) > gridScore(0.96)) return false;
       }
       continue;
     }
@@ -1040,29 +1063,31 @@ function isFramingSatisfied(cam, castList, shotLower, primaryIds, fgBehindId = n
     if (isTight) {
       const distClose = c.position.distanceTo(headPt) + 0.1;
       if (primaryIds.has(c.id)) {
-        if (headCam.length() < (shotLower === 'extreme close-up' ? 0.45 : 0.65)) return false;
+        if (gridPos(headCam.length()) < gridPos(shotLower === 'extreme close-up' ? 0.45 : 0.65)) return false;
         const reqBox = getCastRequiredBox(c, shotLower, castList.length);
         const scr = projectBoxNdc(reqBox, cam);
-        if (scr.inFront < 8 || scr.minX < -0.96 || scr.maxX > 0.96 || scr.minY < -0.96 || scr.maxY > 0.96) {
+        if (scr.inFront < 8 || gridScore(scr.minX) < gridScore(-0.96) || gridScore(scr.maxX) > gridScore(0.96) ||
+            gridScore(scr.minY) < gridScore(-0.96) || gridScore(scr.maxY) > gridScore(0.96)) {
           return false;
         }
       } else if (c.headWorld) {
         // Secondary cast near the primary subject shouldn't sit just outside the bottom/side frustum edge.
         const hp = headPt.clone().project(cam);
-        if (Math.abs(hp.x) > 0.98 || Math.abs(hp.y) > 0.98) {
-          if (distClose > 0 && headCam.length() < 2.2) return false;
+        if (gridScore(Math.abs(hp.x)) > gridScore(0.98) || gridScore(Math.abs(hp.y)) > gridScore(0.98)) {
+          if (gridPos(distClose) > 0 && gridPos(headCam.length()) < gridPos(2.2)) return false;
         }
       }
       continue;
     }
 
-    if (headCam.length() < 0.62) return false;
+    if (gridPos(headCam.length()) < gridPos(0.62)) return false;
     const reqBox = getCastRequiredBox(c, shotLower, castList.length);
     const scr = projectBoxNdc(reqBox, cam);
     if (scr.inFront < 8) return false;
     const isThroughCast = Boolean(c.spec?.facing?.through);
     const pad = (shotLower === 'wide' || shotLower === 'extreme wide') ? (isThroughCast ? 1.05 : 1.015) : 0.995;
-    if (scr.minX < -pad || scr.maxX > pad || scr.minY < -pad || scr.maxY > pad) {
+    if (gridScore(scr.minX) < gridScore(-pad) || gridScore(scr.maxX) > gridScore(pad) ||
+        gridScore(scr.minY) < gridScore(-pad) || gridScore(scr.maxY) > gridScore(pad)) {
       return false;
     }
   }
@@ -1098,14 +1123,14 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   let anyBehind = false;
   for (const c of castList) {
     const hc = (c.headWorld || c.position).clone().applyMatrix4(testCam.matrixWorldInverse);
-    if (hc.z >= -0.22) {
+    if (gridPos(hc.z) >= gridPos(-0.22)) {
       anyBehind = true;
       break;
     }
   }
 
   const frameList = (isTight && !anyBehind && castList.some((c) => primaryIds.has(c.id)))
-    ? castList.filter((c) => primaryIds.has(c.id) || (c.headWorld && c.headWorld.distanceTo((anchorSubject || castList[0]).headWorld || new THREE.Vector3()) < 1.5))
+    ? castList.filter((c) => primaryIds.has(c.id) || (c.headWorld && gridPos(c.headWorld.distanceTo((anchorSubject || castList[0]).headWorld || new THREE.Vector3())) < gridPos(1.5)))
     : castList;
 
   const centroid = new THREE.Vector3();
@@ -1124,7 +1149,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   const pivot = anyBehind ? allCentroid : centroid;
   const origDir = position.clone().sub(pivot);
   const origHoriz = new THREE.Vector3(origDir.x, 0, origDir.z);
-  if (origHoriz.lengthSq() < 1e-4) origHoriz.set(0, 0, 1);
+  if (gridPos(origHoriz.length()) < gridPos(0.01)) origHoriz.set(0, 0, 1);
   const baseDist = Math.max(1.2, origHoriz.length());
   const baseUnit = origHoriz.clone().normalize();
   const maxY = setSpec?.interior && setSpec?.size ? setSpec.size[1] - 0.25 : 4.5;
@@ -1140,12 +1165,20 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
     ? [1.0, 1.3, 1.7]
     : (anyBehind ? [0.75, 1.0, 1.28, 1.6, 2.1, 2.8] : [1.0, 1.28, 1.6, 2.0, 2.6, 3.3]);
   const dyList = isCar ? [0, -0.18, 0.12] : [0, 0.18, -0.18];
-  const fovList = [...new Set([
+  const fovList = [];
+  const seenFovGrid = new Set();
+  for (const candF of [
     fov,
-    Math.min(64, fov + 8),
-    Math.max(fov, 54),
-    Math.max(fov, 64),
-  ])];
+    gridAngle(fov + 8) < gridAngle(64) ? fov + 8 : 64,
+    gridAngle(fov) > gridAngle(54) ? fov : 54,
+    gridAngle(fov) > gridAngle(64) ? fov : 64,
+  ]) {
+    const gf = gridAngle(candF);
+    if (!seenFovGrid.has(gf)) {
+      seenFovGrid.add(gf);
+      fovList.push(candF);
+    }
+  }
 
   let best = null;
   let bestScore = Infinity;
@@ -1171,7 +1204,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
                 candPos.z = THREE.MathUtils.clamp(candPos.z, -0.78, 1.28);
               } else if (setSpec?.interior) {
                 candPos = clampInsideRoom(candPos, setSpec, 0.28);
-                if (setSpec.id === 'set.bar' && candPos.z < -2.05) continue;
+                if (setSpec.id === 'set.bar' && gridPos(candPos.z) < gridPos(-2.05)) continue;
               }
 
               testCam.position.copy(candPos);
@@ -1183,16 +1216,16 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
                 Math.abs(azDeg) * 0.05 +
                 candTarget.distanceTo(target) * 1.1 +
                 Math.abs(dScale - 1.0) * 0.9;
-              if (score < bestScore) {
+              if (gridScore(score) < gridScore(bestScore)) {
                 bestScore = score;
                 best = { position: candPos.clone(), target: candTarget.clone(), fov: candFov };
               }
             }
           }
         }
-        if (best && bestScore < 1.5) break;
+        if (best && gridScore(bestScore) < gridScore(1.5)) break;
       }
-      if (best && bestScore < 2.0) break;
+      if (best && gridScore(bestScore) < gridScore(2.0)) break;
     }
     if (best) break;
   }
@@ -1389,12 +1422,12 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
         const clampedMinY = Math.max(-1, scr.minY);
         const clampedMaxY = Math.min(1, scr.maxY);
         const fracH = Math.max(0, (clampedMaxY - clampedMinY) * 0.5);
-        if (fracH >= 0.38) {
+        if (gridScore(fracH) >= gridScore(0.38)) {
           break;
         }
         const subCenter = subBox.getCenter(new THREE.Vector3());
         const d = position.distanceTo(subCenter);
-        if (d > 1.35) {
+        if (gridPos(d) > gridPos(1.35)) {
           position.lerp(subCenter, 0.18);
           position.y = Math.max(camY, position.y);
         } else {
@@ -1413,7 +1446,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           let clipped = false;
           for (const c of openingInfo.corners) {
             const p = c.clone().project(testCam);
-            if (Math.abs(p.x) > 0.94 || Math.abs(p.y) > 0.94) {
+            if (gridScore(Math.abs(p.x)) > gridScore(0.94) || gridScore(Math.abs(p.y)) > gridScore(0.94)) {
               clipped = true;
               break;
             }
@@ -1434,12 +1467,12 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
       const baseDist = Math.max(0.85, (from.distance ?? 2.6) * preset.distScale);
       const anchorPos = anchorSubject.position;
       const horizDist = Math.hypot(position.x - anchorPos.x, position.z - anchorPos.z);
-      const nearBackbar = setSpec.id === 'set.bar' && position.z < -2.3;
-      const sideClamped = (dirKey === 'left' || dirKey === 'right') && clampAmt > 0.25;
-      if (horizDist < Math.min(1.15, baseDist * 0.72) || nearBackbar || sideClamped) {
+      const nearBackbar = setSpec.id === 'set.bar' && gridPos(position.z) < gridPos(-2.3);
+      const sideClamped = (dirKey === 'left' || dirKey === 'right') && gridPos(clampAmt) > gridPos(0.25);
+      if (gridPos(horizDist) < gridPos(Math.min(1.15, baseDist * 0.72)) || nearBackbar || sideClamped) {
         const origOffset = preClamp.clone().sub(anchorPos);
         origOffset.y = 0;
-        const unit = origOffset.lengthSq() > 1e-4 ? origOffset.normalize() : new THREE.Vector3(0, 0, 1);
+        const unit = gridPos(origOffset.length()) > gridPos(0.01) ? origOffset.normalize() : new THREE.Vector3(0, 0, 1);
         const tryAngles = (dirKey === 'left' || dirKey === 'right')
           ? [180, 150, -150, 120, -120, 90, -90]
           : [180, 150, -150, 120, -120, 90, -90, 60, -60];
@@ -1449,17 +1482,17 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           const rot = unit.clone().applyAxisAngle(WORLD_UP, aDeg * DEG2RAD);
           const rawCand = new THREE.Vector3(anchorPos.x + rot.x * baseDist, position.y, anchorPos.z + rot.z * baseDist);
           const cand = clampInsideRoom(rawCand, setSpec, 0.28);
-          if (setSpec.id === 'set.bar' && cand.z < -2.1) continue;
+          if (setSpec.id === 'set.bar' && gridPos(cand.z) < gridPos(-2.1)) continue;
           const hd = Math.hypot(cand.x - anchorPos.x, cand.z - anchorPos.z);
           const cAmt = rawCand.distanceTo(cand);
           const scoreAlt = hd - cAmt * 1.5;
-          if (scoreAlt > bestScoreAlt) {
+          if (gridScore(scoreAlt) > gridScore(bestScoreAlt)) {
             bestScoreAlt = scoreAlt;
             bestAlt = cand;
           }
         }
         const curScore = horizDist - clampAmt * 1.5;
-        if (bestAlt && (nearBackbar || bestScoreAlt > curScore + 0.15)) {
+        if (bestAlt && (nearBackbar || gridScore(bestScoreAlt) > gridScore(curScore + 0.15))) {
           position.copy(bestAlt);
         }
       }
@@ -1515,7 +1548,7 @@ export function hideOccludingWalls(camera, castEntries, walls) {
         (camera.position.x - c[0]) * n[0] +
         (camera.position.y - c[1]) * n[1] +
         (camera.position.z - c[2]) * n[2];
-      if (dot < -0.05) {
+      if (gridPos(dot) < gridPos(-0.05)) {
         wallGroup.visible = false;
         hiddenWallIds.push(wallId);
       }
@@ -1545,13 +1578,13 @@ export function hideOccludingWalls(camera, castEntries, walls) {
       if (blocksCast) break;
       const dir = pt.clone().sub(camera.position);
       const dist = dir.length();
-      if (dist < 1e-4) continue;
+      if (gridPos(dist) < gridPos(1e-4)) continue;
       dir.normalize();
       raycaster.set(camera.position, dir);
       raycaster.near = 0.02;
-      raycaster.far = dist - 0.06;
+      raycaster.far = dist - 0.059;
       const hits = raycaster.intersectObjects(wallMeshes, false);
-      if (hits.length > 0) {
+      if (hits.some((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(dist - 0.06))) {
         blocksCast = true;
         break;
       }

@@ -1,5 +1,6 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
-import { clampInsideRoom } from './cameraResolver.js';
+import { clampInsideRoom, gridPos, gridScore } from './cameraResolver.js';
 
 const DEG2RAD = Math.PI / 180;
 const MIN_CAST_SEPARATION_M = 0.55;
@@ -89,12 +90,12 @@ function getCastCollisionBoxAt(entry, pos) {
 function boxesIntersectWithMargin(a, b, margin = 0) {
   if (!a || !b || a.isEmpty() || b.isEmpty()) return false;
   return (
-    a.max.x + margin > b.min.x &&
-    a.min.x - margin < b.max.x &&
-    a.max.y > b.min.y &&
-    a.min.y < b.max.y &&
-    a.max.z + margin > b.min.z &&
-    a.min.z - margin < b.max.z
+    gridPos(a.max.x + margin) > gridPos(b.min.x) &&
+    gridPos(a.min.x - margin) < gridPos(b.max.x) &&
+    gridPos(a.max.y) > gridPos(b.min.y) &&
+    gridPos(a.min.y) < gridPos(b.max.y) &&
+    gridPos(a.max.z + margin) > gridPos(b.min.z) &&
+    gridPos(a.min.z - margin) < gridPos(b.max.z)
   );
 }
 
@@ -142,7 +143,7 @@ export function extractSetFurnitureBoxes(setGroup) {
       }
     });
     if (box.isEmpty()) return;
-    if (box.max.y <= 0.06) return;
+    if (gridPos(box.max.y) <= gridPos(0.06)) return;
     boxes.push({ id: name, node, box, category });
   };
 
@@ -198,12 +199,12 @@ function isCastPositionFree(candPos, entry, others, furnitureBoxes, exemptIds) {
       continue;
     }
     const d = Math.hypot(candPos.x - other.position.x, candPos.z - other.position.z);
-    if (d < TARGET_CAST_SEPARATION_M - 0.04) {
+    if (gridPos(d) < gridPos(TARGET_CAST_SEPARATION_M - 0.04)) {
       return false;
     }
     if (other.headWorld) {
       const dh = Math.hypot(candHead.x - other.headWorld.x, candHead.z - other.headWorld.z);
-      if (dh < MIN_CAST_SEPARATION_M) {
+      if (gridPos(dh) < gridPos(MIN_CAST_SEPARATION_M)) {
         return false;
       }
     }
@@ -213,7 +214,7 @@ function isCastPositionFree(candPos, entry, others, furnitureBoxes, exemptIds) {
     const cBox = getCastCollisionBoxAt(entry, candPos);
     for (const fb of furnitureBoxes) {
       if (exemptIds.has(fb.id)) continue;
-      if (fb.box.min.y > candPos.y + 1.45) continue;
+      if (gridPos(fb.box.min.y) > gridPos(candPos.y + 1.45)) continue;
       if (boxesIntersectWithMargin(cBox, fb.box, 0.02)) {
         return false;
       }
@@ -261,7 +262,7 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       if (aTouch && bTouch) continue;
 
       const dist = Math.hypot(a.position.x - b.position.x, a.position.z - b.position.z);
-      if (dist >= MIN_CAST_SEPARATION_M) continue;
+      if (gridPos(dist) >= gridPos(MIN_CAST_SEPARATION_M)) continue;
 
       const aPinned = Boolean(a.spec?.pinned);
       const bPinned = Boolean(b.spec?.pinned);
@@ -276,8 +277,8 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       } else if (!aPinned && !bPinned) {
         const sizeA = castEstimateSize(a);
         const sizeB = castEstimateSize(b);
-        if (Math.abs(sizeA - sizeB) > 0.01) {
-          mover = sizeA < sizeB ? a : b;
+        if (gridScore(Math.abs(sizeA - sizeB)) > gridScore(0.01)) {
+          mover = gridScore(sizeA) < gridScore(sizeB) ? a : b;
           anchor = mover === a ? b : a;
         } else {
           mover = b;
@@ -298,7 +299,7 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       const cBox = getCastCollisionBoxAt(entry, entry.position);
       for (const fb of furnitureBoxes) {
         if (exempt.has(fb.id)) continue;
-        if (fb.box.min.y > entry.position.y + 1.45) continue;
+        if (gridPos(fb.box.min.y) > gridPos(entry.position.y + 1.45)) continue;
         if (boxesIntersectWithMargin(cBox, fb.box, -0.02)) {
           needMove.set(entry.id, `furniture intersection with ${fb.id}`);
           break;
@@ -327,9 +328,9 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       const dx = origPos.x - p.position.x;
       const dz = origPos.z - p.position.z;
       const d = Math.hypot(dx, dz);
-      if (d < nearestDist) {
+      if (gridPos(d) < gridPos(nearestDist)) {
         nearestDist = d;
-        if (d > 0.05) {
+        if (gridPos(d) > gridPos(0.05)) {
           baseDir = new THREE.Vector3(dx / d, 0, dz / d);
         }
       }
@@ -353,7 +354,7 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
         cand = clampToSetBounds(cand, setSpec, 0.25);
         if (!isCastPositionFree(cand, mover, placed, furnitureBoxes, exempt)) continue;
         const d = Math.hypot(cand.x - origPos.x, cand.z - origPos.z);
-        if (d < bestDist) {
+        if (gridPos(d) < gridPos(bestDist)) {
           bestDist = d;
           bestPos = cand;
         }
@@ -378,7 +379,7 @@ export function settleCastPositions(castList, setSpec, { furnitureBoxes = [], se
       }
     }
 
-    if (bestPos && bestPos.distanceTo(origPos) > 1e-3) {
+    if (bestPos && gridPos(bestPos.distanceTo(origPos)) > gridPos(1e-3)) {
       updateEntryPosition(mover, bestPos);
       settledLog.push({
         kind: 'cast',
@@ -408,14 +409,14 @@ function isPropSpotFree(candPos, prop, castList, furnitureBoxes, placedProps, se
 
   for (const c of castList) {
     const d = Math.hypot(candPos.x - c.position.x, candPos.z - c.position.z);
-    if (d < 0.42) return false;
+    if (gridPos(d) < gridPos(0.42)) return false;
     const cBox = getCastCollisionBoxAt(c, c.position);
     if (boxesIntersectWithMargin(propBox, cBox, 0.08)) return false;
   }
 
   if (setSpec?.id !== 'set.car_interior') {
     for (const fb of furnitureBoxes) {
-      if (fb.box.min.y > propBox.max.y + 0.02) continue;
+      if (gridPos(fb.box.min.y) > gridPos(propBox.max.y + 0.02)) continue;
       if (boxesIntersectWithMargin(propBox, fb.box, 0.03)) return false;
     }
   }
@@ -458,7 +459,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
     for (const c of castList) {
       const d = Math.hypot(prop.position.x - c.position.x, prop.position.z - c.position.z);
       const cBox = getCastCollisionBoxAt(c, c.position);
-      if (d < 0.45 || boxesIntersectWithMargin(prop.box, cBox, 0.04)) {
+      if (gridPos(d) < gridPos(0.45) || boxesIntersectWithMargin(prop.box, cBox, 0.04)) {
         propMoveReason.set(prop.idx, `intersects cast "${c.id}"`);
         break;
       }
@@ -470,7 +471,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
       const shrunkProp = prop.box.clone();
       shrunkProp.min.y += 0.03;
       for (const fb of furnitureBoxes) {
-        if (fb.box.min.y > shrunkProp.max.y) continue;
+        if (gridPos(fb.box.min.y) > gridPos(shrunkProp.max.y)) continue;
         if (boxesIntersectWithMargin(shrunkProp, fb.box, -0.02)) {
           propMoveReason.set(prop.idx, `intersects furniture "${fb.id}"`);
           break;
@@ -496,7 +497,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
         mover = a;
         other = b;
       } else if (!a.pinned && !b.pinned) {
-        mover = a.volume < b.volume ? a : b;
+        mover = gridScore(a.volume) < gridScore(b.volume) ? a : b;
         other = mover === a ? b : a;
       }
       if (mover) {
@@ -517,7 +518,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
     const size = new THREE.Vector3();
     prop.box.getSize(size);
     const halfExt = Math.min(0.6, Math.max(0.15, Math.max(size.x, size.z) * 0.5));
-    const targetY = origPos.y <= 0.25 ? origPos.y : floorY;
+    const targetY = gridPos(origPos.y) <= gridPos(0.25) ? origPos.y : floorY;
 
     let bestPos = null;
     let bestDist = Infinity;
@@ -534,7 +535,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
         }
         if (!isPropSpotFree(cand, prop, castList, furnitureBoxes, placedProps, setSpec)) continue;
         const d = cand.distanceTo(origPos);
-        if (d < bestDist) {
+        if (gridPos(d) < gridPos(bestDist)) {
           bestDist = d;
           bestPos = cand;
         }
@@ -561,7 +562,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
       }
     }
 
-    if (bestPos && bestPos.distanceTo(origPos) > 1e-3) {
+    if (bestPos && gridPos(bestPos.distanceTo(origPos)) > gridPos(1e-3)) {
       const delta = bestPos.clone().sub(prop.position);
       prop.position.copy(bestPos);
       prop.obj.position.copy(bestPos);

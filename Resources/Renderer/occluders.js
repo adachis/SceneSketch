@@ -1,5 +1,6 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
-import { clampInsideRoom, hideOccludingWalls } from './cameraResolver.js';
+import { clampInsideRoom, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
 
 const DEG2RAD = Math.PI / 180;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -59,7 +60,7 @@ function isObjectProtectedByCast(id, box, castList, setSpec) {
       }
       if (SEAT_OBJ_RE.test(id)) {
         const dXZ = box.distanceToPoint(new THREE.Vector3(c.position.x, box.min.y, c.position.z));
-        if (dXZ < 0.35 && box.min.y <= c.position.y + (c.seatY ?? 0.5) + 0.20) {
+        if (gridPos(dXZ) < gridPos(0.35) && gridPos(box.min.y) <= gridPos(c.position.y + (c.seatY ?? 0.5) + 0.20)) {
           return true;
         }
       }
@@ -69,7 +70,7 @@ function isObjectProtectedByCast(id, box, castList, setSpec) {
         pose.startsWith('pose.climb_') || rawPose.startsWith('pose.climb_')) {
       if (LEAN_OBJ_RE.test(id)) {
         const dXZ = box.distanceToPoint(new THREE.Vector3(c.position.x, box.min.y, c.position.z));
-        if (dXZ < 0.55) {
+        if (gridPos(dXZ) < gridPos(0.55)) {
           return true;
         }
       }
@@ -89,7 +90,7 @@ export function collectCandidateOccluders(setGroup, staticPropGroups, castList, 
     if (!node) return;
     const { meshes, box } = collectMeshesAndBox(node);
     if (!meshes.length || box.isEmpty()) return;
-    if (!isStaticProp && box.max.y <= 0.06) return;
+    if (!isStaticProp && gridPos(box.max.y) <= gridPos(0.06)) return;
 
     let uid = idBase;
     if (usedIds.has(uid)) {
@@ -167,7 +168,7 @@ function buildSubjectSamplePoints(entry, camera) {
   const torsoTop = headCenter.clone().add(new THREE.Vector3(0, -0.14, 0));
   const torsoBot = hipsCenter.clone();
   // For prone/lying poses where torsoTop and torsoBot are horizontally separated, interpolate in 3D.
-  if (torsoTop.distanceTo(torsoBot) < 0.15) {
+  if (gridPos(torsoTop.distanceTo(torsoBot)) < gridPos(0.15)) {
     torsoTop.copy(chestCenter).add(new THREE.Vector3(0, 0.15, 0));
   }
   for (let it = 0; it < 5; it++) {
@@ -197,9 +198,9 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
     if (!isHierarchyVisible(cand.node)) continue;
     const camDist = cand.box.distanceToPoint(camera.position);
     const inFrustum = frustum.intersectsBox(cand.box);
-    if (!inFrustum && camDist >= 0.35) continue;
+    if (!inFrustum && gridPos(camDist) >= gridPos(0.35)) continue;
 
-    if (camDist < 0.6) {
+    if (gridPos(camDist) < gridPos(0.6)) {
       if (!(isCar && CAR_PROTECTED_NO_PROX_RE.test(cand.reportId))) {
         proximityFlagged.add(cand.id);
       }
@@ -216,7 +217,7 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
   if (castList.length > 0) {
     for (const entry of castList) {
       const headCam = (entry.headWorld || entry.position).clone().applyMatrix4(camera.matrixWorldInverse);
-      if (headCam.z >= -0.05) {
+      if (gridPos(headCam.z) >= gridPos(-0.05)) {
         coverageBySubject.set(entry.id, { headBlocked: 0, torsoBlocked: 0, inFront: false });
         continue;
       }
@@ -232,12 +233,13 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
         for (const pt of points) {
           const dir = pt.clone().sub(camera.position);
           const dist = dir.length();
-          if (dist < 0.12) continue;
+          if (gridPos(dist) < gridPos(0.12)) continue;
           dir.normalize();
           raycaster.set(camera.position, dir);
           raycaster.near = 0.02;
-          raycaster.far = dist - 0.08;
-          const hits = raycaster.intersectObjects(activeMeshes, false);
+          raycaster.far = dist - 0.079;
+          const hits = raycaster.intersectObjects(activeMeshes, false)
+            .filter((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(dist - 0.08));
           if (hits.length > 0) {
             blockedAny++;
             const seenThisRay = new Set();
@@ -257,10 +259,10 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
       torsoBlockedAny = castRayBatch(torsoPoints, torsoHitsByCand);
 
       for (const [cid, cnt] of headHitsByCand.entries()) {
-        if (cnt / headPoints.length > 0.15) flagged.add(cid);
+        if (gridScore(cnt / headPoints.length) > gridScore(0.15)) flagged.add(cid);
       }
       for (const [cid, cnt] of torsoHitsByCand.entries()) {
-        if (cnt / torsoPoints.length > 0.15) flagged.add(cid);
+        if (gridScore(cnt / torsoPoints.length) > gridScore(0.15)) flagged.add(cid);
       }
 
       coverageBySubject.set(entry.id, {
@@ -280,12 +282,14 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
         const pt = target.clone().addScaledVector(camRight, ix * 0.12).addScaledVector(camUp, iy * 0.10);
         const dir = pt.sub(camera.position);
         const dist = dir.length();
-        if (dist < 0.2) continue;
+        if (gridPos(dist) < gridPos(0.2)) continue;
         dir.normalize();
         raycaster.set(camera.position, dir);
         raycaster.near = 0.02;
-        raycaster.far = Math.max(0.1, dist - 0.35);
-        const hits = raycaster.intersectObjects(activeMeshes, false);
+        const farBound = Math.max(0.1, dist - 0.35);
+        raycaster.far = farBound + 0.001;
+        const hits = raycaster.intersectObjects(activeMeshes, false)
+          .filter((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(farBound));
         const seen = new Set();
         for (const h of hits) {
           const cid = h.object.userData?._occluderId;
@@ -297,7 +301,7 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target) {
       }
     }
     for (const [cid, cnt] of coneHits.entries()) {
-      if (cnt / totalRays > 0.28) {
+      if (gridScore(cnt / totalRays) > gridScore(0.28)) {
         flagged.add(cid);
       }
     }
@@ -310,10 +314,10 @@ function isCastInViewAndClear(camera, castList, shotLower) {
   camera.updateMatrixWorld(true);
   for (const c of castList) {
     const camPt = (c.headWorld || c.position).clone().applyMatrix4(camera.matrixWorldInverse);
-    if (camPt.z >= -0.22) return false;
+    if (gridPos(camPt.z) >= gridPos(-0.22)) return false;
     if (shotLower === 'wide' || shotLower === 'extreme wide' || shotLower === 'medium') {
       const p = c.headWorld.clone().project(camera);
-      if (Math.abs(p.x) > 0.94 || Math.abs(p.y) > 0.94) return false;
+      if (gridScore(Math.abs(p.x)) > gridScore(0.94) || gridScore(Math.abs(p.y)) > gridScore(0.94)) return false;
     }
   }
   return true;
@@ -336,7 +340,7 @@ function measurePostHideCoverage(camera, castList, candidates, walls) {
   const out = new Map();
   for (const entry of castList) {
     const headCam = (entry.headWorld || entry.position).clone().applyMatrix4(camera.matrixWorldInverse);
-    if (headCam.z >= -0.05) {
+    if (gridPos(headCam.z) >= gridPos(-0.05)) {
       out.set(entry.id, { headVisible: 0, torsoVisible: 0 });
       continue;
     }
@@ -345,21 +349,25 @@ function measurePostHideCoverage(camera, castList, candidates, walls) {
     for (const pt of headPoints) {
       const dir = pt.clone().sub(camera.position);
       const dist = dir.length();
-      if (dist < 0.12) { headClear++; continue; }
+      if (gridPos(dist) < gridPos(0.12)) { headClear++; continue; }
       raycaster.set(camera.position, dir.normalize());
       raycaster.near = 0.02;
-      raycaster.far = dist - 0.08;
-      if (raycaster.intersectObjects(activeMeshes, false).length === 0) headClear++;
+      raycaster.far = dist - 0.079;
+      const hits = raycaster.intersectObjects(activeMeshes, false)
+        .filter((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(dist - 0.08));
+      if (hits.length === 0) headClear++;
     }
     let torsoClear = 0;
     for (const pt of torsoPoints) {
       const dir = pt.clone().sub(camera.position);
       const dist = dir.length();
-      if (dist < 0.12) { torsoClear++; continue; }
+      if (gridPos(dist) < gridPos(0.12)) { torsoClear++; continue; }
       raycaster.set(camera.position, dir.normalize());
       raycaster.near = 0.02;
-      raycaster.far = dist - 0.08;
-      if (raycaster.intersectObjects(activeMeshes, false).length === 0) torsoClear++;
+      raycaster.far = dist - 0.079;
+      const hits = raycaster.intersectObjects(activeMeshes, false)
+        .filter((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(dist - 0.08));
+      if (hits.length === 0) torsoClear++;
     }
     out.set(entry.id, {
       headVisible: Math.round((headClear / headPoints.length) * 1000) / 1000,
@@ -465,18 +473,18 @@ export function resolveCameraAndHideOccluders({
               const d = Math.hypot(dx, dz) || 1;
               fSum += (fwdX * dx + fwdZ * dz) / d;
             }
-            if (!chosenPos || (needStrict && fSum > bestFacingSum + 0.35)) {
+            if (!chosenPos || (needStrict && gridScore(fSum) > gridScore(bestFacingSum + 0.35))) {
               chosenPos = candPos;
               chosenWalls = candWalls;
               chosenEval = candEval;
               bestFacingSum = fSum;
             }
-            if (!needStrict || bestFacingSum > 0.4) break;
+            if (!needStrict || gridScore(bestFacingSum) > gridScore(0.4)) break;
           }
         }
-        if (chosenPos && (!needStrict || bestFacingSum > 0.4)) break;
+        if (chosenPos && (!needStrict || gridScore(bestFacingSum) > gridScore(0.4))) break;
       }
-      if (chosenPos && (!needStrict || bestFacingSum > 0.4)) break;
+      if (chosenPos && (!needStrict || gridScore(bestFacingSum) > gridScore(0.4))) break;
     }
 
     if (chosenPos) {

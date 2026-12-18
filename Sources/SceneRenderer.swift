@@ -68,6 +68,7 @@ enum SceneRendererError: LocalizedError {
 struct Rendered3DResult: Sendable {
     let pngData: Data
     let renderMS: Double
+    let diagnosticsJSON: String?
 }
 
 @MainActor
@@ -154,12 +155,17 @@ final class SceneRenderer: NSObject {
         let rawResult = try await webView.callAsyncJavaScript(
             """
             const scene = JSON.parse(sceneJsonText);
-            return await window.SceneSketchRenderer.render(scene, {
+            const res = await window.SceneSketchRenderer.render(scene, {
                 width,
                 height,
                 background,
                 diagnostics: true
             });
+            return {
+                png: res.png,
+                ms: res.ms,
+                diagnosticsJSON: res.diagnostics ? JSON.stringify(res.diagnostics) : null
+            };
             """,
             arguments: [
                 "sceneJsonText": sceneString,
@@ -177,7 +183,8 @@ final class SceneRenderer: NSObject {
         }
         let pngData = try Self.decodePNGBase64(pngText)
         let renderMS = (payload["ms"] as? Double) ?? (payload["ms"] as? NSNumber)?.doubleValue ?? 0
-        return Rendered3DResult(pngData: pngData, renderMS: renderMS)
+        let diagnosticsJSON = payload["diagnosticsJSON"] as? String
+        return Rendered3DResult(pngData: pngData, renderMS: renderMS, diagnosticsJSON: diagnosticsJSON)
     }
 
     func unloadAndTeardown() async {

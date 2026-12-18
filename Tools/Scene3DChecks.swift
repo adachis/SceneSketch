@@ -8,12 +8,24 @@ import WebKit
 enum Scene3DChecks {
     @MainActor
     static func runRender3D(args: [String]) async throws {
-        guard args.count >= 2 else {
+        var positional: [String] = []
+        var diagnosticsPath: String?
+        var idx = 0
+        while idx < args.count {
+            if args[idx] == "--diagnostics", idx + 1 < args.count {
+                diagnosticsPath = args[idx + 1]
+                idx += 2
+            } else {
+                positional.append(args[idx])
+                idx += 1
+            }
+        }
+        guard positional.count >= 2 else {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
         prepareApp()
-        let sceneURL = URL(fileURLWithPath: args[0])
-        let outURL = URL(fileURLWithPath: args[1])
+        let sceneURL = URL(fileURLWithPath: positional[0])
+        let outURL = URL(fileURLWithPath: positional[1])
         let sceneData = try Data(contentsOf: sceneURL)
         let size = CGSize(width: 1024, height: 576)
 
@@ -30,6 +42,11 @@ enum Scene3DChecks {
         try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try warmResult.pngData.write(to: outURL, options: .atomic)
         _ = try SceneRenderer.decodePNGBase64(warmResult.pngData.base64EncodedString())
+        if let diagnosticsPath, let diagJSON = warmResult.diagnosticsJSON {
+            let diagURL = URL(fileURLWithPath: diagnosticsPath)
+            try FileManager.default.createDirectory(at: diagURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(diagJSON.utf8).write(to: diagURL, options: .atomic)
+        }
         await renderer.unloadAndTeardown()
 
         print(String(

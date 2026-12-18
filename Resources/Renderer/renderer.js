@@ -1,3 +1,4 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { CatalogStore, resolveCatalogEntry } from './catalog.js';
 import { mountEditor as mountEditorImpl, disposeActiveEditor } from './editor.js';
@@ -530,13 +531,16 @@ export async function render(sceneInput, options = {}) {
     cameraPos: camera.position,
   });
 
-  const renderer = getOrCreateRenderer(width, height);
-  renderer.setClearColor(0x000000, backgroundMode === 'transparent' ? 0 : 1);
-  renderer.clear();
-  renderer.render(scene, camera);
+  let png = '';
+  if (!options.diagnosticsOnly) {
+    const renderer = getOrCreateRenderer(width, height);
+    renderer.setClearColor(0x000000, backgroundMode === 'transparent' ? 0 : 1);
+    renderer.clear();
+    renderer.render(scene, camera);
 
-  const dataUrl = renderer.domElement.toDataURL('image/png');
-  const png = dataUrl.split(',')[1] || '';
+    const dataUrl = renderer.domElement.toDataURL('image/png');
+    png = dataUrl.split(',')[1] || '';
+  }
 
   // Diagnostics.
   const castDiagnostics = castList.map((entry) => {
@@ -581,6 +585,7 @@ export async function render(sceneInput, options = {}) {
         position: camera.position.toArray(),
         target: finalCam.target.toArray(),
         fovDeg: Math.round(finalCam.fov * 100) / 100,
+        lens_mm: finalCam.lens_mm,
       },
       warnings,
     };
