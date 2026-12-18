@@ -566,10 +566,11 @@ export async function render(sceneInput, options = {}) {
 
   // Final camera resolution using settled, posed character coordinates and bounds.
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
-  if (initCam.position.distanceTo(finalCam.position) > 0.25) {
+  const faceCamera = (from, to) => {
+    if (from.distanceTo(to) <= 0.25) return;
     for (const entry of castList) {
       if (['camera', 'away_from_camera'].includes(entry.spec.facing?.toward)) {
-        entry.yaw = computeYawToward(entry.position, finalCam.position) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);
+        entry.yaw = computeYawToward(entry.position, to) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);
         entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
         applyPose(entry.charRoot, entry.poseDef, {
           seatY: entry.seatY,
@@ -580,7 +581,8 @@ export async function render(sceneInput, options = {}) {
         updateCastWorldTelemetry(entry);
       }
     }
-  }
+  };
+  faceCamera(initCam.position, finalCam.position);
   if (!camSpec?.pinned && castList.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
     const spotId = camSpec.look_at.slice(5);
     const nearProps = propEntries.filter((p) => p.atSpot === spotId);
@@ -600,6 +602,7 @@ export async function render(sceneInput, options = {}) {
   camera.lookAt(finalCam.target);
   camera.updateMatrixWorld(true);
 
+  const beforeOcclusionRecovery = camera.position.clone();
   const { hiddenWalls, hiddenObjects, subjectCoverage } = resolveCameraAndHideOccluders({
     camera,
     finalCam,
@@ -611,6 +614,7 @@ export async function render(sceneInput, options = {}) {
     setSpec,
   });
 
+  faceCamera(beforeOcclusionRecovery, camera.position);
   setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode, {
     setGroup,
     cameraPos: camera.position,

@@ -903,12 +903,13 @@ function boxOverlapRatio(a, b) {
 export function isBehindForeground(camera, foreground, background, foregroundYaw) {
   const toward = background.clone().sub(foreground).setY(0).normalize();
   const from = camera.clone().sub(foreground).setY(0);
-  if (from.length() > 3.2 || camera.distanceTo(foreground) + 0.1 >= camera.distanceTo(background)) return false;
+  if (gridPos(from.length()) > gridPos(3.2) ||
+      gridPos(camera.distanceTo(foreground) + 0.1) >= gridPos(camera.distanceTo(background))) return false;
   from.normalize();
-  if (from.dot(toward) >= -0.05) return false;
+  if (gridScore(from.dot(toward)) >= gridScore(-0.05)) return false;
   if (!Number.isFinite(foregroundYaw)) return true;
   const yaw = foregroundYaw * DEG2RAD;
-  return from.dot(new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw))) < -0.03;
+  return gridScore(from.dot(new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)))) < gridScore(-0.03);
 }
 
 function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect, allCast = [], exactSide = false }) {
@@ -1156,7 +1157,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
     if (!throughAnchor) return true;
     const yaw = (throughAnchor.yaw ?? throughAnchor.baseYaw ?? 0) * DEG2RAD;
     const toward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-    return candidate.clone().sub(throughAnchor.position).dot(toward) < -0.05;
+    return gridPos(candidate.clone().sub(throughAnchor.position).dot(toward)) < gridPos(-0.05);
   };
   const primaryIds = new Set();
   if (anchorSubject) primaryIds.add(anchorSubject.id);
@@ -1307,7 +1308,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
         for (const candTarget of [allCentroid.clone(), allCentroid.clone().setY(1.15)]) {
           testCam.position.copy(candPos);
           testCam.lookAt(candTarget);
-          if (respectsSide(position) && isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId, frameAction)) {
+          if (respectsSide(candPos) && isFramingSatisfied(testCam, castList, shotLower, primaryIds, fgBehindId, frameAction)) {
             return { position: candPos, target: candTarget, fov: candFov };
           }
         }
@@ -1381,7 +1382,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   const lookAt = spec.look_at ?? spec.target;
   const target = resolveLookAtPoint(lookAt, safeCastMap, setSpec);
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
-  if (!isPinned && spec.side_intent === 'pov' && anchorSubject && !Array.isArray(from.position)) {
+  if (spec.side_intent === 'pov' && anchorSubject && !Array.isArray(from.position)) {
     const eye = anchorSubject.eyeCenterWorld || anchorSubject.headWorld;
     if (eye) {
       const yaw = (anchorSubject.yaw ?? anchorSubject.baseYaw ?? 0) * DEG2RAD;
@@ -1395,7 +1396,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
         target.copy(position).addScaledVector(forward, 4);
       }
       const through = setSpec?.openings?.find((entry) => entry.id === spec.through_opening);
-      if (through?.position) {
+      if (!isPinned && through?.position) {
         const [x, y, z] = through.position;
         const openingCenter = new THREE.Vector3(x, y < 0.3 ? y + 1.35 : y, z);
         const aim = target.clone().sub(position).normalize();
@@ -1472,7 +1473,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
       position = eye.clone().addScaledVector(forward, 0.15);
       if (spec.side_intent === 'pov') {
         if (lookAt == null || lookAt === `${anchorSubject.id}.head`) target.copy(position).addScaledVector(forward, 4.0);
-      } else if (!isPinned || lookAt == null) {
+      } else if (!isPinned) {
         target.copy(position).addScaledVector(forward, 4.0).add(new THREE.Vector3(0, -1.2, 0));
       }
     } else {
@@ -1618,6 +1619,9 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           const rawCand = new THREE.Vector3(anchorPos.x + rot.x * baseDist, position.y, anchorPos.z + rot.z * baseDist);
           const cand = clampInsideRoom(rawCand, setSpec, 0.28);
           if (setSpec.id === 'set.bar' && gridPos(cand.z) < gridPos(-2.1)) continue;
+          if (spec.frame_action && isThrough && gridPos(cand.clone().sub(anchorPos).dot(
+            new THREE.Vector3(0, 0, -1).applyAxisAngle(WORLD_UP, (anchorSubject.yaw ?? anchorSubject.baseYaw ?? 0) * DEG2RAD)
+          )) >= gridPos(-0.05)) continue;
           const hd = Math.hypot(cand.x - anchorPos.x, cand.z - anchorPos.z);
           const cAmt = rawCand.distanceTo(cand);
           const scoreAlt = hd - cAmt * 1.5;

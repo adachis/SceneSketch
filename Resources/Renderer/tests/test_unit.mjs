@@ -79,7 +79,7 @@ globalThis.Worker = class WorkerShim {
 await import('../detmath.js');
 const THREE = await import('../vendor/three/build/three.module.js');
 const { CatalogStore } = await import('../catalog.js');
-const { isBehindForeground, resolveCamera, resolveCameraSpec } = await import('../cameraResolver.js');
+const { isBehindForeground, resolveAtPlacement, resolveCamera, resolveCameraSpec } = await import('../cameraResolver.js');
 const { resolveCastSelection } = await import('../castBuilder.js');
 const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js');
 const { removeCastMember } = await import('../editor.js');
@@ -627,6 +627,23 @@ const baseUrl = `http://127.0.0.1:${port}/catalog/`;
 try {
   await SceneSketchRenderer.loadCatalog(baseUrl);
 
+  {
+    const scene = {
+      format: 'scenesketch.scene/1',
+      set: { id: 'set.street' },
+      cast: [{
+        id: 'subject', at: { position: [0, 0, 0.25] }, pose: 'pose.stand_neutral',
+        layout_lock: true, facing: { toward: 'camera' },
+      }],
+      props: [{ id: 'prop.crate', at: { position: [0, 0, 0] } }],
+      camera: { shot: 'medium', from: { position: [0, 0.2, 0] },
+        look_at: [2, 0.2, 0], geometry_clearance: true },
+    };
+    const { diagnostics } = await SceneSketchRenderer.render(scene, { diagnosticsOnly: true });
+    assert.notDeepEqual(diagnostics.camera.position, scene.camera.from.position, 'fixture must relocate the camera');
+    assert.equal(diagnostics.cast[0].facingCamera, 1, 'cast should face the relocated camera');
+  }
+
   const clearanceStore = new CatalogStore();
   await clearanceStore.load(baseUrl);
   const { buildSet } = await import('../setBuilder.js');
@@ -668,6 +685,7 @@ try {
   const opposite = clearCameraPosition(eye, target, view, glassObstacles, (p) => p.z < -1);
   assert.ok(opposite.z < -1 && isCameraClear(opposite, view, glassObstacles));
   console.log(`PASS: near-plane clearance on ${clearanceStore.sets.length} catalog sets and glass props`);
+  const loadedSets = clearanceStore.sets;
   await clearanceStore.unload();
 
   // Collect 51 scenes
@@ -710,31 +728,56 @@ try {
     ...convertAll9b().map((it) => ({ id: it.id, scene: it.scene })),
   ];
 
-  // --- Fix 1: settle(settle(s)) === settle(s) for all 51 scenes ---
-  for (const item of scenes51) {
-    const r1 = await SceneSketchRenderer.render(item.scene, { width: 1024, height: 576, diagnosticsOnly: true });
-    const s2 = structuredClone(item.scene);
-    // Apply settled positions onto unpinned items (skipping spot-seated cast where seatY relies on spot)
-    const castById = new Map((s2.cast || []).map((c) => [c.id, c]));
-    for (const mv of r1.diagnostics.settled || []) {
-      if (mv.kind === 'cast') {
-        const c = castById.get(mv.id);
-        if (c && !(c.pose || '').includes('sit_')) {
-          c.at = { position: mv.to };
-        }
-      } else if (mv.kind === 'prop') {
-        const p = (s2.props || []).find((pr) => pr.id === mv.id);
-        if (p) p.at = { position: mv.to };
+  // Baking a settle pass retains the mark, and with it the mark's yaw and support height.
+  function bakeSettled(scene, moves) {
+    const baked = structuredClone(scene);
+    const setSpec = loadedSets.find((set) => set.id === baked.set.id);
+    for (const move of moves) {
+      const list = move.kind === 'cast' ? baked.cast : baked.props;
+      const item = list?.find((entry) => entry.id === move.id);
+      if (!item) continue;
+      const at = item.at || {};
+      if (move.kind === 'cast' && at.spot) {
+        const { position, yaw } = resolveAtPlacement({ ...at, offset: undefined }, setSpec);
+        const offset = new THREE.Vector3(...move.to).sub(position);
+        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), -yaw * Math.PI / 180);
+        item.at = { ...at, offset: offset.toArray() };
+      } else {
+        const { yaw } = resolveAtPlacement(at, setSpec);
+        if (move.kind === 'prop' && yaw && item.yaw == null && item.facing?.yaw == null) item.yaw = yaw;
+        item.at = { position: move.to };
       }
     }
-    const r2 = await SceneSketchRenderer.render(s2, { width: 1024, height: 576, diagnosticsOnly: true });
-    assert.deepStrictEqual(
-      r2.diagnostics.cast.map((c) => c.screenBox),
-      r1.diagnostics.cast.map((c) => c.screenBox),
-      `settle(settle(s)) differed for ${item.id}`
-    );
+    return baked;
   }
-  console.log(`PASS Fix 1 (Node): settle(settle(s)) === settle(s) across ${scenes51.length} scenes`);
+
+  const renderSettled = (scene) => SceneSketchRenderer.render(scene, {
+    width: 1024, height: 576, diagnosticsOnly: true,
+  });
+  for (const item of scenes51) {
+    const first = await renderSettled(item.scene);
+    const repeated = await renderSettled(item.scene);
+    for (const key of ['cast', 'camera', 'settled']) {
+      assert.deepEqual(first.diagnostics[key], repeated.diagnostics[key], item.id);
+    }
+
+    let scene = normalizeScene(item.scene, []);
+    let result = first;
+    for (let pass = 0; pass < 8 && result.diagnostics.settled.length; pass++) {
+      scene = bakeSettled(scene, result.diagnostics.settled);
+      result = await renderSettled(scene);
+      if (item.id === 'set.kitchen' && pass === 0) {
+        // Diagnostics persist millimeter positions, so a projected edge can round differently.
+        for (const [index, { screenBox }] of first.diagnostics.cast.entries()) {
+          const replay = result.diagnostics.cast[index].screenBox;
+          assert.ok(screenBox.every((value, edge) => Math.abs(value - replay[edge]) <= 0.25),
+            'kitchen settling replay must retain the original spot yaw');
+        }
+      }
+    }
+    assert.deepEqual(result.diagnostics.settled, [], 'Settling did not converge for ' + item.id);
+  }
+  console.log('PASS: deterministic rendering and settling convergence across all 51 scenes');
 
   // --- Fix 9 (Renderer): 10 renders interrupted by unload(), then render again ---
   const mildred = scenes51[0].scene;

@@ -380,7 +380,7 @@ function measurePostHideCoverage(camera, castList, candidates, walls) {
 function inActionFrame(entry, camera, tight) {
   const center = entry.headWorld || entry.position;
   const projected = center.clone().project(camera);
-  if (Math.abs(projected.x) < 0.96 && Math.abs(projected.y) < 0.96 && Math.abs(projected.z) < 1) return true;
+  if (gridScore(Math.abs(projected.x)) < gridScore(0.96) && Math.abs(projected.y) < 0.96 && Math.abs(projected.z) < 1) return true;
   if (!tight || !entry.bounds) return false;
   const matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   return new THREE.Frustum().setFromProjectionMatrix(matrix).intersectsBox(entry.bounds);
@@ -509,6 +509,7 @@ export function resolveCameraAndHideOccluders({
   const background = foreground && typeof camSpec.look_at === 'string'
     ? castList.find((entry) => entry.id === camSpec.look_at.split('.')[0]) : null;
   const target = finalCam.target.clone();
+  let hiddenWalls = hideOccludingWalls(camera, castList, walls);
   let obstacles = null;
   if (camSpec?.geometry_clearance && !camSpec?.pinned) {
     const props = [...(staticPropGroups || [])];
@@ -522,20 +523,19 @@ export function resolveCameraAndHideOccluders({
     const closeToEye = shotLower === 'pov' || camSpec.side_intent === 'pov';
     const requestedPosition = camera.position.clone();
     const accepts = (point) =>
-      (!closeToEye || requestedPosition.distanceToSquared(point) <= 0.25) &&
-      (!insideVehicle || clampInsideRoom(point, setSpec, 0.12, true).distanceToSquared(point) < 1e-10);
-    const clear = clearCameraPosition(camera.position, target, camera, obstacles, accepts)
-      || clearCameraPosition(camera.position, target, camera, obstacles);
+      (!closeToEye || gridPos(requestedPosition.distanceTo(point)) <= gridPos(0.5)) &&
+      (!insideVehicle || gridPos(clampInsideRoom(point, setSpec, 0.12, true).distanceTo(point)) === 0);
+    const clear = clearCameraPosition(camera.position, target, camera, obstacles, accepts);
     if (clear) {
       camera.position.copy(clear);
       camera.lookAt(target);
       camera.updateMatrixWorld(true);
       finalCam.position.copy(clear);
+      hiddenWalls = hideOccludingWalls(camera, castList, walls);
     }
   }
   const origPos = finalCam.position.clone();
 
-  let hiddenWalls = hideOccludingWalls(camera, castList, walls);
   let evalRes = evaluateOccluders(camera, castList, candidates, setSpec, target);
 
   const hasProtectedFlagged = (flaggedSet) => {

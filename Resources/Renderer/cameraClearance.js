@@ -1,4 +1,7 @@
+import './detmath.js';
 import * as THREE from './vendor/three/build/three.module.js';
+
+import { gridPos } from './cameraResolver.js';
 
 const probe = new THREE.Vector3();
 
@@ -7,7 +10,10 @@ export function cameraObstacles(setGroup, propGroups) {
   for (const root of [setGroup, ...propGroups]) {
     if (!root) continue;
     root.updateWorldMatrix(true, true);
-    root.traverse((mesh) => {
+    let ancestor = root;
+    while (ancestor?.visible) ancestor = ancestor.parent;
+    if (ancestor) continue;
+    root.traverseVisible((mesh) => {
       if (!mesh.isMesh || mesh.userData?.isOutline || !mesh.geometry) return;
       if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
       const box = mesh.geometry.boundingBox;
@@ -28,34 +34,40 @@ export function isCameraClear(position, camera, obstacles) {
   const radius = Math.hypot(camera.near, vertical, vertical * camera.aspect);
   return obstacles.every(({ box, inverse, scale }) => {
     probe.copy(position).applyMatrix4(inverse);
-    return probe.x < box.min.x - radius * scale.x || probe.x > box.max.x + radius * scale.x ||
-      probe.y < box.min.y - radius * scale.y || probe.y > box.max.y + radius * scale.y ||
-      probe.z < box.min.z - radius * scale.z || probe.z > box.max.z + radius * scale.z;
+    return ['x', 'y', 'z'].some((axis) => {
+      const point = gridPos(probe[axis]);
+      const padding = radius * scale[axis];
+      return point < gridPos(box.min[axis] - padding) || point > gridPos(box.max[axis] + padding);
+    });
   });
 }
 
 export function clearCameraPosition(position, target, camera, obstacles, accepts = () => true) {
-  if (isCameraClear(position, camera, obstacles)) return position;
+  if (accepts(position) && isCameraClear(position, camera, obstacles)) return position;
   const direction = position.clone().sub(target);
   const distance = direction.length();
-  if (distance < 1e-6) direction.set(0, 0, 1);
+  if (gridPos(distance) === 0) direction.set(0, 0, 1);
   else direction.divideScalar(distance);
   const minDistance = Math.max(camera.near * 3, 0.16);
   const increment = Math.max(camera.near * 0.5, 0.025);
   const limit = Math.max(distance + 1.5, 2);
   const candidate = new THREE.Vector3();
-  const clear = () => accepts(candidate) && isCameraClear(candidate, camera, obstacles);
+  const clear = () => {
+    candidate.set(gridPos(candidate.x) / 1e4, gridPos(candidate.y) / 1e4, gridPos(candidate.z) / 1e4);
+    return accepts(candidate) && isCameraClear(candidate, camera, obstacles);
+  };
 
-  for (let d = distance - increment; d >= minDistance; d -= increment) {
-    candidate.copy(target).addScaledVector(direction, d);
+  for (let step = 1; gridPos(distance - step * increment) >= gridPos(minDistance); step++) {
+    candidate.copy(target).addScaledVector(direction, distance - step * increment);
     if (clear()) return candidate.clone();
   }
-  for (let d = distance + increment; d <= limit; d += increment) {
-    candidate.copy(target).addScaledVector(direction, d);
+  for (let step = 1; gridPos(distance + step * increment) <= gridPos(limit); step++) {
+    candidate.copy(target).addScaledVector(direction, distance + step * increment);
     if (clear()) return candidate.clone();
   }
-  for (let d = Math.max(distance, minDistance); d >= minDistance; d -= increment) {
-    candidate.copy(target).addScaledVector(direction, -d);
+  const oppositeStart = Math.max(distance, minDistance);
+  for (let step = 0; gridPos(oppositeStart - step * increment) >= gridPos(minDistance); step++) {
+    candidate.copy(target).addScaledVector(direction, step * increment - oppositeStart);
     if (clear()) return candidate.clone();
   }
   // A line parallel to a wall can stay inside it in both directions.

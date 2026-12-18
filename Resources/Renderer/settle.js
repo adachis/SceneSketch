@@ -544,7 +544,13 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
     }
 
     if (!bestPos && !isCar) {
-      // Fallback relaxing furniture constraint slightly if room is crowded.
+      const furnitureOverlaps = (point) => {
+        const box = getBoxForPropAt(prop, point);
+        box.min.y += 0.03;
+        return furnitureBoxes.filter((furniture) => boxesIntersectWithMargin(box, furniture.box, -0.02)).length;
+      };
+      const initialOverlaps = furnitureOverlaps(origPos);
+      // A crowded floor can justify a partial move only when it improves clearance.
       for (const r of [0.7, 1.2, 1.8, 2.5]) {
         for (const aDeg of angles) {
           const rad = aDeg * DEG2RAD;
@@ -553,7 +559,8 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
             setSpec,
             halfExt
           );
-          if (isPropSpotFree(cand, prop, castList, [], placedProps, setSpec)) {
+          if (isPropSpotFree(cand, prop, castList, [], placedProps, setSpec) &&
+              furnitureOverlaps(cand) < initialOverlaps) {
             bestPos = cand;
             break;
           }
