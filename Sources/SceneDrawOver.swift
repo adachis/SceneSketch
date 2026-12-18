@@ -45,7 +45,7 @@ struct SceneDrawOverPrompt {
 
     init(
         scene: JSONValue, diagnostics: String?, catalog: Scene3DCatalog, period: ProductionPeriod?,
-        composition: Composition = .descriptive
+        composition: Composition = .referenceFocused
     ) {
         let root = scene.objectValue ?? [:]
         let set = root["set"]?.objectValue ?? [:]

@@ -32,10 +32,10 @@ enum DrawOverChecks {
     static func run(_ args: [String]) async throws {
         let renderOnly = args.contains("--render-only")
         let memory: MemoryOptimizationConfig = args.contains("--moderate-memory") ? .moderate : .ultraLowMemory
-        let composition: SceneDrawOverPrompt.Composition = args.contains("--reference-focused") ? .referenceFocused : .descriptive
-        let positional = args.filter { !["--render-only", "--reference-focused", "--moderate-memory"].contains($0) }
+        let composition: SceneDrawOverPrompt.Composition = args.contains("--descriptive") ? .descriptive : .referenceFocused
+        let positional = args.filter { !["--render-only", "--reference-focused", "--descriptive", "--moderate-memory"].contains($0) }
         guard positional.count >= (renderOnly ? 2 : 4) else {
-            throw InvalidArguments(message: "Usage: drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY ADAPTER SEED [SEED …] [--reference-focused], or drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY --render-only")
+            throw InvalidArguments(message: "Usage: drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY ADAPTER SEED [SEED …] [--descriptive] [--moderate-memory], or drawover-cases CASE_DIRECTORY OUTPUT_DIRECTORY --render-only")
         }
         let input = URL(fileURLWithPath: positional[0], isDirectory: true)
         let output = URL(fileURLWithPath: positional[1], isDirectory: true)
