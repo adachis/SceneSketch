@@ -16,11 +16,10 @@ struct RenderedFrame: Sendable {
 
 actor RenderService {
     static let shared = RenderService()
-    private var foregroundActive = false
+    private var slotOccupied = false
     private var renderBatches = 0
-    private var enrichmentActive = false
-    private var describingShot = false
     private var enrichmentSession: (any ShotEnrichmentSession)?
+    private var sessionUsesFallback = false
     private var sceneRenderer: SceneRenderer?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let loadEnrichment: @Sendable (Bool) async throws -> any ShotEnrichmentSession
@@ -74,42 +73,45 @@ actor RenderService {
         await session?.unload()
     }
 
-    func withForegroundModel<T: Sendable>(clearMLXCache: Bool = true, _ work: @Sendable () async throws -> T) async throws -> T {
-        let initialReady = await MainActor.run { !ModelManager.shared.isWorking }
-        guard initialReady else { throw RenderError.busy }
-        while foregroundActive || describingShot { try await waitForModelChange() }
-        foregroundActive = true
-        var didSetRendering = false
+    private func withModelSlot<T: Sendable>(
+        afterRenderBatch: Bool = false,
+        _ work: () async throws -> T
+    ) async throws -> T {
+        while slotOccupied || (afterRenderBatch && renderBatches > 0) {
+            try await waitForModelChange()
+        }
+        try Task.checkCancellation()
+        slotOccupied = true
         defer {
-            foregroundActive = false
+            slotOccupied = false
             wakeWaiters()
-            if didSetRendering {
-                Task { @MainActor in RuntimeActivity.shared.isRendering = false }
+        }
+        return try await work()
+    }
+
+    func withForegroundModel<T: Sendable>(clearMLXCache: Bool = true, _ work: @Sendable () async throws -> T) async throws -> T {
+        try await withModelSlot {
+            let started = await MainActor.run {
+                guard !ModelManager.shared.isWorking else { return false }
+                RuntimeActivity.shared.isRendering = true
+                return true
             }
-        }
-        let started = await MainActor.run {
-            guard !ModelManager.shared.isWorking else { return false }
-            RuntimeActivity.shared.isRendering = true
-            return true
-        }
-        guard started else { throw RenderError.busy }
-        didSetRendering = true
-        let result: Result<T, Error>
-        do {
+            guard started else { throw RenderError.busy }
             await unloadEnrichment()
-            try Task.checkCancellation()
-            result = .success(try await work())
-        } catch {
-            result = .failure(error)
+            let result: Result<T, Error>
+            do {
+                try Task.checkCancellation()
+                result = .success(try await work())
+            } catch {
+                result = .failure(error)
+            }
+            if clearMLXCache {
+                Stream.gpu.synchronize()
+                MLX.Memory.clearCache()
+            }
+            await MainActor.run { RuntimeActivity.shared.isRendering = false }
+            return try result.get()
         }
-        // If a pending render was canceled before taking the slot, the current shot still owns it.
-        if clearMLXCache && !describingShot {
-            Stream.gpu.synchronize()
-            MLX.Memory.clearCache()
-        }
-        await MainActor.run { RuntimeActivity.shared.isRendering = false }
-        didSetRendering = false
-        return try result.get()
     }
 
     func teardownSceneRenderer() async {
@@ -119,18 +121,18 @@ actor RenderService {
     }
 
     func performCatalogChange(_ work: @Sendable () async throws -> Void) async throws {
-        while foregroundActive || describingShot {
-            try? await waitForModelChange()
+        try await withModelSlot {
+            await SceneEditorHost.beginCatalogChange()
+            await teardownSceneRenderer()
+            do {
+                try Task.checkCancellation()
+                try await work()
+            } catch {
+                await SceneEditorHost.finishCatalogChange()
+                throw error
+            }
+            await SceneEditorHost.finishCatalogChange()
         }
-        foregroundActive = true
-        defer {
-            foregroundActive = false
-            wakeWaiters()
-        }
-        await teardownSceneRenderer()
-        await SceneEditorHost.releaseAllWebGLResources()
-        try await work()
-        await MainActor.run { Scene3DCatalogStore.shared.invalidate() }
     }
 
     func render3DPreview(scene3D: JSONValue) async throws -> Data {
@@ -157,10 +159,16 @@ actor RenderService {
     }
 
     func withModelJob<T: Sendable>(_ work: () async throws -> T) async throws -> T {
+        let started = await MainActor.run {
+            guard !ModelManager.shared.isWorking else { return false }
+            RuntimeActivity.shared.beginModelJob()
+            return true
+        }
+        guard started else { throw RenderError.busy }
         await teardownSceneRenderer()
-        await MainActor.run { RuntimeActivity.shared.beginModelJob() }
         await SceneEditorHost.releaseAllWebGLResources()
         do {
+            try Task.checkCancellation()
             let value = try await work()
             await MainActor.run { RuntimeActivity.shared.endModelJob() }
             return value
@@ -298,8 +306,7 @@ actor RenderService {
 
     func describe(image: ReferenceImage, kind: EntityKind) async throws -> String {
         try await withForegroundModel {
-            await teardownSceneRenderer()
-            return try await withModelJob {
+            try await withModelJob {
                 try await Task.detached(priority: .userInitiated) {
                     try ModelPaths.require(.vision)
                     return try await VisualDescriber.describe(image: image, kind: kind, modelRoot: Self.modelDirectory())
@@ -310,8 +317,7 @@ actor RenderService {
 
     func synthesizeDescription(existing: String, observations: [String], kind: EntityKind) async throws -> String {
         try await withForegroundModel {
-            await teardownSceneRenderer()
-            return try await withModelJob {
+            try await withModelJob {
                 try await Task.detached(priority: .userInitiated) {
                     try await PromptNormalizer.synthesizeDescription(existing: existing, observations: observations, kind: kind, modelRoot: Self.modelDirectory())
                 }.value
@@ -320,35 +326,33 @@ actor RenderService {
     }
 
     func releaseUnusedEnrichment() async {
-        guard !enrichmentActive && !describingShot else { return }
+        do {
+            try await withModelSlot { await unloadEnrichment() }
+        } catch {
+            // A canceled cleanup leaves the session available to the next slot owner.
+        }
+    }
+
+    private func languageSession(forceFallback: Bool) async throws -> any ShotEnrichmentSession {
+        if let enrichmentSession, sessionUsesFallback == forceFallback { return enrichmentSession }
         await unloadEnrichment()
+        let session = try await loadEnrichment(forceFallback)
+        enrichmentSession = session
+        sessionUsesFallback = forceFallback
+        return session
     }
 
     /// Filters candidate location descriptions using the loaded (or resolved) import language model.
     func filterLocationDescriptions(in draft: inout ScreenplayDraft, forceFallback: Bool = false) async {
         guard draft.entities.contains(where: { $0.kind == .location && !$0.description.isEmpty }) else { return }
-        guard !foregroundActive && renderBatches == 0 else {
-            for i in draft.entities.indices where draft.entities[i].kind == .location {
-                draft.entities[i].description = ""
-            }
-            return
-        }
-        describingShot = true
-        defer {
-            describingShot = false
-            wakeWaiters()
-        }
         do {
-            await teardownSceneRenderer()
-            await MainActor.run { RuntimeActivity.shared.beginModelJob() }
-            await SceneEditorHost.releaseAllWebGLResources()
-            defer { Task { @MainActor in RuntimeActivity.shared.endModelJob() } }
-            if enrichmentSession == nil {
-                enrichmentSession = try await loadEnrichment(forceFallback)
-            }
-            guard let session = enrichmentSession else { return }
-            await ScreenplayBible.filterLocations(entities: &draft.entities, scenes: draft.scenes, frames: draft.frames) { name, line in
-                try await session.judgeLocation(name: name, description: line)
+            try await withModelSlot {
+                try await withModelJob {
+                    let session = try await languageSession(forceFallback: forceFallback)
+                    await ScreenplayBible.filterLocations(entities: &draft.entities, scenes: draft.scenes, frames: draft.frames) { name, line in
+                        try await session.judgeLocation(name: name, description: line)
+                    }
+                }
             }
         } catch {
             for i in draft.entities.indices where draft.entities[i].kind == .location {
@@ -364,69 +368,45 @@ actor RenderService {
         progress: @escaping @MainActor @Sendable (Int, Int, Bool) -> Void,
         onShot: @escaping @MainActor @Sendable (UUID, String) -> Bool
     ) async throws -> EnrichmentSummary {
-        while enrichmentActive { try await waitForModelChange() }
         try Task.checkCancellation()
-        enrichmentActive = true
-        defer {
-            enrichmentActive = false
-            wakeWaiters()
-        }
         let started = await MainActor.run {
             guard !ModelManager.shared.isWorking else { return false }
-            RuntimeActivity.shared.isDescribing = true
-            RuntimeActivity.shared.beginModelJob()
+            RuntimeActivity.shared.beginDescription()
             return true
         }
         guard started else { throw RenderError.busy }
-        defer { Task { @MainActor in RuntimeActivity.shared.endModelJob() } }
 
         var modelLabel = ""
         var peak = 0
         let result: Result<(enriched: Int, fallback: Int), Error>
         do {
             result = .success(try await ShotEnricher.enrich(draft: draft, describe: { frame, pack, current, total in
-                while true {
-                    if foregroundActive || renderBatches > 0 {
-                        await progress(current, total, true)
-                        while foregroundActive || renderBatches > 0 { try await waitForModelChange() }
-                    }
+                if slotOccupied || renderBatches > 0 { await progress(current, total, true) }
+                return try await withModelSlot(afterRenderBatch: true) {
                     guard await shouldDescribe(frame) else {
                         await progress(current, total, false)
                         return nil
                     }
+                    await progress(current, total, false)
                     try Task.checkCancellation()
-                    if !foregroundActive && renderBatches == 0 { break }
+                    if enrichmentSession == nil || sessionUsesFallback != forceFallback {
+                        await teardownSceneRenderer()
+                        await SceneEditorHost.releaseAllWebGLResources()
+                        MLX.Memory.peakMemory = 0
+                    }
+                    let session = try await languageSession(forceFallback: forceFallback)
+                    modelLabel = session.choice.label
+                    let outcome = try await session.enrichShot(contextPack: pack, entities: draft.entities)
+                    peak = max(peak, MLX.Memory.peakMemory)
+                    return outcome
                 }
-
-                describingShot = true
-                defer {
-                    describingShot = false
-                    wakeWaiters()
-                }
-                await progress(current, total, false)
-                try Task.checkCancellation()
-                if enrichmentSession == nil {
-                    await teardownSceneRenderer()
-                    await SceneEditorHost.releaseAllWebGLResources()
-                    MLX.Memory.peakMemory = 0
-                    enrichmentSession = try await loadEnrichment(forceFallback)
-                }
-                guard let session = enrichmentSession else { throw CancellationError() }
-                modelLabel = session.choice.label
-                let outcome = try await session.enrichShot(contextPack: pack, entities: draft.entities)
-                peak = max(peak, MLX.Memory.peakMemory)
-                return outcome
             }, onShot: onShot))
         } catch {
             result = .failure(error)
         }
-        if enrichmentSession != nil {
-            describingShot = true
-            await unloadEnrichment()
-            describingShot = false
-            wakeWaiters()
-        }
-        await MainActor.run { RuntimeActivity.shared.isDescribing = false }
+        // Release weights even when the caller was canceled, using the same slot.
+        await Task { await releaseUnusedEnrichment() }.value
+        await MainActor.run { RuntimeActivity.shared.endDescription() }
         let counts = try result.get()
         return EnrichmentSummary(modelLabel: modelLabel, totalShots: draft.frames.count,
                                  enrichedShots: counts.enriched, fallbackShots: counts.fallback, peakMemoryBytes: peak)

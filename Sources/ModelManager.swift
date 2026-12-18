@@ -108,11 +108,21 @@ enum ModelPaths {
 @MainActor @Observable final class RuntimeActivity {
     static let shared = RuntimeActivity()
     var isRendering = false
-    var isDescribing = false
+    var isCatalogChanging = false
+    private var activeDescriptions = 0
     private var activeBatches = 0
     private var activeModelJobs = 0
     var isBusy: Bool { isRendering || activeBatches > 0 }
     var isModelJobActive: Bool { activeModelJobs > 0 }
+    var isDescribing: Bool { activeDescriptions > 0 }
+    func beginDescription() {
+        activeDescriptions += 1
+        beginModelJob()
+    }
+    func endDescription() {
+        activeDescriptions -= 1
+        endModelJob()
+    }
     func beginBatch() { activeBatches += 1 }
     func endBatch() { activeBatches = max(0, activeBatches - 1) }
     func beginModelJob() { activeModelJobs += 1 }
@@ -131,7 +141,7 @@ enum ModelPaths {
     private(set) var folder = ""
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var repairNeeded = Set<ModelGroup>()
-    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy && !RuntimeActivity.shared.isDescribing }
+    var canManage: Bool { !isWorking && !RuntimeActivity.shared.isBusy && !RuntimeActivity.shared.isModelJobActive && !RuntimeActivity.shared.isCatalogChanging }
     var requiredReady: Bool { ModelGroup.required.isSubset(of: installed) }
     var drawingReady: Bool { installed.contains(.drawing) }
     var hasCatalog3D: Bool { catalog.catalog3D != nil }
@@ -365,21 +375,12 @@ actor ModelInstaller {
             throw ModelError.integrity
         }
 
-        let backup = parent.appendingPathComponent(".catalog-backup-" + UUID().uuidString, isDirectory: true)
-        let hadExisting = fm.fileExists(atPath: destinationRoot.path)
-        if hadExisting {
-            try fm.moveItem(at: destinationRoot, to: backup)
-        }
-        do {
+        if renamex_np(payloadRoot.path, destinationRoot.path, UInt32(RENAME_SWAP)) != 0 {
+            let exchangeError = errno
+            guard exchangeError == ENOENT, !fm.fileExists(atPath: destinationRoot.path) else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(exchangeError))
+            }
             try fm.moveItem(at: payloadRoot, to: destinationRoot)
-            if hadExisting {
-                try? fm.removeItem(at: backup)
-            }
-        } catch {
-            if hadExisting && !fm.fileExists(atPath: destinationRoot.path) {
-                try? fm.moveItem(at: backup, to: destinationRoot)
-            }
-            throw error
         }
     }
 

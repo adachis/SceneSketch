@@ -41,7 +41,7 @@ final class SceneEditorHost: NSObject {
 
     static func activeHost(for frameID: UUID) -> SceneEditorHost? {
         pruneLiveHosts()
-        return liveHosts.values.compactMap(\.host).first { $0.currentFrameID == frameID && !$0.isTornDown }
+        return liveHosts.values.compactMap(\.host).first { $0.currentFrameID == frameID && !$0.isDetached }
     }
 
     static func releaseAllWebGLResources() async {
@@ -49,6 +49,22 @@ final class SceneEditorHost: NSObject {
         let hosts = liveHosts.values.compactMap(\.host)
         for host in hosts {
             await host.releaseWebGLResources()
+        }
+    }
+
+    static func beginCatalogChange() async {
+        RuntimeActivity.shared.isCatalogChanging = true
+        await releaseAllWebGLResources()
+    }
+
+    static func finishCatalogChange() {
+        Scene3DCatalogStore.shared.invalidate()
+        RuntimeActivity.shared.isCatalogChanging = false
+        pruneLiveHosts()
+        for host in liveHosts.values.compactMap(\.host) {
+            if let scene = host.pendingScene, CatalogPaths.isInstalled(at: host.catalogRoot) {
+                host.update(scene: scene, tool: host.currentTool, selectedID: host.currentSelectedID, suspended: host.isSuspended)
+            }
         }
     }
 
@@ -71,6 +87,7 @@ final class SceneEditorHost: NSObject {
     private var isCatalogLoaded = false
     private var isMounted = false
     private var isTornDown = false
+    private var isDetached = false
     private var isSuspended = false
 
     private(set) var currentFrameID: UUID
@@ -87,7 +104,10 @@ final class SceneEditorHost: NSObject {
     private var changeEventSequence = 0
 
     var hasLiveWebGLResources: Bool { isMounted || isCatalogLoaded }
-    var canEvaluateRenderer: Bool { isPageLoaded && !isTornDown && !isSuspended }
+    private var canSync: Bool {
+        !isDetached && !isSuspended && !RuntimeActivity.shared.isModelJobActive && !RuntimeActivity.shared.isCatalogChanging
+    }
+    var canEvaluateRenderer: Bool { isPageLoaded && canSync }
 
     var onChange: ((JSONValue, SceneEditorChangeMeta) -> Void)?
     var onSelect: ((String?) -> Void)?
@@ -146,7 +166,7 @@ final class SceneEditorHost: NSObject {
         selectedID: String?,
         suspended: Bool
     ) {
-        guard !isTornDown else { return }
+        guard !isDetached else { return }
         currentAccentHex = Self.accentHexString()
 
         if let frameID, frameID != currentFrameID {
@@ -185,7 +205,7 @@ final class SceneEditorHost: NSObject {
         currentTool = tool
         currentSelectedID = selectedID
 
-        guard !isMounted || sceneChanged || toolChanged || selectionChanged else { return }
+        guard canSync, !isMounted || sceneChanged || toolChanged || selectionChanged else { return }
 
         let previousSync = syncTask
         previousSync?.cancel()
@@ -203,13 +223,13 @@ final class SceneEditorHost: NSObject {
     }
 
     func waitUntilMounted(scene: JSONValue, tool: SceneEditorTool = .arrange, selectedID: String? = nil) async throws {
-        guard !isTornDown else { return }
+        guard !isDetached else { return }
         let previousSync = syncTask
         syncTask = nil
         previousSync?.cancel()
         await previousSync?.value
         try Task.checkCancellation()
-        guard !isTornDown else { return }
+        guard !isDetached else { return }
         pendingScene = scene
         currentTool = tool
         currentSelectedID = selectedID
@@ -275,34 +295,18 @@ final class SceneEditorHost: NSObject {
         try await webView.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page)
     }
 
-    func removeCastMember(scene: JSONValue, id: String) async -> JSONValue? {
-        guard canEvaluateRenderer,
-              let data = try? scene.encodedData(),
-              let sceneText = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        let raw = try? await webView.callAsyncJavaScript(
-            """
-            const fn = window.SceneSketchRenderer?.removeCastMember;
-            if (typeof fn !== 'function') return null;
-            const next = fn(JSON.parse(sceneJsonText), castID);
-            return next ? JSON.stringify(next) : null;
-            """,
-            arguments: ["sceneJsonText": sceneText, "castID": id],
-            in: nil,
-            contentWorld: .page
-        )
-        guard let jsonText = raw as? String,
-              let jsonData = jsonText.data(using: .utf8) else {
-            return nil
-        }
-        return try? JSONValue.decodeObject(from: jsonData)
+    func detach() {
+        isDetached = true
+        activeMountGeneration = nil
+        onChange = nil
+        onSelect = nil
+        onDiagnostics = nil
     }
 
     func teardown() async {
         guard !isTornDown else { return }
+        detach()
         isTornDown = true
-        activeMountGeneration = nil
         syncTask?.cancel()
         syncTask = nil
         pageLoadTask?.cancel()
@@ -390,14 +394,15 @@ final class SceneEditorHost: NSObject {
         if let releaseTask {
             await releaseTask.value
         }
-        guard !isTornDown, !isSuspended, !RuntimeActivity.shared.isModelJobActive else { return }
+        guard canSync else { return }
         try await ensurePageLoaded()
         try Task.checkCancellation()
-        guard !isTornDown, !isSuspended, !RuntimeActivity.shared.isModelJobActive else {
+        guard canSync else {
             throw CancellationError()
         }
 
         if !isCatalogLoaded {
+            guard CatalogPaths.isInstalled(at: catalogRoot) else { return }
             _ = try await webView.callAsyncJavaScript(
                 "return await window.SceneSketchRenderer.loadCatalog(baseURL);",
                 arguments: ["baseURL": "\(SceneRenderer.catalogScheme)://\(SceneRenderer.catalogHost)"],
@@ -405,7 +410,7 @@ final class SceneEditorHost: NSObject {
                 contentWorld: .page
             )
             try Task.checkCancellation()
-            guard !isTornDown, !isSuspended, !RuntimeActivity.shared.isModelJobActive else {
+            guard canSync else {
                 throw CancellationError()
             }
             isCatalogLoaded = true
@@ -478,7 +483,7 @@ final class SceneEditorHost: NSObject {
                 contentWorld: .page
             )
             try Task.checkCancellation()
-            guard !isTornDown, !isSuspended, !RuntimeActivity.shared.isModelJobActive,
+            guard canSync,
                   currentFrameID.uuidString == boundFrameID,
                   activeMountGeneration == generation else {
                 throw CancellationError()
@@ -518,7 +523,7 @@ final class SceneEditorHost: NSObject {
                 contentWorld: .page
             )
             try Task.checkCancellation()
-            guard !isTornDown, !isSuspended, !RuntimeActivity.shared.isModelJobActive,
+            guard canSync,
                   activeMountGeneration == generation else {
                 throw CancellationError()
             }
@@ -671,7 +676,7 @@ final class SceneEditorHost: NSObject {
     }
 
     func handleEditorEvent(_ body: Any) {
-        guard !isTornDown,
+        guard canSync,
               let dict = body as? [String: Any],
               let type = dict["type"] as? String,
               let activeGen = activeMountGeneration,
@@ -798,6 +803,7 @@ struct SceneEditorWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         let host = coordinator.host
+        host?.detach()
         coordinator.host = nil
         Task { @MainActor in
             await host?.teardown()
