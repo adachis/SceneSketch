@@ -14,7 +14,8 @@ struct StoryboardCheck {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return
         } else if mode == "layout3d-cancel" {
-            try await SceneLayoutChecks.cancelCachedLayout()
+            do { try await SceneLayoutChecks.cancelCachedLayout() }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
             return
         } else if mode == "layout3d-screenshots" {
             try await SceneLayoutChecks.screenshots(args: Array(args.dropFirst()))

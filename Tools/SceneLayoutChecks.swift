@@ -215,7 +215,7 @@ enum SceneLayoutChecks {
         } catch is CancellationError {}
         let cancelSeconds = seconds(since: start)
         var nextDocument = StoryboardDocument()
-        nextDocument.scenes[0].title = "INT. BEDROOM"
+        nextDocument.scenes[0].title = "INT. SMALL BEDROOM"
         nextDocument.entities = [casey]
         let nextFrame = StoryboardFrame(description: "Casey looks out the window.", sceneID: nextDocument.scenes[0].id)
         nextDocument.frames = [nextFrame]
