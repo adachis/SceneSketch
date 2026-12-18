@@ -209,6 +209,8 @@ enum SceneLayoutChecks {
                     preferred = "pose.sit_read"
                 } else if slot.name.hasPrefix("What is Ash") && slot.selector != nil {
                     preferred = "pose.fight_sword_ready"
+                } else if slot.name.hasPrefix("What is Dana") && slot.selector != nil {
+                    preferred = "pose.hold_out_give"
                 } else if slot.name.hasPrefix("Whom or what does Ash") {
                     preferred = "person_1"
                 } else if slot.name.contains("holding, carrying, or using") {
@@ -334,6 +336,17 @@ enum SceneLayoutChecks {
                    && cast[1]["facing"]?["toward"] == .string(rae.id.uuidString.lowercased())
                    && !(scene?["props"]?.arrayValue ?? []).contains { $0["id"] == .string("prop.book_single") || $0["id"] == .string("prop.sword_a") },
                    "Character choices isolate posture and facing, with required assets attached to hands")
+
+        let dana = StoryEntity(kind: .character, name: "Dana", description: "")
+        var handoff = StoryboardDocument()
+        handoff.entities = [dana]
+        handoff.scenes[0].title = "INT. LIVING ROOM"
+        handoff.frames[0].description = "Dana hands over a map."
+        let handoffID = handoff.frames[0].id
+        let transfer = try await SceneLayout(catalog: catalog, model: TestChooser()).run(
+            handoff, ids: [handoffID], castByFrame: [handoffID: [dana.id]])
+        try expect(transfer.shots[handoffID]?.scene["cast"]?.arrayValue?.first?["hold"]?["both"] == .string("prop.map"),
+                   "A handoff pose uses the unambiguous object in the shot")
 
         var document = StoryboardDocument()
         document.entities = [mildred]

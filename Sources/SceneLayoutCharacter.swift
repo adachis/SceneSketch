@@ -49,7 +49,7 @@ extension SceneLayout {
         })
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Storyboard a single visible moment.  Attribute actions, pronouns, and relative clauses to the person performing them.  Keep each person's previous posture when their posture is unstated.  Use standing for walking or running that is still happening.  If the person walks over and sits, choose sitting.  Report what is in the character's hands at the end of the visible action, or what they are carrying or actively passing in that moment.  When they set one object down and take another, choose the object they take.  Lowering an object keeps it in hand.  During a handoff the giver has the object until the text shows the recipient has taken it.  Objects nearby, set down, or carried by somebody else do not count.  Choose a specific target when someone looks at, addresses, or approaches it.
+        Storyboard a single visible moment.  Attribute actions, pronouns, and relative clauses to the person performing them.  Keep each person's previous posture when their posture is unstated.  Use standing for walking and running.  Report what is in the character's hands at the end of the visible action, or what they are carrying or actively passing in that moment.  When they set one object down and take another, choose the object they take.  Objects nearby, set down, or carried by somebody else do not count.  Choose a specific target when someone looks at, addresses, or approaches it.
         Set: \(set.name)
         People: \(characters.map(\.name).joined(separator: ", "))
         Shot: \(String(action.prefix(1600)))
@@ -90,17 +90,37 @@ extension SceneLayout {
 
         let selections = try await model.chooseForCast(scene: context, groups: groups)
         guard selections.count == groups.count else { throw SceneLayoutError.invalidChoices }
-        let decisions = try zip(groups, selections).map { group, values in
-            let selected = try group.resolving(values)
+        var decisions: [SceneLayoutCharacter] = []
+        for index in groups.indices {
+            let selected = try groups[index].resolving(selections[index])
             guard let posture = LayoutPosture(rawValue: selected[0]),
                   let pose = poses.first(where: { $0.id == selected[2] }) else {
                 throw SceneLayoutError.invalidChoices
             }
             let chosen = props.first { $0.id == selected[1] && $0.isHoldable }
-            let implied = pose.requiredProp.flatMap {
-                SceneLayoutRules.requiredProp($0, catalog: props, preferred: mentions.map(\.id) + rankedProps)
+            let implied: CatalogPropInfo?
+            if pose.requiredProp == "any", mentions.count == 1, let mention = mentions.first {
+                implied = props.first { $0.id == mention.id && $0.isHoldable }
+            } else {
+                implied = pose.requiredProp.flatMap {
+                    SceneLayoutRules.requiredProp($0, catalog: props, preferred: mentions.map(\.id) + rankedProps)
+                }
             }
-            return SceneLayoutCharacter(posture: posture, pose: pose, prop: chosen ?? implied, facing: selected[3])
+            var attached = chosen ?? implied
+            if attached == nil, pose.group == "locomotion", mentions.count == 1, let mention = mentions.first,
+               let prop = props.first(where: { $0.id == mention.id && $0.isHoldable }) {
+                let name = characters[index].name
+                let task = """
+                Read the movement in the screenplay.  Carrying or lowering an object keeps it in hand.  Dropping or setting it down ends the hold.  Use only the actions of \(name).
+                Shot: \(String(action.prefix(1600)))
+                """
+                let object = mention.missing ?? prop.displayName
+                let answer = try await choices(context: task, slots: [
+                    LayoutSlot("Is \(name) still holding the \(object) while moving?", ["yes", "no"]),
+                ], scratchpad: false)
+                if answer.first == "yes" { attached = prop }
+            }
+            decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3]))
         }
         return (decisions, mentions)
     }

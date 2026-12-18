@@ -64,6 +64,7 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
         case "pose.fight_block": return "shield"
         case "pose.sit_read", "pose.stand_read": return "book"
         case "pose.carry_box": return "box"
+        case "pose.hold_out_give": return "any"
         case "pose.smoke", "pose.stand_smoke", "pose.sit_smoke": return "cigarette"
         case "pose.lean_binoculars", "pose.look_binoculars": return "binoculars"
         case "pose.hold_flashlight": return "flashlight"
