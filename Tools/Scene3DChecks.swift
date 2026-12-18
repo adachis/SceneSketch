@@ -2325,7 +2325,7 @@ enum Scene3DChecks {
     }
 
     @MainActor
-    private static func renderHostedImage<V: View>(_ content: V, size: CGSize, to url: URL) async throws {
+    static func renderHostedImage<V: View>(_ content: V, size: CGSize, to url: URL) async throws {
         let hostView = NSHostingView(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(origin: CGPoint(x: -16000, y: -16000), size: size),

@@ -10,7 +10,16 @@ struct StoryboardCheck {
     static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let mode = args.first else { return }
-        if mode == "render3d" {
+        if mode == "layout3d-cases" {
+            try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
+            return
+        } else if mode == "layout3d-screenshots" {
+            try await SceneLayoutChecks.screenshots(args: Array(args.dropFirst()))
+            return
+        } else if mode == "layout3d-unit" {
+            try await SceneLayoutChecks.unit()
+            return
+        } else if mode == "render3d" {
             try await Scene3DChecks.runRender3D(args: Array(args.dropFirst()))
             return
         } else if mode == "scene3d-cases" {
