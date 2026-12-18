@@ -165,7 +165,8 @@ struct SceneLayout: Sendable {
         )
         let movementPattern = #"\b(?:walk\w*|runs?|running|follow\w*|approach\w*|step\w*|mov\w*|enter\w*|exit\w*|rush\w*|sprint\w*|flee\w*|charge\w*|trudg\w*|leav\w*|pass(?:es|ing)|elbow\w*)\b"#
         let followPattern = #"\b(?:follow\w*|chase\w*|trails|trailing)\b"#
-        let actorActions = characters.map { SceneLayoutRules.actorAction($0.name, in: action) }
+        let actorActions = SceneLayoutRules.actorActions(characters.map(\.name), in: action)
+        let namedProps = actorActions.map { SceneLayoutRules.heldProps(in: $0, catalog: validProps) }
         var slots: [LayoutSlot] = []
         var castContext: [String] = []
         for (index, character) in characters.enumerated() {
@@ -189,15 +190,8 @@ struct SceneLayout: Sendable {
             if seated && poseCandidates.isEmpty {
                 poseCandidates = preferredPoses.filter { $0.id == "pose.sit_chair" }.map(\.id)
             }
-            let canHold = SceneLayoutRules.holdsSomething(lowerAction)
-            let heldCandidates = SceneLayoutRules.rank(validProps.filter(\.isHoldable).map { ($0.id, $0.layoutTags) },
-                                                       action: localAction, limit: 6, threshold: 8)
-            let mentionsHandling = lowerAction.range(of: #"\b(?:puts?|sets?|lays?|lower\w*) .{0,45} down\b"#, options: .regularExpression)
-            let exactHeld = heldCandidates.filter { propID in
-                let name = propID.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
-                return SceneLayoutRules.matches("\\b" + NSRegularExpression.escapedPattern(for: name) + "\\b", lowerAction)
-            }
-            let strongHold = canHold && !exactHeld.isEmpty && mentionsHandling == nil
+            let named = namedProps[index].mentions.map(\.id)
+            let propOptions = named.isEmpty || !namedProps[index].handled ? ["none"] + named : named
             let hasMovement = SceneLayoutRules.matches(movementPattern, lowerAction)
             let canFollow = SceneLayoutRules.matches(followPattern, lowerAction)
             let label = "\(code) (\(character.name))"
@@ -208,7 +202,7 @@ struct SceneLayout: Sendable {
                 LayoutSlot("\(label) spot (keep when unchanged)", spotOptions),
                 LayoutSlot("\(label) facing", faceOptions),
                 LayoutSlot("\(label) pose", poseCandidates + (seated && !poseCandidates.isEmpty ? [] : [neutral])),
-                LayoutSlot("\(label) held prop", strongHold ? exactHeld : ["none"] + heldCandidates),
+                LayoutSlot("\(label) held prop", propOptions),
                 LayoutSlot("\(label) moving toward", hasMovement ? ["none"] + spotIDs : ["none"]),
                 LayoutSlot("\(label) follows", canFollow ? ["none"] + others : ["none"]),
             ]
@@ -257,6 +251,7 @@ struct SceneLayout: Sendable {
         var cast: [JSONValue] = []
         var props: [JSONValue] = []
         var held = Set<String>()
+        var substitutions: [JSONValue] = []
         let all = selected
         func id(for code: String) -> String? { charactersByCode[code]?.id.uuidString.lowercased() }
         func at(_ spot: CatalogSpotInfo) -> JSONValue {
@@ -318,6 +313,12 @@ struct SceneLayout: Sendable {
             if let prop = catalog.prop(for: values[3]), prop.isHoldable {
                 member["hold"] = .object([prop.holdable == "two_hands" ? "both" : "right": .string(prop.id)])
                 held.insert(prop.id)
+                if let missing = namedProps[index].mentions.first(where: { $0.id == prop.id })?.missing {
+                    substitutions.append(.object([
+                        "requested": .string(missing), "used": .string(prop.id),
+                        "reason": .string("Named prop unavailable in the catalog"), "cast": .string(key),
+                    ]))
+                }
             }
             cast.append(.object(member))
         }
@@ -378,6 +379,7 @@ struct SceneLayout: Sendable {
             "cast": .array(cast), "props": .array(props), "camera": .object(camera),
         ]
         root["focus"] = cameraFocus
+        if !substitutions.isEmpty { root["substitutions"] = .array(substitutions) }
         preservePins(from: frame.scene3D, in: &root, set: set)
         let scene = JSONValue.object(root)
         guard validate(scene, set: set) else { throw SceneLayoutError.invalidScene }

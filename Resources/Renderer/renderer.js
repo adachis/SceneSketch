@@ -255,7 +255,10 @@ export async function render(sceneInput, options = {}) {
   const height = options.height || 576;
   const backgroundMode = options.background === 'transparent' ? 'transparent' : 'paper';
 
-  const substitutions = [];
+  const substitutions = Array.isArray(sceneInput?.substitutions)
+    ? sceneInput.substitutions.filter((entry) =>
+      typeof entry?.requested === 'string' && typeof entry.used === 'string' && typeof entry.reason === 'string')
+    : [];
   const warnings = [];
 
   const cancelledReturn = (sceneToDispose) => {

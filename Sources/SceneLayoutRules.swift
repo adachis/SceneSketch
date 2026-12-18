@@ -114,20 +114,176 @@ enum SceneLayoutRules {
         matches(#"\b(?:sits?|sitting|seated|takes? (?:a|his|her) seat|drives?|driver['’]s seat|passenger seat)\b"#, action)
     }
 
-    static func holdsSomething(_ action: String) -> Bool {
-        matches(#"\b(?:hold\w*|carr\w*|grip\w*|clasp\w*|sipp\w*|aim\w*|rais\w*|swings?|swings? around|whittl\w*|switch(?:es|ed)? on|look(?:s|ing)? through)\b"#, action)
+    struct PropMention {
+        let id: String
+        var missing: String? = nil
     }
 
-    static func actorAction(_ name: String, in action: String) -> String {
-        let pattern = "(?i)\\b" + NSRegularExpression.escapedPattern(for: name) + "(?![\\p{L}\\p{N}]|['’]s)"
-        // Parentheticals describe appearance.  Remove them before separating action beats.
-        let text = action.replacingOccurrences(of: #"\([^()]*\)"#, with: "", options: .regularExpression)
-        let breaks = #"(?i)\b(?:while|as|but|whereas|then)\b|[;.!?]|\n"#
+    static func heldProps(in action: String, catalog: [CatalogPropInfo]) -> (mentions: [PropMention], handled: Bool) {
+        let aliases: [(String, String)] = [
+            (#"hand ax(?:e|es)|hatchets?"#, "prop.axe_a"),
+            (#"axes|axe"#, "prop.axe_a"),
+            (#"swords?|sabers?|broadswords?"#, "prop.sword_a"),
+            (#"walking sticks?|staff|staves|canes?"#, "prop.staff_a"),
+            (#"rope|cord|twine"#, "prop.rope_bundle_b"),
+            (#"maps?|parchment"#, "prop.map"),
+            (#"beer bottles?|bottles? of beer|bottles?"#, "prop.bottle_a_labeled_green"),
+            (#"cups? of (?:tea|coffee)"#, "prop.cup_tea"),
+            (#"cups?"#, "prop.cup"),
+            (#"mugs?(?: of (?:ale|beer|mead))?|tankards?"#, "prop.mug_full"),
+            (#"silver coins?|coins?"#, "prop.coin_stack_small"),
+            (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
+            (#"suitcases?|valises?"#, "prop.suitcase"),
+            (#"cell phones?|smartphones?"#, "prop.smartphone"),
+            (#"flashlights?"#, "prop.flashlight"),
+            (#"cigarettes?"#, "prop.cigarette"),
+            (#"skulls?"#, "prop.skull"),
+            (#"knives|knifes|knife"#, "prop.knife"),
+            (#"small box(?:es)?|box(?:es)?"#, "prop.box_small"),
+            (#"sacks?"#, "prop.sack"),
+            (#"sodas?"#, "prop.soda"),
+        ]
+        let substitutions: [(String, String, String)] = [
+            (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
+        ]
+        let lower = action.lowercased().replacingOccurrences(of: #"(?<=\w)[’']s\b"#, with: "", options: .regularExpression)
+        let release = #"\b(?:puts?|sets?|lays?|drops?|lowers?|releases?)\b[^.!?;]{0,70}?(?:\bdown\b|\bfrom (?:his|her|their) (?:eyes|hands)\b)"#
+        let handling = #"\b(?:hold\w*|carr\w*|grip\w*|clasp\w*|sipp\w*|aim\w*|rais\w*|swing\w*|whittl\w*|switch(?:es|ed)? on|look(?:s|ing)? through|peer\w* through|armed with|lean\w* on|slips?|bring\w*|sweeping|in (?:his|her|their) (?:teeth|hand))\b"#
+        let releases = matches(release, lower)
+        let available = Dictionary(uniqueKeysWithValues: catalog.filter(\.isHoldable).map { ($0.id, $0) })
+        let active = lower.replacingOccurrences(of: release, with: " ", options: .regularExpression)
+        let handled = matches(handling, active)
+        // Keep longer catalog names ahead of their generic aliases.
+        var candidates: [(range: NSRange, mention: PropMention)] = []
+        func collect(_ pattern: String, _ mention: PropMention) {
+            guard available[mention.id] != nil,
+                  let regex = try? NSRegularExpression(pattern: "\\b(?:" + pattern + ")\\b") else { return }
+            let range = NSRange(active.startIndex..., in: active)
+            candidates += regex.matches(in: active, range: range).map { ($0.range, mention) }
+        }
+        for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
+        for (pattern, item, id) in substitutions { collect(pattern, .init(id: id, missing: item)) }
+        for prop in catalog where prop.isHoldable {
+            let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
+            collect(NSRegularExpression.escapedPattern(for: name), .init(id: prop.id))
+            for alias in prop.aliases ?? [] { collect(NSRegularExpression.escapedPattern(for: alias.lowercased()), .init(id: prop.id)) }
+        }
+
+        var taken: [NSRange] = []
+        var seen = Set<String>()
+        var mentions: [PropMention] = []
+        let activeText = active as NSString
+        for candidate in candidates.sorted(by: {
+            $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location
+        }) where !taken.contains(where: { NSIntersectionRange($0, candidate.range).length != 0 }) {
+            let prefix = activeText.substring(to: candidate.range.location)
+            let incidental = matches(#"\b(?:beside|near|by|wearing|studying|looking at) (?:[\w-]+ ){0,3}$"#, prefix)
+            if !incidental && seen.insert(candidate.mention.id).inserted {
+                mentions.append(candidate.mention)
+            }
+            taken.append(candidate.range)
+        }
+        return (mentions, handled || releases)
+    }
+
+    static func namePattern(_ name: String, among names: [String]) -> String {
+        let lower = name.lowercased()
+        let words = lower.split(separator: " ")
+        var alternatives = [lower]
+        if words.count > 1, let last = words.last, last.count >= 4, !last.hasPrefix("#"),
+           names.filter({ $0.lowercased().split(separator: " ").last == last }).count == 1 {
+            alternatives.append(String(last))
+        }
+        if let marker = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) {
+            alternatives.append(String(lower[..<marker.lowerBound]))
+        }
+        return #"(?<![\p{L}\p{N}])(?:"# + alternatives.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + #")(?![\p{L}\p{N}])"#
+    }
+
+    static func actorActions(_ names: [String], in action: String) -> [String] {
+        guard names.count > 1 else { return names.map { _ in action } }
+        let text = action.lowercased()
+        let patterns = names.map { namePattern($0, among: names) }
+        var actions = names.map { _ in [String]() }
+        var active: [Int] = []
+        let breaks = #"\b(?:while|whereas|then|as)\b|[;.!?]|\n"#
         let separator = "\u{1f}"
         let clauses = text.replacingOccurrences(of: breaks, with: separator, options: .regularExpression)
             .components(separatedBy: separator)
-        let matchingClauses = clauses.filter { matches(pattern, $0) }
-        return matchingClauses.isEmpty ? action : matchingClauses.joined(separator: ". ")
+        func mentions(in clause: String) -> [(index: Int, range: Range<String.Index>)] {
+            var result: [(index: Int, range: Range<String.Index>)] = []
+            let bounds = NSRange(clause.startIndex..., in: clause)
+            for (index, pattern) in patterns.enumerated() {
+                guard let regex = try? NSRegularExpression(pattern: pattern + #"(?!['’]s)"#) else { continue }
+                for match in regex.matches(in: clause, range: bounds) {
+                    if let range = Range(match.range, in: clause) { result.append((index, range)) }
+                }
+            }
+            return result.sorted { left, right in
+                if left.range.lowerBound == right.range.lowerBound { return left.range.upperBound > right.range.upperBound }
+                return left.range.lowerBound < right.range.lowerBound
+            }
+        }
+        for clause in clauses {
+            let found = mentions(in: clause)
+            if matches(#"\bthey (?:both |all )?"#, clause), found.isEmpty {
+                for index in names.indices { actions[index].append(clause) }
+                continue
+            }
+            // A named relative clause starts a new action for the preceding actor.
+            let relative = clause.range(of: #",\s*(?:who|which)\s+"#, options: .regularExpression)
+            let main = relative.map { String(clause[..<$0.lowerBound]) } ?? clause
+            let mainNames = mentions(in: main)
+            let grouped = names.indices.filter { index in
+                let lower = names[index].lowercased()
+                guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return false }
+                let base = NSRegularExpression.escapedPattern(for: String(lower[..<suffix.lowerBound]))
+                return matches(#"\b(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base + #"(?:s|ish)\b"#, main)
+            }
+            if !grouped.isEmpty {
+                for index in grouped { actions[index].append(main) }
+                active = grouped
+            } else if let first = mainNames.first {
+                var owners = [first.index]
+                var end = first.range.upperBound
+                var independent: (index: Int, range: Range<String.Index>)?
+                for next in mainNames.dropFirst() where next.range.lowerBound >= end {
+                    let between = String(main[end..<next.range.lowerBound])
+                    if matches(#"^\s*(?:\([^()]*\)\s*)?,?\s*and\s+(?:the\s+)?$"#, between),
+                       !owners.contains(next.index) {
+                        owners.append(next.index)
+                        end = next.range.upperBound
+                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*)\b"#,
+                                      String(main[next.range.upperBound...])) {
+                        independent = next
+                        break
+                    }
+                }
+                let owned = independent.map { String(main[..<$0.range.lowerBound]) } ?? main
+                let ownAction = owners.count > 1
+                    ? owned.replacingOccurrences(of: #"\([^()]*\)"#, with: "", options: .regularExpression) : owned
+                for index in owners { actions[index].append(ownAction) }
+                active = owners
+                if let independent {
+                    actions[independent.index].append(String(main[independent.range.lowerBound...]))
+                    active = [independent.index]
+                }
+                // Keep each actor's own parenthetical action, even when the actor is the object of a sentence.
+                for (index, nameRange) in mainNames {
+                    let tail = main[nameRange.upperBound...]
+                    if let parenthetical = tail.range(of: #"^\s*\([^()]*\)"#, options: .regularExpression) {
+                        actions[index].append(String(tail[parenthetical]))
+                    }
+                }
+            } else {
+                for index in active { actions[index].append(main) }
+            }
+            if let relative, let owner = mainNames.last {
+                actions[owner.index].append(String(clause[relative.upperBound...]))
+                active = [owner.index]
+            }
+        }
+        return actions.map { $0.joined(separator: ". ") }
     }
 
     static func matches(_ pattern: String, _ text: String) -> Bool {

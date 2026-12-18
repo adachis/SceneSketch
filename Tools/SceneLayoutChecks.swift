@@ -218,6 +218,18 @@ enum SceneLayoutChecks {
                    fantasyLook["build"] == .string("heavy"), "Fantasy outfit and adult build")
         try expect(!SceneLayoutRules.periodAllows(tags: catalog.prop(for: "prop.smartphone")?.layoutTags ?? [], period: .fantasy), "Anachronistic props")
 
+        let namedProps = SceneLayoutRules.heldProps(
+            in: "She sets the binoculars down and grips the cord.", catalog: catalog.props)
+        try expect(namedProps.handled && namedProps.mentions.map(\.id) == ["prop.rope_bundle_b"],
+                   "Prop synonyms preserve ownership after a release")
+        let ledger = SceneLayoutRules.heldProps(in: "He holds two account books.", catalog: catalog.props)
+        try expect(ledger.mentions.first?.missing == "ledger" && ledger.mentions.first?.id == "prop.journal_closed",
+                   "Missing props identify their catalog substitutes")
+        let owned = SceneLayoutRules.actorActions(["Rae", "Ash"], in: "Rae confronts Ash and holds a map.")
+        try expect(SceneLayoutRules.heldProps(in: owned[0], catalog: catalog.props).mentions.first?.id == "prop.map" &&
+                   SceneLayoutRules.heldProps(in: owned[1], catalog: catalog.props).mentions.isEmpty,
+                   "The named object of an action doesn't inherit the actor's props")
+
         let knownSets = ["INT. BEDROOM": "bedroom_small", "INT. KITCHEN": "kitchen", "INT. LIVING ROOM": "living_room",
                          "INT. SHERIFF'S OFFICE": "office", "INT. HOSPITAL CORRIDOR": "hospital_corridor",
                          "EXT. BACK YARD": "back_yard", "EXT. STREET": "street", "EXT. WOODS": "forest_trail",

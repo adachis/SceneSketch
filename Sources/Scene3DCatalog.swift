@@ -39,9 +39,10 @@ struct CatalogPropInfo: Codable, Equatable, Identifiable, Sendable {
     let tags: [String]?
 
     var placeOn: String? = nil
+    var aliases: [String]? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, category, holdable, tags
+        case id, category, holdable, tags, aliases
         case placeOn = "place_on"
     }
 
