@@ -162,7 +162,7 @@ struct SceneLayout: Sendable {
         castByFrame: [UUID: Set<UUID>] = [:],
         progress: @Sendable (Int, Int) async -> Void = { _, _ in }
     ) async throws -> SceneLayoutResult {
-        try await SceneLayoutModel.$promptCache.withValue(SceneLayoutModel.PromptCache()) {
+        try await SceneLayoutModel.$promptCache.withValue(scratchpad ? nil : SceneLayoutModel.PromptCache()) {
             try await runDocument(document, ids: ids, replaceEdited: replaceEdited,
                                   castByFrame: castByFrame, progress: progress)
         }

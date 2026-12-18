@@ -293,7 +293,7 @@ enum SceneLayoutModel {
     private static func decode(model: ModelContext, slots: [LayoutSlot], letters: [Int],
                                prompt: [Int], prefix: PromptPrefix?) throws -> [String] {
         // Intermediate positions and tokens outside the answer alphabet are never scored.
-        let restoreProjection = installAnswerProjection(model: model, letters: letters)
+        let restoreProjection = promptCache.flatMap { _ in installAnswerProjection(model: model, letters: letters) }
         defer { restoreProjection?() }
         let cache = prefix?.cache.map { $0.copy() } ?? model.model.newCache(parameters: nil)
         var state = prefix?.state
