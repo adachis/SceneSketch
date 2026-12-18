@@ -24,6 +24,71 @@ enum AgeRemap {
         loaded.map[wanted]
     }
 
+    static func detectedAge(in text: String) -> Int? {
+        guard !text.isEmpty else { return nil }
+        let source = text as NSString
+        let fullRange = NSRange(location: 0, length: source.length)
+        var hits: [(range: NSRange, priority: Int, age: Int)] = []
+
+        for match in yearOldRegex.matches(in: text, range: fullRange) {
+            if let wanted = parseNumber(source.substring(with: match.range(at: 2))) {
+                hits.append((match.range, 1, wanted))
+            }
+        }
+        for match in agedRegex.matches(in: text, range: fullRange) {
+            if let wanted = parseNumber(source.substring(with: match.range(at: 2))) {
+                hits.append((match.range, 2, wanted))
+            }
+        }
+        for match in parentheticalNameRegex.matches(in: text, range: fullRange) {
+            let name = source.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            let loweredWords = name.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+            if loweredWords.count == 1, let single = loweredWords.first, nonPersonParentheticalLabels.contains(single) { continue }
+            if let first = loweredWords.first, first == "int." || first == "ext." { continue }
+            let digitRange = match.range(at: 2)
+            if digitRange.location != NSNotFound, let wanted = Int(source.substring(with: digitRange)) {
+                hits.append((digitRange, 3, wanted))
+            } else if let wanted = wantedDecadeAge(source: source, qualifierRange: match.range(at: 3), numericDecadeRange: match.range(at: 6), spelledDecadeRange: match.range(at: 8)) {
+                hits.append((match.range, 3, wanted))
+            }
+        }
+        let decadeMatches: [(NSRegularExpression, Int, Int, Int, Int, Int)] = [
+            (possessiveDecadeRegex, 4, 1, 4, 6, 0),
+            (qualifiedDecadeRegex, 4, 2, 5, 7, 1),
+            (standaloneParenDecadeRegex, 5, 1, 4, 6, 0),
+            (commaIntroDecadeRegex, 5, 1, 4, 6, 0),
+            (articlePersonDecadeRegex, 4, 2, 5, 7, 0),
+        ]
+        for (regex, priority, qIdx, numIdx, spIdx, checkDefinite) in decadeMatches {
+            for match in regex.matches(in: text, range: fullRange) {
+                if checkDefinite == 1 && isPrecededByDefiniteArticle(source: source, location: match.range.location) { continue }
+                if let wanted = wantedDecadeAge(source: source, qualifierRange: match.range(at: qIdx), numericDecadeRange: match.range(at: numIdx), spelledDecadeRange: match.range(at: spIdx)) {
+                    hits.append((match.range, priority, wanted))
+                }
+            }
+        }
+        hits.sort {
+            if $0.range.location != $1.range.location { return $0.range.location < $1.range.location }
+            if $0.priority != $1.priority { return $0.priority < $1.priority }
+            return $0.range.length > $1.range.length
+        }
+        return hits.first?.age
+    }
+
+    private static func wantedDecadeAge(source: NSString, qualifierRange: NSRange, numericDecadeRange: NSRange, spelledDecadeRange: NSRange) -> Int? {
+        let decade: Int
+        if numericDecadeRange.location != NSNotFound, let val = Int(source.substring(with: numericDecadeRange)) {
+            decade = val
+        } else if spelledDecadeRange.location != NSNotFound, let val = decadeWordValues[source.substring(with: spelledDecadeRange).lowercased()] {
+            decade = val
+        } else {
+            return nil
+        }
+        let qualifier = qualifierRange.location != NSNotFound ? source.substring(with: qualifierRange).lowercased() : nil
+        let offset = qualifier == "early" ? 2 : (qualifier == "late" ? 8 : 5)
+        return decade + offset
+    }
+
     static func apply(_ text: String) -> String {
         guard !text.isEmpty, !loaded.map.isEmpty else { return text }
         let source = text as NSString

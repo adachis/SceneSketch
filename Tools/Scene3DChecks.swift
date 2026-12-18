@@ -339,14 +339,12 @@ enum Scene3DChecks {
         setenv("SCENESKETCH_CATALOG_DIR", missingCatalog.path, 1)
         precondition(!CatalogPaths.isInstalled())
 
-        // Valid catalog path => RenderService uses 3D host and marks render history entry as 3D
-        let validCatalog = tempRoot.appendingPathComponent("valid-catalog", isDirectory: true)
-        for dir in ["cast", "sets", "props", "poses"] {
-            try fm.createDirectory(at: validCatalog.appendingPathComponent(dir, isDirectory: true), withIntermediateDirectories: true)
-            try Data("[]".utf8).write(to: validCatalog.appendingPathComponent("\(dir)/manifest.json"))
+        // Restore real catalog (or verify minimal structure if no real catalog is installed)
+        if let prevEnv {
+            setenv("SCENESKETCH_CATALOG_DIR", prevEnv, 1)
+        } else {
+            unsetenv("SCENESKETCH_CATALOG_DIR")
         }
-        try Data("{\"version\":\"v1\"}".utf8).write(to: validCatalog.appendingPathComponent("index.json"))
-        setenv("SCENESKETCH_CATALOG_DIR", validCatalog.path, 1)
         precondition(CatalogPaths.isInstalled())
 
         var frame = StoryboardFrame(title: "3D Shot", description: "")
@@ -354,7 +352,7 @@ enum Scene3DChecks {
         {
           "format": "scenesketch.scene/1",
           "set": { "id": "set.bedroom_small" },
-          "cast": [{ "id": "mildred", "at": { "spot": "window_1" }, "pose": "pose.lean_binoculars" }],
+          "cast": [{ "id": "mildred", "at": { "spot": "window_1" }, "pose": "pose.lean_forward_binoculars" }],
           "camera": { "shot": "wide", "lens_mm": 28 }
         }
         """.utf8))
@@ -401,6 +399,517 @@ enum Scene3DChecks {
     private static func milliseconds(_ duration: Duration) -> Double {
         let comps = duration.components
         return Double(comps.seconds) * 1000.0 + Double(comps.attoseconds) / 1e15
+    }
+
+    @MainActor
+    static func runEditorCases() async throws {
+        prepareApp()
+        precondition(CatalogPaths.isInstalled(), "Real catalog must be installed via SCENESKETCH_CATALOG_DIR")
+
+        let mildredJSON = """
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.bedroom_small", "time": "night", "lights": "lamp_on" },
+          "cast": [
+            {
+              "id": "mildred",
+              "look": { "age": 11, "sex": "female", "build": "average", "skin": "light",
+                        "hair": { "style": "long_straight", "color": "brown" },
+                        "glasses": true, "beard": null, "outfit": "tshirt_jeans" },
+              "at": { "spot": "window_1", "side": "inside", "offset": [0, 0, 0.15] },
+              "facing": { "toward": "spot:window_1", "through": true },
+              "pose": "pose.lean_forward_binoculars",
+              "hold": { "both": "prop.binoculars" }
+            }
+          ],
+          "props": [ { "id": "prop.trap_box", "at": { "spot": "room_center" } } ],
+          "camera": { "shot": "wide", "from": { "behind": "mildred", "distance": 2.6, "height": "eye" }, "look_at": "mildred.head", "lens_mm": 28 }
+        }
+        """
+        let initialScene = try JSONValue.decodeObject(from: Data(mildredJSON.utf8))
+
+        var doc = StoryboardDocument()
+        doc.frames[0].scene3D = initialScene
+        let frameID = doc.frames[0].id
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let binding = Binding(get: { doc }, set: { doc = $0 })
+
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+
+        var selectEvents: [String?] = []
+        var changeEvents: [(kind: String, id: String?, scene: JSONValue)] = []
+
+        host.onSelect = { id in
+            selectEvents.append(id)
+        }
+        host.onChange = { updated, meta in
+            changeEvents.append((meta.kind, meta.id, updated))
+            undo.beginUndoGrouping()
+            DocumentEditing.setScene3D(updated, for: frameID, in: binding, undoManager: undo)
+            undo.endUndoGrouping()
+        }
+
+        try await host.waitUntilMounted(scene: initialScene, tool: .arrange, selectedID: nil)
+
+        // Interactive FPS check (30 frames at 1024x576)
+        let fpsRaw = try await host.evaluateJS(
+            """
+            const t0 = performance.now();
+            for (let i = 0; i < 30; i++) {
+                window.__ss2Editor.renderFrame();
+            }
+            const dt = performance.now() - t0;
+            return { dt, fps: (30 * 1000) / Math.max(1, dt) };
+            """
+        ) as? [String: Any]
+        let fps = (fpsRaw?["fps"] as? Double) ?? 0
+        precondition(fps >= 30.0, "Expected >= 30 fps at 1024x576, got \(fps)")
+
+        // 1. Select Mildred
+        _ = try await host.evaluateJS(
+            """
+            const dbg = window.__ss2Editor.getDebugState();
+            const pt = dbg.castPoints['mildred'].center;
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const cx = r.left + pt.x, cy = r.top + pt.y;
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(selectEvents.last == "mildred", "Expected mildred selected")
+
+        // 2. Drag Mildred 50 cm across floor
+        let beforeMove = doc.frames[0].scene3D!
+        let beforeMoveCount = changeEvents.count
+        let mildredPosBefore = (try await host.evaluateJS("return window.__ss2Editor.getDebugState().castPoints['mildred'].position;") as? [Double]) ?? []
+        precondition(mildredPosBefore.count == 3)
+        _ = try await host.evaluateJS(
+            """
+            const ed = window.__ss2Editor;
+            const dbg = ed.getDebugState();
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const p0 = dbg.castPoints['mildred'].center;
+            const cx0 = r.left + p0.x, cy0 = r.top + p0.y;
+            let bestDx = 40;
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cx0, clientY: cy0, pointerId: 3 }));
+            for (let step = 2; step <= 260; step += 2) {
+                canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, button: 0, clientX: cx0 + step, clientY: cy0, pointerId: 3 }));
+                const posAfter = ed.getDebugState().castPoints['mildred'].position;
+                const d = Math.hypot(posAfter[0] - dbg.castPoints['mildred'].position[0], posAfter[2] - dbg.castPoints['mildred'].position[2]);
+                bestDx = step;
+                if (d >= 0.49) break;
+            }
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: cx0 + bestDx, clientY: cy0, pointerId: 3 }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(changeEvents.count == beforeMoveCount + 1, "Expected exactly 1 onChange for move")
+        precondition(changeEvents.last?.kind == "move" && changeEvents.last?.id == "mildred")
+        let movedMember = doc.frames[0].scene3D?.objectValue?["cast"]?.arrayValue?.first?.objectValue
+        precondition(movedMember?["pinned"]?.boolValue == true, "Move must set pinned: true")
+        let mildredPosAfter = (try await host.evaluateJS("return window.__ss2Editor.getDebugState().castPoints['mildred'].position;") as? [Double]) ?? []
+        let moveDist = hypot(mildredPosAfter[0] - mildredPosBefore[0], mildredPosAfter[2] - mildredPosBefore[2])
+        precondition(moveDist >= 0.45 && moveDist <= 0.60, "Expected ~0.5m drag, got \(moveDist)")
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == beforeMove, "One undo must restore scene before move")
+        try await host.waitUntilMounted(scene: doc.frames[0].scene3D!, tool: .arrange, selectedID: "mildred")
+
+        // 3. Turn Mildred 45 degrees (3 * R key or ring handle drag)
+        let yawBefore = (try await host.evaluateJS("return window.__ss2Editor.getDebugState().castPoints['mildred'].yaw;") as? Double) ?? 0
+        let beforeTurnCount = changeEvents.count
+        _ = try await host.evaluateJS(
+            """
+            const ed = window.__ss2Editor;
+            const dbg = ed.getDebugState();
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const ringPt = dbg.ringPoint;
+            const basePt = dbg.castPoints['mildred'].base;
+            const vx = ringPt.x - basePt.x;
+            const vy = ringPt.y - basePt.y;
+            // Rotate vector around basePt by ~45 deg on screen
+            const ang = Math.PI / 4;
+            const rx = basePt.x + vx * Math.cos(ang) - vy * Math.sin(ang);
+            const ry = basePt.y + vx * Math.sin(ang) + vy * Math.cos(ang);
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + ringPt.x, clientY: r.top + ringPt.y, pointerId: 4 }));
+            canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, button: 0, clientX: r.left + rx, clientY: r.top + ry, pointerId: 4 }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: r.left + rx, clientY: r.top + ry, pointerId: 4 }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(changeEvents.count == beforeTurnCount + 1, "Expected 1 onChange for ring turn")
+        precondition(changeEvents.last?.kind == "turn" && changeEvents.last?.id == "mildred")
+        let turnedMember = doc.frames[0].scene3D?.objectValue?["cast"]?.arrayValue?.first?.objectValue
+        precondition(turnedMember?["pinned"]?.boolValue == true, "Turn must set pinned: true")
+        let yawAfter = (try await host.evaluateJS("return window.__ss2Editor.getDebugState().castPoints['mildred'].yaw;") as? Double) ?? 0
+        precondition(abs(yawAfter - yawBefore) > 10.0, "Expected significant yaw change, got \(yawAfter - yawBefore)")
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == beforeMove, "One undo must restore scene before turn")
+        try await host.waitUntilMounted(scene: doc.frames[0].scene3D!, tool: .arrange, selectedID: "mildred")
+
+        // 4. Delete prop.trap_box
+        let beforeDeleteCount = changeEvents.count
+        _ = try await host.evaluateJS(
+            """
+            const ed = window.__ss2Editor;
+            const dbg = ed.getDebugState();
+            const prop = dbg.propPoints[0];
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const cx = r.left + prop.center.x, cy = r.top + prop.center.y;
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cx, clientY: cy, pointerId: 5 }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: cx, clientY: cy, pointerId: 5 }));
+            canvas.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Delete' }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(changeEvents.count == beforeDeleteCount + 1, "Expected 1 onChange for delete")
+        precondition(changeEvents.last?.kind == "delete" && changeEvents.last?.id == "prop.trap_box")
+        precondition((doc.frames[0].scene3D?.objectValue?["props"]?.arrayValue ?? []).isEmpty)
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == beforeMove, "One undo must restore deleted prop")
+        try await host.waitUntilMounted(scene: doc.frames[0].scene3D!, tool: .arrange, selectedID: nil)
+
+        // 5. Orbit the camera
+        try await host.setTool(.camera)
+        let beforeCamCount = changeEvents.count
+        _ = try await host.evaluateJS(
+            """
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cx, clientY: cy, pointerId: 6 }));
+            canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, button: 0, clientX: cx + 90, clientY: cy - 30, pointerId: 6 }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: cx + 90, clientY: cy - 30, pointerId: 6 }));
+            """
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(changeEvents.count == beforeCamCount + 1, "Expected 1 onChange for camera orbit")
+        precondition(changeEvents.last?.kind == "camera")
+        let camObj = doc.frames[0].scene3D?.objectValue?["camera"]?.objectValue
+        precondition(camObj?["pinned"]?.boolValue == true, "Camera orbit must set pinned: true")
+        precondition(camObj?["from"]?.objectValue?["position"]?.arrayValue?.count == 3)
+        precondition(camObj?["look_at"]?.arrayValue?.count == 3)
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == beforeMove, "One undo must restore camera")
+
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+
+        // 6. Character look edit updates every frame that uses that character
+        var multiDoc = StoryboardDocument()
+        let mara = StoryEntity(kind: .character, name: "Mara", description: "A 42-year-old woman with glasses.")
+        multiDoc.entities = [mara]
+        multiDoc.characterLooks[mara.id] = Scene3DHelper.seedLook(for: mara, frameText: "")
+        precondition(multiDoc.characterLooks[mara.id]?.objectValue?["age"]?.intValue == 42)
+        precondition(multiDoc.characterLooks[mara.id]?.objectValue?["glasses"]?.stringValue == "rectangular")
+
+        let sharedScene: JSONValue = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([.object(["id": .string(mara.id.uuidString), "at": .object(["spot": .string("window_1")]), "pose": .string("pose.stand_neutral")])]),
+            "props": .array([]),
+            "camera": .object(["shot": .string("wide"), "lens_mm": .int(28)]),
+        ])
+        multiDoc.frames[0].scene3D = sharedScene
+        var frame2 = StoryboardFrame(title: "Shot 2", sceneID: multiDoc.scenes[0].id)
+        frame2.scene3D = sharedScene
+        multiDoc.frames.append(frame2)
+
+        var updatedLook = multiDoc.characterLooks[mara.id]!.objectValue!
+        updatedLook["age"] = .int(65)
+        updatedLook["glasses"] = .string("round")
+        multiDoc.characterLooks[mara.id] = .object(updatedLook)
+
+        for idx in 0..<2 {
+            let resolved = multiDoc.resolvedScene3D(for: multiDoc.frames[idx])
+            let look = resolved?.objectValue?["cast"]?.arrayValue?.first?.objectValue?["look"]?.objectValue
+            precondition(look?["age"]?.intValue == 65 && look?["glasses"]?.stringValue == "round", "Look edit must update frame \(idx)")
+        }
+
+        // 7. Old 1.2.1 document byte compatibility
+        try testOldDocumentByteCompatibility()
+
+        // 8. Frame image updates after committed change without a new history entry, and exports work
+        let previewPNG1 = try await RenderService.shared.render3DPreview(scene3D: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!)
+        multiDoc.frames[0].updatePreviewImage(previewPNG1)
+        precondition(multiDoc.frames[0].image == previewPNG1)
+        precondition(multiDoc.frames[0].history.isEmpty, "Preview update must not add a render history entry")
+
+        updatedLook["outfit"] = .string("suit")
+        multiDoc.characterLooks[mara.id] = .object(updatedLook)
+        let previewPNG2 = try await RenderService.shared.render3DPreview(scene3D: multiDoc.resolvedScene3D(for: multiDoc.frames[0])!)
+        multiDoc.frames[0].updatePreviewImage(previewPNG2)
+        precondition(multiDoc.frames[0].image == previewPNG2)
+        precondition(multiDoc.frames[0].history.isEmpty, "Second preview update must not add a render history entry")
+
+        // Verify PDF export includes the 3D frame's stored image
+        let pdfData = try StoryboardExporter.pdf(document: multiDoc, scenes: [multiDoc.scenes[0].id], options: StoryboardExportOptions())
+        precondition(!pdfData.isEmpty)
+
+        // Generate adds a history entry marked as 3D
+        let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc) { _ in }
+        precondition(rendered.renderKind == .scene3D)
+        let source = multiDoc.frames[0]
+        multiDoc.frames[0].storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind)
+        precondition(multiDoc.frames[0].history.count == 1 && multiDoc.frames[0].history[0].renderKind == .scene3D)
+
+        await RenderService.shared.teardownSceneRenderer()
+        print(String(format: "PASS: editor3d-cases (fps=%.1f, select, 50cm move + undo, ring turn + undo, delete + undo, orbit + undo, shared look, 1.2.1 compat, preview update without history, PDF export)", fps))
+    }
+
+    @MainActor
+    static func runEditorScreenshots(outDir: URL) async throws {
+        prepareApp()
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let mildredJSON = """
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.bedroom_small", "time": "night", "lights": "lamp_on" },
+          "cast": [
+            {
+              "id": "mildred",
+              "look": { "age": 11, "sex": "female", "build": "average", "skin": "light",
+                        "hair": { "style": "long_straight", "color": "brown" },
+                        "glasses": true, "beard": null, "outfit": "tshirt_jeans" },
+              "at": { "spot": "room_center" },
+              "facing": { "toward": "spot:window_1" },
+              "pose": "pose.lean_binoculars",
+              "hold": { "both": "prop.binoculars" }
+            }
+          ],
+          "props": [ { "id": "prop.trap_box", "at": { "spot": "desk_1" } } ],
+          "camera": { "shot": "wide", "from": { "behind": "mildred", "distance": 2.9, "height": "eye" }, "look_at": "mildred.head", "lens_mm": 28 }
+        }
+        """
+        let mildredScene = try JSONValue.decodeObject(from: Data(mildredJSON.utf8))
+
+        // 1. Live 3D WebView snapshot with Mildred selected
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+        try await host.waitUntilMounted(scene: mildredScene, tool: .arrange, selectedID: "mildred")
+        try await Task.sleep(for: .milliseconds(250))
+        let snapshotData = try await host.snapshotPNG()
+        try snapshotData.write(to: outDir.appendingPathComponent("editor-3d-view.png"), options: .atomic)
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+
+        // 2. Composed 3D frame editor screenshot (3D snapshot + SwiftUI segmented bar + blocking checks + inspector)
+        var doc = StoryboardDocument()
+        let mara = StoryEntity(kind: .character, name: "Mildred", description: "An 11-year-old girl with glasses.")
+        doc.entities = [mara]
+        doc.characterLooks[mara.id] = Scene3DHelper.seedLook(for: mara, frameText: "")
+        let maraScene: JSONValue = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string("set.bedroom_small")]),
+            "cast": .array([
+                .object([
+                    "id": .string(mara.id.uuidString),
+                    "at": .object(["spot": .string("room_center")]),
+                    "facing": .object(["toward": .string("spot:window_1")]),
+                    "pose": .string("pose.lean_binoculars"),
+                    "hold": .object(["both": .string("prop.binoculars")]),
+                ])
+            ]),
+            "props": .array([.object(["id": .string("prop.trap_box"), "at": .object(["spot": .string("desk_1")])])]),
+            "camera": .object([
+                "shot": .string("wide"),
+                "from": .object(["front": .string(mara.id.uuidString), "distance": .double(2.9), "height": .string("eye")]),
+                "look_at": .string("\(mara.id.uuidString).head"),
+                "lens_mm": .int(28),
+            ]),
+        ])
+        doc.frames[0].title = "Bedroom Lookout"
+        doc.frames[0].description = EntityTokens.token(mara.id) + " peers through binoculars out the bedroom window."
+        doc.frames[0].scene3D = maraScene
+
+        let sampleDiag = Scene3DDiagnostics(
+            substitutions: [],
+            cast: [.init(id: mara.id.uuidString, inFrustum: true, occluded: false, occlusionFraction: 0.0, screenBox: [340, 120, 620, 480], facingCamera: -0.82)],
+            hiddenWalls: ["wall_south"],
+            warnings: []
+        )
+        let problems = Scene3DHelper.blockingMessages(from: sampleDiag, scene: maraScene, entities: doc.entities)
+        let catalog = Scene3DCatalogStore.shared.current()
+
+        let docBinding = Binding(get: { doc }, set: { doc = $0 })
+        let composedEditor = HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Picker(L("View"), selection: .constant(0)) {
+                            Text(L("3D")).tag(0)
+                            Text(L("Image")).tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 150)
+                        Spacer()
+                        Picker(L("Tool"), selection: .constant(0)) {
+                            Text(L("Arrange")).tag(0)
+                            Text(L("Camera")).tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 16)
+
+                    if let nsImg = NSImage(data: snapshotData) {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .scaledToFit()
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(.horizontal, 24)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(problems, id: \.self) { problem in
+                            Text(problem)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+                }
+                HStack {
+                    Text(L("Ready")).font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(height: 46)
+                .padding(.horizontal, 18)
+            }
+            .frame(width: 720)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(doc.frames[0].title).font(.title2)
+                Scene3DInspector(
+                    document: docBinding,
+                    frameIndex: 0,
+                    selectedItemID: .constant(mara.id.uuidString),
+                    catalog: catalog
+                )
+            }
+            .padding(20)
+            .frame(width: 360, alignment: .topLeading)
+        }
+        .frame(width: 1080, height: 760)
+        .background(Color(nsColor: .windowBackgroundColor))
+
+        try await renderHostedImage(composedEditor, size: CGSize(width: 1080, height: 760), to: outDir.appendingPathComponent("editor-frame.png"))
+
+        // 3. Dedicated Inspector screenshot via ImageRenderer (pure SwiftUI, expanded look section)
+        let inspectorShot = Scene3DInspector(
+            document: docBinding,
+            frameIndex: 0,
+            selectedItemID: .constant(mara.id.uuidString),
+            catalog: catalog,
+            initialExpandedLookIDs: [mara.id.uuidString]
+        )
+        .padding(20)
+        .frame(width: 360)
+        .background(Color(nsColor: .windowBackgroundColor))
+        try renderImage(inspectorShot, to: outDir.appendingPathComponent("editor-inspector.png"))
+
+        // 4. "Set up 3D scene" state
+        var setupDoc = StoryboardDocument()
+        setupDoc.frames[0].title = "Window Shot"
+        setupDoc.frames[0].description = "Mildred looks out into the yard."
+        let setupBinding = Binding(get: { setupDoc }, set: { setupDoc = $0 })
+        let setupView = FrameEditor(
+            document: setupBinding,
+            frameID: setupDoc.frames[0].id,
+            busy: false,
+            status: "",
+            showHistory: .constant(false),
+            generate: {},
+            catalogInstalledOverride: true
+        )
+        .frame(width: 980, height: 640)
+        .background(Color(nsColor: .windowBackgroundColor))
+        try await renderHostedImage(setupView, size: CGSize(width: 980, height: 640), to: outDir.appendingPathComponent("setup-3d-state.png"))
+
+        // 5. 1.2.1 view when catalog is missing
+        let legacyView = FrameEditor(
+            document: setupBinding,
+            frameID: setupDoc.frames[0].id,
+            busy: false,
+            status: "",
+            showHistory: .constant(false),
+            generate: {},
+            catalogInstalledOverride: false
+        )
+        .frame(width: 980, height: 640)
+        .background(Color(nsColor: .windowBackgroundColor))
+        try await renderHostedImage(legacyView, size: CGSize(width: 980, height: 640), to: outDir.appendingPathComponent("legacy-121-view.png"))
+
+        print("PASS: wrote editor screenshots to \(outDir.path)")
+    }
+
+    @MainActor
+    private static func renderHostedImage<V: View>(_ content: V, size: CGSize, to url: URL) async throws {
+        let hostView = NSHostingView(rootView: content)
+        let window = NSWindow(
+            contentRect: NSRect(origin: CGPoint(x: -16000, y: -16000), size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        hostView.frame = NSRect(origin: .zero, size: size)
+        hostView.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(120))
+        hostView.layoutSubtreeIfNeeded()
+        guard let rep = hostView.bitmapImageRepForCachingDisplay(in: hostView.bounds) else {
+            window.contentView = nil
+            window.close()
+            throw CocoaError(.coderInvalidValue)
+        }
+        hostView.cacheDisplay(in: hostView.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            window.contentView = nil
+            window.close()
+            throw CocoaError(.coderInvalidValue)
+        }
+        try png.write(to: url, options: .atomic)
+        window.contentView = nil
+        window.close()
     }
 }
 

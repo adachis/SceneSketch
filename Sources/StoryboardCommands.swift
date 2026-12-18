@@ -3,7 +3,7 @@ import SwiftUI
 enum BoardAction: String, CaseIterable {
     case library = "Story Library", addShot = "Add shot", addScene = "Add scene", duplicate = "Duplicate shot"
     case merge = "Merge selected shots"
-    case importScript = "Import screenplay", export = "Export Storyboard…", production = "Production details…", setup = "Model setup…"
+    case importScript = "Import screenplay", export = "Export Storyboard…", exportScene3D = "Export 3D scene…", production = "Production details…", setup = "Model setup…"
     case render = "Generate frame", renderScene = "Generate this scene", renderMissing = "Generate missing images", stop = "Stop after frame"
     case previous = "Previous shot", next = "Next shot", approve = "Toggle approval", history = "Render history…", attachScene3D = "Attach 3D scene…", removeScene3D = "Remove 3D scene", recover = "Recover storyboard…", delete = "Delete selected shot"
     var shortcut: KeyEquivalent {
@@ -12,7 +12,7 @@ enum BoardAction: String, CaseIterable {
         case .addShot, .addScene: "n"
         case .duplicate: "d"
         case .importScript: "i"
-        case .export: "e"
+        case .export, .exportScene3D: "e"
         case .production: "p"
         case .setup: "m"
         case .merge: "m"
@@ -29,7 +29,7 @@ enum BoardAction: String, CaseIterable {
     }
     var modifiers: EventModifiers {
         switch self {
-        case .addScene, .renderMissing, .setup, .recover, .attachScene3D: [.command, .option]
+        case .addScene, .renderMissing, .setup, .recover, .attachScene3D, .exportScene3D: [.command, .option]
         case .removeScene3D: [.command, .option, .shift]
         case .render, .duplicate, .previous, .next, .stop: [.command]
         default: [.command, .shift]
@@ -52,7 +52,7 @@ struct StoryboardCommands: Commands {
     @AppStorage("interfaceLanguage") private var language = ""
     var body: some Commands {
         let _ = language
-        CommandGroup(after: .saveItem) { command(.importScript); command(.export); command(.recover) }
+        CommandGroup(after: .saveItem) { command(.importScript); command(.export); command(.exportScene3D); command(.recover) }
         CommandMenu(L("Storyboard")) {
             command(.library); command(.production); command(.setup)
             Divider()

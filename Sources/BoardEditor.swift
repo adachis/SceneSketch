@@ -91,6 +91,7 @@ struct BoardEditor: View {
                     Button(L("Generate missing images")) { generate(ids: document.frames.filter { $0.sceneID == currentSceneID && $0.image == nil }.map(\.id)) }
                     Button(L("Render history…")) { showHistory = true }.disabled(selectedIndex.flatMap { document.frames[$0].image } == nil)
                     Button(L("Export selected image…"), action: exportImage).disabled(selectedIndex.flatMap { document.frames[$0].image } == nil)
+                    Button(L("Export 3D scene…"), action: exportScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
                     Divider()
                     Button(L("Attach 3D scene…")) { importingScene3D = true }.disabled(selectedIndex == nil)
                     Button(L("Remove 3D scene"), role: .destructive, action: removeScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
@@ -210,7 +211,21 @@ struct BoardEditor: View {
             if selectedIDs.count > 1 {
                 selectionDetails
             } else if let index = selectedIndex {
-                FrameEditor(document: documentBinding, frameID: document.frames[index].id, busy: busy, status: status, showHistory: $showHistory, generate: { generate(ids: [document.frames[index].id]) })
+                FrameEditor(
+                    document: documentBinding,
+                    frameID: document.frames[index].id,
+                    busy: busy,
+                    status: status,
+                    showHistory: $showHistory,
+                    generate: { generate(ids: [document.frames[index].id]) },
+                    onPreviewImage: { id, data in
+                        var next = storedDocument
+                        if let i = next.frames.firstIndex(where: { $0.id == id }) {
+                            next.frames[i].updatePreviewImage(data)
+                            storedDocument = next
+                        }
+                    }
+                )
             } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {
                 sceneEditor(sceneIndex)
             } else { ContentUnavailableView(L("Add a scene to begin"), systemImage: "rectangle.stack") }
@@ -311,7 +326,10 @@ struct BoardEditor: View {
         if !document.frames.isEmpty { result.formUnion([.previous, .next]) }
         if selectedIndex != nil {
             result.formUnion([.duplicate, .delete, .attachScene3D])
-            if let i = selectedIndex, document.frames[i].scene3D != nil { result.insert(.removeScene3D) }
+            if let i = selectedIndex, document.frames[i].scene3D != nil {
+                result.insert(.removeScene3D)
+                result.insert(.exportScene3D)
+            }
             if let i = selectedIndex, canRender(document.frames[i]) { result.insert(.render) }
             if let i = selectedIndex, document.frames[i].image != nil { result.formUnion([.approve, .history]) }
         }
@@ -327,6 +345,7 @@ struct BoardEditor: View {
         case .merge: mergeSelectedShots()
         case .importScript: importingScript = true
         case .export: showExport = true
+        case .exportScene3D: exportScene3D()
         case .production: showProduction = true
         case .setup: showSetup = true
         case .recover: showRecovery = true
@@ -432,6 +451,23 @@ struct BoardEditor: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do { try data.write(to: url, options: .atomic); status = L("Image exported.") } catch { errorMessage = L("The image couldn’t be saved.  Choose another location.") }
+        }
+    }
+    private func exportScene3D() {
+        guard let index = selectedIndex,
+              let resolved = document.resolvedScene3D(for: document.frames[index]),
+              let data = try? resolved.encodedData(sortedKeys: true, prettyPrinted: true) else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = document.frames[index].title + ".scene.json"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+                status = L("3D scene exported.")
+            } catch {
+                errorMessage = L("The 3D scene couldn’t be saved.  Choose another location.")
+            }
         }
     }
 }

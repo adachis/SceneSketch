@@ -1,6 +1,61 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum FrameViewMode: String, CaseIterable, Identifiable {
+    case scene3D = "3D"
+    case image = "Image"
+    var id: String { rawValue }
+}
+
+@MainActor
+@Observable
+final class Scene3DPreviewScheduler {
+    private var pending: [UUID: JSONValue] = [:]
+    private var workerTask: Task<Void, Never>?
+    private var lastRenderTime: ContinuousClock.Instant?
+    private let clock = ContinuousClock()
+
+    func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (UUID, Data) -> Void) {
+        pending[frameID] = resolvedScene
+        guard workerTask == nil else { return }
+        workerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.workerTask = nil }
+            while !self.pending.isEmpty {
+                if Task.isCancelled { return }
+                // Coalesce rapid edits and render at most twice a second (500 ms interval).
+                if let last = self.lastRenderTime {
+                    let elapsed = last.duration(to: self.clock.now)
+                    let minGap = Duration.milliseconds(500)
+                    if elapsed < minGap {
+                        try? await Task.sleep(for: minGap - elapsed)
+                    }
+                }
+                if Task.isCancelled { return }
+                guard let nextID = self.pending.keys.first,
+                      let nextScene = self.pending.removeValue(forKey: nextID) else {
+                    continue
+                }
+                do {
+                    let png = try await RenderService.shared.render3DPreview(scene3D: nextScene)
+                    self.lastRenderTime = self.clock.now
+                    if !Task.isCancelled {
+                        onImage(nextID, png)
+                    }
+                } catch {
+                    // Ignore transient cancellation or busy errors during editing.
+                }
+            }
+        }
+    }
+
+    func cancelAll() {
+        pending.removeAll()
+        workerTask?.cancel()
+        workerTask = nil
+    }
+}
+
 struct FrameEditor: View {
     @Binding var document: StoryboardDocument
     let frameID: UUID
@@ -8,65 +63,228 @@ struct FrameEditor: View {
     let status: String
     @Binding var showHistory: Bool
     let generate: () -> Void
+    var onPreviewImage: @MainActor (UUID, Data) -> Void = { _, _ in }
+    var catalogInstalledOverride: Bool? = nil
+
     @State private var insertion: UUID?
     @State private var showReferences = false
     @State private var importing = false
     @State private var message = ""
     @State private var removing: UUID?
+
+    @State private var viewMode: FrameViewMode = .scene3D
+    @State private var tool: SceneEditorTool = .arrange
+    @State private var selectedItemID: String?
+    @State private var diagnostics: Scene3DDiagnostics?
+    @State private var models = ModelManager.shared
+    @State private var activity = RuntimeActivity.shared
+    @State private var previewScheduler = Scene3DPreviewScheduler()
+    @State private var observedFrameID: UUID?
+    @State private var observedSceneKey: String?
+    @State private var observedLooksKey: String?
+
     private var index: Int? { document.frames.firstIndex { $0.id == frameID } }
     private var context: StoryContext? { index.flatMap { try? StoryContext(frame: document.frames[$0], document: document) } }
+
+    private var resolvedScene: JSONValue? {
+        guard let index else { return nil }
+        return document.resolvedScene3D(for: document.frames[index])
+    }
+
+    private var resolvedSceneKey: String? {
+        guard let resolvedScene,
+              let data = try? resolvedScene.encodedData(sortedKeys: true) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private var looksKey: String {
+        let obj: [String: JSONValue] = Dictionary(uniqueKeysWithValues: document.characterLooks.map { ($0.key.uuidString, $0.value) })
+        guard let data = try? JSONValue.object(obj).encodedData(sortedKeys: true) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private var blockingMessages: [String] {
+        guard let diagnostics, let resolvedScene else { return [] }
+        return Scene3DHelper.blockingMessages(from: diagnostics, scene: resolvedScene, entities: document.entities)
+    }
+
     var body: some View {
         if let index {
+            let frame = document.frames[index]
+            let catalogReady = catalogInstalledOverride ?? models.catalog3DInstalled
+            let hasScene3D = frame.scene3D != nil
+
             HSplitView {
                 VStack(spacing: 0) {
-                    FrameImage(data: document.frames[index].image).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    HStack { Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(2); Spacer(); if busy { ProgressView().controlSize(.small) } }.frame(height: 46).padding(.horizontal, 18)
-                }.frame(minWidth: 360)
-                ScrollView {
-                  VStack(alignment: .leading, spacing: 14) {
-                    TextField(L("Shot title"), text: $document.frames[index].title).font(.title2).textFieldStyle(.plain)
+                    if hasScene3D && catalogReady {
+                        editorStage(frame: frame)
+                    } else if catalogReady {
+                        setupStage(frame: frame)
+                    } else {
+                        FrameImage(data: frame.image)
+                            .padding(24)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                     HStack {
-                        Toggle(L("Approved"), isOn: $document.frames[index].approved).toggleStyle(.checkbox).disabled(document.frames[index].image == nil)
+                        Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                         Spacer()
-                        Button(L("History…")) { showHistory = true }.disabled(document.frames[index].image == nil)
+                        if busy { ProgressView().controlSize(.small) }
                     }
-                    Picker(L("Scene"), selection: $document.frames[index].sceneID) { ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) } }
-                    Picker(L("Camera"), selection: $document.frames[index].shot) { ForEach(CameraShot.allCases) { Text(L($0.rawValue)).tag($0) } }
-                    HStack {
-                        Text(L("Description")).font(.headline); Spacer()
-                        Menu {
-                            ForEach(EntityKind.allCases) { kind in
-                                Section(L(kind.label)) { ForEach(document.entities.filter { $0.kind == kind }) { entity in Button(entity.name) { insertion = entity.id } } }
-                            }
-                        } label: { Label(L("Insert"), systemImage: "at") }.disabled(document.entities.isEmpty)
-                    }
-                    TokenTextEditor(text: $document.frames[index].description, entities: document.entities, insertion: $insertion)
-                        .frame(minHeight: 140).overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-                    Button { showReferences.toggle() } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack { Text(L("References")); Spacer(); Text("\(context?.references.count ?? 0) / \(StoryContext.referenceLimit)").monospacedDigit(); Image(systemName: "chevron.down") }
-                            ProgressView(value: Double(context?.references.count ?? 0), total: Double(StoryContext.referenceLimit))
-                            if let c = context, c.missingSelectionCount > 0 { Text(L("Additional images: %@", String(c.missingSelectionCount))).font(.caption).foregroundStyle(.secondary) }
+                    .frame(height: 46)
+                    .padding(.horizontal, 18)
+                }
+                .frame(minWidth: 360)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        TextField(L("Shot title"), text: $document.frames[index].title)
+                            .font(.title2)
+                            .textFieldStyle(.plain)
+                        HStack {
+                            Toggle(L("Approved"), isOn: $document.frames[index].approved)
+                                .toggleStyle(.checkbox)
+                                .disabled(document.frames[index].image == nil)
+                            Spacer()
+                            Button(L("History…")) { showHistory = true }
+                                .disabled(document.frames[index].image == nil)
                         }
-                    }.buttonStyle(.plain)
-                    .popover(isPresented: $showReferences) { referencePicker(index).padding(16).frame(width: 380, height: 420) }
-                    Button(L("Add shot reference…")) { importing = true }.disabled(document.frames[index].referenceIDs.count >= 3)
-                    DisclosureGroup(L("Shot details")) {
-                        VStack(spacing: 9) {
-                            TextField(L("Shot number (automatic if empty)"), text: $document.frames[index].details.number)
-                            TextField(L("Lens"), text: $document.frames[index].details.lens)
-                            TextField(L("Duration"), text: $document.frames[index].details.duration)
-                            TextField(L("Camera movement"), text: $document.frames[index].details.movement)
-                            TextField(L("Dialogue"), text: $document.frames[index].details.dialogue, axis: .vertical).lineLimit(2...5)
-                            TextField(L("Production notes"), text: $document.frames[index].details.notes, axis: .vertical).lineLimit(2...5)
-                        }.padding(.top, 8)
+                        Picker(L("Scene"), selection: $document.frames[index].sceneID) {
+                            ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) }
+                        }
+                        Picker(L("Camera"), selection: $document.frames[index].shot) {
+                            ForEach(CameraShot.allCases) { Text(L($0.rawValue)).tag($0) }
+                        }
+                        HStack {
+                            Text(L("Description")).font(.headline)
+                            Spacer()
+                            Menu {
+                                ForEach(EntityKind.allCases) { kind in
+                                    Section(L(kind.label)) {
+                                        ForEach(document.entities.filter { $0.kind == kind }) { entity in
+                                            Button(entity.name) { insertion = entity.id }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(L("Insert"), systemImage: "at")
+                            }
+                            .disabled(document.entities.isEmpty)
+                        }
+                        TokenTextEditor(text: $document.frames[index].description, entities: document.entities, insertion: $insertion)
+                            .frame(minHeight: 140)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                        Button { showReferences.toggle() } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(L("References"))
+                                    Spacer()
+                                    Text("\(context?.references.count ?? 0) / \(StoryContext.referenceLimit)").monospacedDigit()
+                                    Image(systemName: "chevron.down")
+                                }
+                                ProgressView(value: Double(context?.references.count ?? 0), total: Double(StoryContext.referenceLimit))
+                                if let c = context, c.missingSelectionCount > 0 {
+                                    Text(L("Additional images: %@", String(c.missingSelectionCount)))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showReferences) {
+                            referencePicker(index).padding(16).frame(width: 380, height: 420)
+                        }
+                        Button(L("Add shot reference…")) { importing = true }
+                            .disabled(document.frames[index].referenceIDs.count >= 3)
+                        DisclosureGroup(L("Shot details")) {
+                            VStack(spacing: 9) {
+                                TextField(L("Shot number (automatic if empty)"), text: $document.frames[index].details.number)
+                                TextField(L("Lens"), text: $document.frames[index].details.lens)
+                                TextField(L("Duration"), text: $document.frames[index].details.duration)
+                                TextField(L("Camera movement"), text: $document.frames[index].details.movement)
+                                TextField(L("Dialogue"), text: $document.frames[index].details.dialogue, axis: .vertical).lineLimit(2...5)
+                                TextField(L("Production notes"), text: $document.frames[index].details.notes, axis: .vertical).lineLimit(2...5)
+                            }.padding(.top, 8)
+                        }
+                        if !message.isEmpty {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !document.frames[index].sourceText.isEmpty {
+                            DisclosureGroup(L("Screenplay source")) {
+                                ScrollView {
+                                    Text(document.frames[index].sourceText).font(.caption).textSelection(.enabled)
+                                }.frame(maxHeight: 90)
+                            }
+                        }
+                        if hasScene3D && catalogReady {
+                            Scene3DInspector(
+                                document: $document,
+                                frameIndex: index,
+                                selectedItemID: $selectedItemID,
+                                catalog: Scene3DCatalogStore.shared.current()
+                            )
+                            .padding(.top, 4)
+                        }
+                        Button(action: generate) {
+                            Label(
+                                busy ? L("Generating…") : (document.frames[index].image == nil ? L("Generate frame") : L("Generate another")),
+                                systemImage: "pencil.and.outline"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (document.frames[index].scene3D == nil || !models.catalog3DInstalled))
                     }
-                    if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
-                    if !document.frames[index].sourceText.isEmpty { DisclosureGroup(L("Screenplay source")) { ScrollView { Text(document.frames[index].sourceText).font(.caption).textSelection(.enabled) }.frame(maxHeight: 90) } }
-                    Button(action: generate) { Label(busy ? L("Generating…") : (document.frames[index].image == nil ? L("Generate frame") : L("Generate another")), systemImage: "pencil.and.outline").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (document.frames[index].scene3D == nil || !ModelManager.shared.catalog3DInstalled))
-                  }.padding(20)
-                }.frame(minWidth: 310, idealWidth: 350, maxWidth: 400).disabled(busy)
+                    .padding(20)
+                }
+                .frame(minWidth: 310, idealWidth: 350, maxWidth: 400)
+                .disabled(busy)
+            }
+            .onAppear {
+                observedFrameID = frameID
+                observedSceneKey = resolvedSceneKey
+                observedLooksKey = looksKey
+                if catalogReady, frame.image == nil, let resolvedScene {
+                    previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
+                }
+            }
+            .onDisappear {
+                previewScheduler.cancelAll()
+            }
+            .onChange(of: frameID) { _, newID in
+                observedFrameID = newID
+                observedSceneKey = resolvedSceneKey
+                observedLooksKey = looksKey
+                selectedItemID = nil
+                diagnostics = nil
+                viewMode = .scene3D
+                if catalogReady, let idx = document.frames.firstIndex(where: { $0.id == newID }),
+                   document.frames[idx].image == nil,
+                   let resolved = document.resolvedScene3D(for: document.frames[idx]) {
+                    previewScheduler.schedule(frameID: newID, resolvedScene: resolved, onImage: onPreviewImage)
+                }
+            }
+            .onChange(of: resolvedSceneKey) { _, newKey in
+                guard observedFrameID == frameID else { return }
+                if observedSceneKey != newKey, let newKey, let resolvedScene {
+                    observedSceneKey = newKey
+                    if catalogReady {
+                        previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
+                    }
+                } else {
+                    observedSceneKey = newKey
+                }
+            }
+            .onChange(of: looksKey) { _, newLooksKey in
+                guard observedLooksKey != newLooksKey else { return }
+                observedLooksKey = newLooksKey
+                guard catalogReady else { return }
+                for other in document.frames where other.id != frameID && other.scene3D != nil {
+                    let castIDs = Scene3DHelper.castIDs(in: other.scene3D)
+                    if !castIDs.isEmpty, let resolved = document.resolvedScene3D(for: other) {
+                        previewScheduler.schedule(frameID: other.id, resolvedScene: resolved, onImage: onPreviewImage)
+                    }
+                }
             }
             .sheet(isPresented: $showHistory) { RenderHistoryView(document: $document, frameID: frameID) }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
@@ -86,6 +304,139 @@ struct FrameEditor: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func editorStage(frame: StoryboardFrame) -> some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Picker(L("View"), selection: $viewMode) {
+                    Text(L("3D")).tag(FrameViewMode.scene3D)
+                    Text(L("Image")).tag(FrameViewMode.image)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+
+                Spacer()
+
+                if viewMode == .scene3D {
+                    Picker(L("Tool"), selection: $tool) {
+                        ForEach(SceneEditorTool.allCases) { item in
+                            Text(item.label).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+
+            if viewMode == .scene3D, let resolvedScene {
+                SceneEditorWebView(
+                    scene: resolvedScene,
+                    tool: tool,
+                    selectedID: selectedItemID,
+                    suspended: activity.isModelJobActive,
+                    onChange: { updatedScene, _ in
+                        applyWebViewChange(updatedScene)
+                    },
+                    onSelect: { id in
+                        selectedItemID = id
+                    },
+                    onDiagnostics: { diag in
+                        diagnostics = diag
+                    }
+                )
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                FrameImage(data: frame.image)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if !blockingMessages.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(blockingMessages, id: \.self) { problem in
+                        Text(problem)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func setupStage(frame: StoryboardFrame) -> some View {
+        if frame.image != nil {
+            VStack(spacing: 12) {
+                FrameImage(data: frame.image)
+                Button(L("Set up 3D scene")) {
+                    setupScene3D()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Rectangle()
+                .fill(.quaternary.opacity(0.4))
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay {
+                    Button(L("Set up 3D scene")) {
+                        setupScene3D()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func setupScene3D() {
+        guard let index else { return }
+        let catalog = Scene3DCatalogStore.shared.current()
+        let result = Scene3DHelper.createInitialScene(for: document.frames[index], in: document, catalog: catalog)
+        var nextDoc = document
+        for (id, look) in result.seededLooks {
+            if nextDoc.characterLooks[id] == nil {
+                nextDoc.characterLooks[id] = look
+            }
+        }
+        nextDoc.frames[index].scene3D = result.scene
+        document = nextDoc
+    }
+
+    private func applyWebViewChange(_ updatedScene: JSONValue) {
+        guard let index else { return }
+        var cleaned = updatedScene
+        if var root = updatedScene.objectValue, let castArr = root["cast"]?.arrayValue {
+            root["cast"] = .array(castArr.map { item in
+                guard var obj = item.objectValue,
+                      let idStr = obj["id"]?.stringValue,
+                      let uuid = UUID(uuidString: idStr),
+                      document.characterLooks[uuid] != nil else {
+                    return item
+                }
+                obj.removeValue(forKey: "look")
+                return .object(obj)
+            })
+            cleaned = .object(root)
+        }
+        var nextDoc = document
+        nextDoc.frames[index].scene3D = cleaned
+        document = nextDoc
+    }
+
     private func referencePicker(_ index: Int) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack { Text(L("Images for this frame")).font(.headline); Spacer(); Button(L("Auto")) { document.frames[index].selectedReferenceIDs = nil } }

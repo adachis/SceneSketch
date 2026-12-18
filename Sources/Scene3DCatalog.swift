@@ -1,0 +1,518 @@
+import Foundation
+
+struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let kind: String?
+    let sides: [String]?
+}
+
+struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let interior: Bool?
+    let tags: [String]?
+    let spots: [CatalogSpotInfo]?
+}
+
+struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let group: String?
+    let tags: [String]?
+
+    var displayName: String {
+        Scene3DHelper.humanLabel(id, droppingPrefix: "pose.")
+    }
+}
+
+struct CatalogPropInfo: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let category: String?
+    let holdable: String?
+    let tags: [String]?
+
+    var isHoldable: Bool {
+        holdable != nil && holdable != "none"
+    }
+
+    var displayName: String {
+        Scene3DHelper.humanLabel(id, droppingPrefix: "prop.")
+    }
+}
+
+struct CatalogCastEntry: Codable, Equatable, Sendable {
+    let kind: String
+    let style: String?
+}
+
+struct Scene3DCatalog: Sendable {
+    let rootPath: String
+    let sets: [CatalogSetInfo]
+    let poses: [CatalogPoseInfo]
+    let props: [CatalogPropInfo]
+    let hairStyles: [String]
+    let outfitStyles: [String]
+
+    static let empty = Scene3DCatalog(
+        rootPath: "",
+        sets: [],
+        poses: [],
+        props: [],
+        hairStyles: [
+            "bob_bangs", "bob_blunt", "bob_curled", "bob_inverted",
+            "bun", "long_mane", "long_straight", "medium_shaggy",
+            "short_cropped", "short_curly", "short_sideswept", "short_textured",
+        ],
+        outfitStyles: [
+            "button_slacks", "cardigan", "dress", "hoodie", "overalls",
+            "pajamas", "pelts_tunic", "suit", "tshirt_jeans", "uniform",
+        ]
+    )
+
+    static let hairColors = [
+        "black", "dark_brown", "chestnut", "brown", "light_brown",
+        "auburn", "red", "ginger", "blond", "gray", "silver", "white",
+    ]
+    static let builds = ["thin", "average", "heavy"]
+    static let grayModes = ["none", "temples", "full"]
+    static let glassesOptions = ["none", "rectangular", "round"]
+    static let beardOptions = ["none", "trimmed", "full"]
+    static let sexes = ["female", "male"]
+
+    var poseGroups: [(group: String, label: String, poses: [CatalogPoseInfo])] {
+        let preferredOrder = ["stand", "sit", "lean_look", "daily", "gestures", "locomotion", "ground", "combat"]
+        let grouped = Dictionary(grouping: poses) { $0.group ?? "other" }
+        var keys = grouped.keys.sorted { lhs, rhs in
+            let li = preferredOrder.firstIndex(of: lhs) ?? preferredOrder.count
+            let ri = preferredOrder.firstIndex(of: rhs) ?? preferredOrder.count
+            if li != ri { return li < ri }
+            return lhs < rhs
+        }
+        keys = keys.filter { !(grouped[$0]?.isEmpty ?? true) }
+        return keys.map { key in
+            let sortedPoses = (grouped[key] ?? []).sorted { $0.displayName < $1.displayName }
+            return (group: key, label: Scene3DHelper.poseGroupLabel(key), poses: sortedPoses)
+        }
+    }
+
+    var holdableProps: [CatalogPropInfo] {
+        props.filter(\.isHoldable).sorted { $0.displayName < $1.displayName }
+    }
+
+    func set(for id: String) -> CatalogSetInfo? {
+        sets.first { $0.id == id }
+    }
+
+    func prop(for id: String) -> CatalogPropInfo? {
+        props.first { $0.id == id }
+    }
+}
+
+@MainActor
+final class Scene3DCatalogStore {
+    static let shared = Scene3DCatalogStore()
+    private var cached: Scene3DCatalog?
+
+    func current() -> Scene3DCatalog {
+        guard let root = CatalogPaths.existingRoot() else {
+            cached = nil
+            return .empty
+        }
+        if let cached, cached.rootPath == root.path {
+            return cached
+        }
+        let decoder = JSONDecoder()
+        let sets = (try? decoder.decode([CatalogSetInfo].self, from: Data(contentsOf: root.appendingPathComponent("sets/manifest.json")))) ?? []
+        let poses = (try? decoder.decode([CatalogPoseInfo].self, from: Data(contentsOf: root.appendingPathComponent("poses/manifest.json")))) ?? []
+        let props = (try? decoder.decode([CatalogPropInfo].self, from: Data(contentsOf: root.appendingPathComponent("props/manifest.json")))) ?? []
+        let cast = (try? decoder.decode([CatalogCastEntry].self, from: Data(contentsOf: root.appendingPathComponent("cast/manifest.json")))) ?? []
+
+        let hairStyles = Array(Set(cast.filter { $0.kind == "hair" }.compactMap(\.style))).sorted()
+        let outfitStyles = Array(Set(cast.filter { $0.kind == "outfit" }.compactMap(\.style))).sorted()
+
+        let loaded = Scene3DCatalog(
+            rootPath: root.path,
+            sets: sets,
+            poses: poses,
+            props: props,
+            hairStyles: hairStyles.isEmpty ? Scene3DCatalog.empty.hairStyles : hairStyles,
+            outfitStyles: outfitStyles.isEmpty ? Scene3DCatalog.empty.outfitStyles : outfitStyles
+        )
+        cached = loaded
+        return loaded
+    }
+
+    func invalidate() {
+        cached = nil
+    }
+}
+
+struct Scene3DDiagnostics: Codable, Equatable, Sendable {
+    struct Substitution: Codable, Equatable, Sendable {
+        let requested: String
+        let used: String
+        let reason: String?
+    }
+
+    struct CastMember: Codable, Equatable, Sendable {
+        let id: String
+        let inFrustum: Bool
+        let occluded: Bool
+        let occlusionFraction: Double?
+        let screenBox: [Double]?
+        let facingCamera: Double?
+    }
+
+    let substitutions: [Substitution]?
+    let cast: [CastMember]?
+    let hiddenWalls: [String]?
+    let warnings: [String]?
+}
+
+enum Scene3DHelper {
+    static func humanLabel(_ raw: String, droppingPrefix prefix: String = "") -> String {
+        var text = raw
+        if !prefix.isEmpty, text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        let words = text.replacingOccurrences(of: "_", with: " ").split(separator: " ")
+        guard let first = words.first else { return raw }
+        let rest = words.dropFirst().map { $0.lowercased() }
+        let head = first.prefix(1).uppercased() + first.dropFirst().lowercased()
+        return ([head] + rest).joined(separator: " ")
+    }
+
+    static func poseGroupLabel(_ group: String) -> String {
+        switch group {
+        case "stand": return L("Stand")
+        case "sit": return L("Sit")
+        case "lean_look": return L("Lean & look")
+        case "daily": return L("Daily")
+        case "gestures": return L("Gestures")
+        case "locomotion": return L("Locomotion")
+        case "ground": return L("Ground")
+        case "combat": return L("Combat")
+        default: return humanLabel(group)
+        }
+    }
+
+    static func sceneShotString(for shot: CameraShot) -> String {
+        switch shot {
+        case .extremeWide: return "extreme wide"
+        case .wide: return "wide"
+        case .medium: return "medium"
+        case .mediumClose: return "medium close-up"
+        case .close: return "close-up"
+        case .extremeClose: return "extreme close-up"
+        case .shoulder: return "over the shoulder"
+        }
+    }
+
+    static func cameraShot(from raw: String?) -> CameraShot {
+        switch (raw ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "extreme wide", "extreme wide shot": return .extremeWide
+        case "wide", "wide shot": return .wide
+        case "medium", "medium shot": return .medium
+        case "medium close-up": return .mediumClose
+        case "close-up": return .close
+        case "extreme close-up": return .extremeClose
+        case "over the shoulder": return .shoulder
+        default: return .wide
+        }
+    }
+
+    static func seedLook(for entity: StoryEntity, frameText: String) -> JSONValue {
+        let entityText = entity.description
+        let combined = entityText + "\n" + frameText
+        let age = AgeRemap.detectedAge(in: entityText) ?? AgeRemap.detectedAge(in: frameText) ?? 35
+
+        let glasses: String
+        if matchesRegex(#"(?i)\bround\s+(?:eye)?glasses\b"#, in: combined) {
+            glasses = "round"
+        } else if matchesRegex(#"(?i)\b(?:glasses|eyeglasses|spectacles|bespectacled)\b"#, in: combined) {
+            glasses = "rectangular"
+        } else {
+            glasses = "none"
+        }
+
+        let beard: String
+        if matchesRegex(#"(?i)\bfull\s+beard\b"#, in: combined) {
+            beard = "full"
+        } else if matchesRegex(#"(?i)\b(?:beard|bearded|goatee|stubble)\b"#, in: combined) {
+            beard = "trimmed"
+        } else {
+            beard = "none"
+        }
+
+        let femaleHits = countRegex(#"(?i)\b(?:she|her|hers|woman|girl|lady|mother|mom|sister|daughter|wife|aunt|grandmother)\b"#, in: combined)
+        let maleHits = countRegex(#"(?i)\b(?:he|him|his|man|boy|gentleman|guy|father|dad|brother|son|husband|uncle|grandfather)\b"#, in: combined)
+        let sex: String
+        if beard != "none" {
+            sex = "male"
+        } else if maleHits > femaleHits {
+            sex = "male"
+        } else if femaleHits > 0 {
+            sex = "female"
+        } else {
+            sex = "female"
+        }
+
+        let build: String
+        if age <= 13 {
+            build = "average"
+        } else if matchesRegex(#"(?i)\b(?:thin|slim|slender|lean|gaunt|slight)\b"#, in: combined) {
+            build = "thin"
+        } else if matchesRegex(#"(?i)\b(?:heavy|heavyset|stout|burly|stocky|large)\b"#, in: combined) {
+            build = "heavy"
+        } else {
+            build = "average"
+        }
+
+        let hairColor: String
+        if matchesRegex(#"(?i)\bdark\s+brown\b"#, in: combined) { hairColor = "dark_brown" }
+        else if matchesRegex(#"(?i)\blight\s+brown\b"#, in: combined) { hairColor = "light_brown" }
+        else if matchesRegex(#"(?i)\bchestnut\b"#, in: combined) { hairColor = "chestnut" }
+        else if matchesRegex(#"(?i)\bauburn\b"#, in: combined) { hairColor = "auburn" }
+        else if matchesRegex(#"(?i)\bginger\b"#, in: combined) { hairColor = "ginger" }
+        else if matchesRegex(#"(?i)\b(?:blond|blonde)\b"#, in: combined) { hairColor = "blond" }
+        else if matchesRegex(#"(?i)\bsilver\b"#, in: combined) { hairColor = "silver" }
+        else if matchesRegex(#"(?i)\b(?:white\s+hair|white-haired)\b"#, in: combined) { hairColor = "white" }
+        else if matchesRegex(#"(?i)\b(?:gray|grey)\b"#, in: combined) { hairColor = "gray" }
+        else if matchesRegex(#"(?i)\b(?:redhead|red\s+hair|red-haired)\b"#, in: combined) { hairColor = "red" }
+        else if matchesRegex(#"(?i)\b(?:black\s+hair|raven|jet\s+black)\b"#, in: combined) { hairColor = "black" }
+        else { hairColor = "brown" }
+
+        let hairStyle: String
+        if matchesRegex(#"(?i)\b(?:bald|shaved\s+head)\b"#, in: combined) { hairStyle = "none" }
+        else if matchesRegex(#"(?i)\b(?:bun|topknot)\b"#, in: combined) { hairStyle = "bun" }
+        else if matchesRegex(#"(?i)\bbangs\b"#, in: combined) { hairStyle = "bob_bangs" }
+        else if matchesRegex(#"(?i)\bbob\b"#, in: combined) { hairStyle = "bob_inverted" }
+        else if matchesRegex(#"(?i)\blong\s+straight\b"#, in: combined) { hairStyle = "long_straight" }
+        else if matchesRegex(#"(?i)\blong\b"#, in: combined) { hairStyle = "long_straight" }
+        else if matchesRegex(#"(?i)\bcurly\b"#, in: combined) { hairStyle = "short_curly" }
+        else if matchesRegex(#"(?i)\bcropped\b"#, in: combined) { hairStyle = "short_cropped" }
+        else { hairStyle = sex == "female" ? "bob_inverted" : "short_textured" }
+
+        let gray: String
+        if age >= 60 { gray = "full" }
+        else if age >= 45 { gray = "temples" }
+        else { gray = "none" }
+
+        let resolvedBeard = (sex == "male" && age >= 15) ? beard : "none"
+
+        return .object([
+            "age": .int(Int64(age)),
+            "sex": .string(sex),
+            "build": .string(build),
+            "hair": .object([
+                "style": .string(hairStyle),
+                "color": .string(hairColor),
+            ]),
+            "gray": .string(gray),
+            "glasses": .string(glasses),
+            "beard": .string(resolvedBeard),
+            "outfit": .string("tshirt_jeans"),
+        ])
+    }
+
+    static func createInitialScene(
+        for frame: StoryboardFrame,
+        in document: StoryboardDocument,
+        catalog: Scene3DCatalog
+    ) -> (scene: JSONValue, seededLooks: [UUID: JSONValue]) {
+        // 1. Pick set: previous 3D frame in same story scene -> best match for scene location name -> first interior set
+        let currentIndex = document.frames.firstIndex(where: { $0.id == frame.id }) ?? document.frames.count
+        var chosenSet: CatalogSetInfo?
+        if let sceneID = frame.sceneID {
+            for idx in stride(from: currentIndex - 1, through: 0, by: -1) {
+                let candidate = document.frames[idx]
+                if candidate.sceneID == sceneID,
+                   let setID = candidate.scene3D?.objectValue?["set"]?.objectValue?["id"]?.stringValue,
+                   let found = catalog.set(for: setID) {
+                    chosenSet = found
+                    break
+                }
+            }
+        }
+        if chosenSet == nil,
+           let storyScene = document.scenes.first(where: { $0.id == frame.sceneID }),
+           let locationID = storyScene.locationID,
+           let location = document.entities.first(where: { $0.id == locationID }) {
+            chosenSet = bestMatchingSet(for: location.name, in: catalog.sets)
+        }
+        if chosenSet == nil {
+            chosenSet = catalog.sets.first(where: { $0.interior == true }) ?? catalog.sets.first
+        }
+        let setID = chosenSet?.id ?? "set.bedroom_small"
+
+        // 2. Mentioned characters from frame text
+        var characters = EntityTokens.mentioned(frame.description, entities: document.entities)
+            .filter { $0.kind == .character }
+        let resolvedText = (try? EntityTokens.resolve(frame.description, entities: document.entities)) ?? frame.description
+        for entity in document.entities where entity.kind == .character && !characters.contains(where: { $0.id == entity.id }) {
+            let trimmed = entity.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               matchesRegex(#"(?i)\b"# + NSRegularExpression.escapedPattern(for: trimmed) + #"\b"#, in: resolvedText) {
+                characters.append(entity)
+            }
+        }
+
+        // 3. Place cast on free spots, standing, facing camera
+        let allSpots = chosenSet?.spots ?? []
+        let preferredSpots = allSpots.filter { $0.kind != "seat" && $0.kind != "bed" }
+            + allSpots.filter { $0.kind == "seat" || $0.kind == "bed" }
+        var usedSpotIDs = Set<String>()
+        var seededLooks: [UUID: JSONValue] = [:]
+        var castArray: [JSONValue] = []
+        let frameTextForLook = resolvedText + "\n" + frame.sourceText
+
+        for (index, character) in characters.enumerated() {
+            if document.characterLooks[character.id] == nil {
+                seededLooks[character.id] = seedLook(for: character, frameText: frameTextForLook)
+            }
+            let atValue: JSONValue
+            if let spot = preferredSpots.first(where: { !usedSpotIDs.contains($0.id) }) {
+                usedSpotIDs.insert(spot.id)
+                if spot.sides?.contains("inside") == true {
+                    atValue = .object(["spot": .string(spot.id), "side": .string("inside")])
+                } else {
+                    atValue = .object(["spot": .string(spot.id)])
+                }
+            } else {
+                let offsetX = Double(index) * 0.85 - Double(max(0, characters.count - 1)) * 0.425
+                atValue = .object(["position": .array([.double(offsetX), .double(0), .double(0)])])
+            }
+            castArray.append(.object([
+                "id": .string(character.id.uuidString),
+                "at": atValue,
+                "facing": .object(["toward": .string("camera")]),
+                "pose": .string("pose.stand_neutral"),
+            ]))
+        }
+
+        // 4. Wide shot of the first cast member (or empty-cast wide shot)
+        let cameraValue: JSONValue
+        if let first = characters.first {
+            let firstID = first.id.uuidString
+            cameraValue = .object([
+                "shot": .string("wide"),
+                "from": .object([
+                    "front": .string(firstID),
+                    "distance": .double(2.6),
+                    "height": .string("eye"),
+                ]),
+                "look_at": .string("\(firstID).head"),
+                "lens_mm": .int(28),
+            ])
+        } else {
+            cameraValue = .object([
+                "shot": .string("wide"),
+                "lens_mm": .int(28),
+            ])
+        }
+
+        let sceneValue: JSONValue = .object([
+            "format": .string("scenesketch.scene/1"),
+            "set": .object(["id": .string(setID)]),
+            "cast": .array(castArray),
+            "props": .array([]),
+            "camera": cameraValue,
+        ])
+        return (sceneValue, seededLooks)
+    }
+
+    static func bestMatchingSet(for locationName: String, in sets: [CatalogSetInfo]) -> CatalogSetInfo? {
+        let tokens = tokenize(locationName)
+        guard !tokens.isEmpty else { return nil }
+        var bestSet: CatalogSetInfo?
+        var bestScore = 0
+        for set in sets {
+            var setTokens = Set(tokenize(set.name))
+            for tag in set.tags ?? [] {
+                setTokens.formUnion(tokenize(tag))
+            }
+            setTokens.formUnion(tokenize(set.id.replacingOccurrences(of: "set.", with: "")))
+            var score = 0
+            for tok in tokens {
+                if setTokens.contains(tok) {
+                    score += 4
+                } else if setTokens.contains(where: { $0.contains(tok) || tok.contains($0) }) {
+                    score += 1
+                }
+            }
+            if score > bestScore {
+                bestScore = score
+                bestSet = set
+            }
+        }
+        return bestScore > 0 ? bestSet : nil
+    }
+
+    static func blockingMessages(
+        from diagnostics: Scene3DDiagnostics,
+        scene: JSONValue,
+        entities: [StoryEntity]
+    ) -> [String] {
+        guard let root = scene.objectValue else { return [] }
+        let castSpecs = root["cast"]?.arrayValue ?? []
+        let cameraFromFront = root["camera"]?.objectValue?["from"]?.objectValue?["front"]?.stringValue
+        let substitutions = diagnostics.substitutions ?? []
+        let castDiagByID = Dictionary(uniqueKeysWithValues: (diagnostics.cast ?? []).map { ($0.id, $0) })
+
+        var messages: [String] = []
+        for item in castSpecs {
+            guard let obj = item.objectValue, let id = obj["id"]?.stringValue else { continue }
+            let name = displayName(forCastID: id, entities: entities)
+            if let diag = castDiagByID[id] {
+                if !diag.inFrustum {
+                    messages.append(L("%@ is out of frame.", name))
+                }
+                if diag.occluded || (diag.occlusionFraction ?? 0) > 0.6 {
+                    messages.append(L("%@ is mostly hidden.", name))
+                }
+                if cameraFromFront == id, let facing = diag.facingCamera, facing < 0 {
+                    messages.append(L("%@ is facing away from the camera.", name))
+                }
+            }
+            if let pose = obj["pose"]?.stringValue,
+               substitutions.contains(where: { $0.requested == pose }) {
+                messages.append(L("%@’s pose was substituted.", name))
+            }
+            if let hold = obj["hold"]?.objectValue {
+                let heldIDs = Set(hold.values.compactMap(\.stringValue))
+                if substitutions.contains(where: { heldIDs.contains($0.requested) }) {
+                    messages.append(L("%@’s held prop was substituted.", name))
+                }
+            }
+        }
+        return messages
+    }
+
+    static func displayName(forCastID id: String, entities: [StoryEntity]) -> String {
+        if let uuid = UUID(uuidString: id),
+           let entity = entities.first(where: { $0.id == uuid }) {
+            return entity.name
+        }
+        return humanLabel(id)
+    }
+
+    static func castIDs(in scene: JSONValue?) -> Set<UUID> {
+        guard let cast = scene?.objectValue?["cast"]?.arrayValue else { return [] }
+        return Set(cast.compactMap { $0.objectValue?["id"]?.stringValue }.compactMap(UUID.init(uuidString:)))
+    }
+
+    private static func tokenize(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty && !["int", "ext", "day", "night", "morning", "evening", "the", "a", "an", "and", "of", "in", "at"].contains($0) }
+    }
+
+    private static func matchesRegex(_ pattern: String, in text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func countRegex(_ pattern: String, in text: String) -> Int {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return 0 }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.numberOfMatches(in: text, range: range)
+    }
+}

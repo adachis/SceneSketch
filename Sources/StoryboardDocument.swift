@@ -112,12 +112,39 @@ enum JSONValue: Codable, Equatable, Sendable {
         if case .object(let dict) = self { return dict }
         return nil
     }
-
-    func encodedData(sortedKeys: Bool = false) throws -> Data {
-        let encoder = JSONEncoder()
-        if sortedKeys {
-            encoder.outputFormatting = [.sortedKeys]
+    var arrayValue: [JSONValue]? {
+        if case .array(let arr) = self { return arr }
+        return nil
+    }
+    var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+    var intValue: Int? {
+        switch self {
+        case .int(let value): return Int(value)
+        case .double(let value): return Int(value.rounded())
+        default: return nil
         }
+    }
+    var doubleValue: Double? {
+        switch self {
+        case .double(let value): return value
+        case .int(let value): return Double(value)
+        default: return nil
+        }
+    }
+    var boolValue: Bool? {
+        if case .bool(let value) = self { return value }
+        return nil
+    }
+
+    func encodedData(sortedKeys: Bool = false, prettyPrinted: Bool = false) throws -> Data {
+        let encoder = JSONEncoder()
+        var formatting: JSONEncoder.OutputFormatting = []
+        if sortedKeys { formatting.insert(.sortedKeys) }
+        if prettyPrinted { formatting.insert(.prettyPrinted) }
+        encoder.outputFormatting = formatting
         return try encoder.encode(self)
     }
 
@@ -187,6 +214,10 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
     }
+    mutating func updatePreviewImage(_ image: Data) {
+        self.image = image; renderedPrompt = ""; imageRevision = UUID(); renderedAt = Date()
+        renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D; approved = false
+    }
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
         let selected = history.remove(at: index)
@@ -242,6 +273,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     var references: [ReferenceImage] = []
     var scenes = [StoryScene()]
     var frames = [StoryboardFrame()]
+    var characterLooks: [UUID: JSONValue] = [:]
 
     init() { frames[0].sceneID = scenes[0].id }
     init(configuration: ReadConfiguration) throws {
@@ -255,6 +287,11 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         production = payload.production ?? ProductionDetails()
         entities = payload.entities ?? []; references = payload.references ?? []
         scenes = payload.scenes ?? [StoryScene()]; frames = payload.frames
+        var loadedLooks: [UUID: JSONValue] = [:]
+        for (key, value) in payload.characterLooks ?? [:] {
+            if let uuid = UUID(uuidString: key) { loadedLooks[uuid] = value }
+        }
+        characterLooks = loadedLooks
         if scenes.isEmpty { scenes = [StoryScene()] }
         let sceneIDs = Set(scenes.map(\.id))
         for i in frames.indices where frames[i].sceneID == nil || !sceneIDs.contains(frames[i].sceneID!) { frames[i].sceneID = scenes[0].id }
@@ -265,7 +302,12 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: try encodedData()) }
     func encodedData() throws -> Data {
-        try JSONEncoder().encode(Payload(version: 4, title: title, production: production, entities: entities, references: references, scenes: scenes, frames: frames))
+        let rawLooks: [String: JSONValue]? = characterLooks.isEmpty
+            ? nil
+            : Dictionary(uniqueKeysWithValues: characterLooks.map { ($0.key.uuidString, $0.value) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(Payload(version: 4, title: title, production: production, entities: entities, references: references, scenes: scenes, frames: frames, characterLooks: rawLooks))
     }
     private struct Payload: Codable {
         var version: Int
@@ -275,11 +317,29 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         var references: [ReferenceImage]?
         var scenes: [StoryScene]?
         var frames: [StoryboardFrame]
+        var characterLooks: [String: JSONValue]?
+    }
+    func resolvedScene3D(for frame: StoryboardFrame) -> JSONValue? {
+        guard let scene3D = frame.scene3D, var root = scene3D.objectValue else { return frame.scene3D }
+        if let castArr = root["cast"]?.arrayValue {
+            let updatedCast: [JSONValue] = castArr.map { item in
+                guard var obj = item.objectValue else { return item }
+                if let idStr = obj["id"]?.stringValue,
+                   let uuid = UUID(uuidString: idStr),
+                   let look = characterLooks[uuid] {
+                    obj["look"] = look
+                }
+                return .object(obj)
+            }
+            root["cast"] = .array(updatedCast)
+        }
+        return .object(root)
     }
     mutating func removeEntity(_ id: UUID) {
         guard let entity = entities.first(where: { $0.id == id }) else { return }
         for i in frames.indices { frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(id), with: entity.name) }
         for i in scenes.indices where scenes[i].locationID == id { scenes[i].locationID = nil }
+        characterLooks.removeValue(forKey: id)
         entities.removeAll { $0.id == id }; removeUnusedReferences()
     }
     mutating func mergeEntity(_ sourceID: UUID, into targetID: UUID) {
@@ -287,6 +347,10 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
               let targetIndex = entities.firstIndex(where: { $0.id == targetID }), entities[targetIndex].kind == source.kind else { return }
         for i in frames.indices { frames[i].description = frames[i].description.replacingOccurrences(of: EntityTokens.token(sourceID), with: EntityTokens.token(targetID)) }
         for i in scenes.indices where scenes[i].locationID == sourceID { scenes[i].locationID = targetID }
+        if characterLooks[targetID] == nil, let sourceLook = characterLooks[sourceID] {
+            characterLooks[targetID] = sourceLook
+        }
+        characterLooks.removeValue(forKey: sourceID)
         for id in source.referenceIDs where !entities[targetIndex].referenceIDs.contains(id) { entities[targetIndex].referenceIDs.append(id) }
         if !source.description.isEmpty && !entities[targetIndex].description.contains(source.description) {
             entities[targetIndex].description += entities[targetIndex].description.isEmpty ? source.description : "\n" + source.description

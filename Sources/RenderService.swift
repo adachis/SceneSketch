@@ -104,19 +104,41 @@ actor RenderService {
         await renderer.unloadAndTeardown()
     }
 
+    func render3DPreview(scene3D: JSONValue) async throws -> Data {
+        guard !foregroundActive && !describingShot && !enrichmentActive else {
+            throw RenderError.busy
+        }
+        let sceneData = try scene3D.encodedData()
+        let renderer = try await ensureSceneRenderer()
+        let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
+        return result.pngData
+    }
+
     func render(frame: StoryboardFrame, document: StoryboardDocument? = nil, adapterURL: URL? = nil, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
         try await withForegroundModel {
-            if let scene3D = frame.scene3D, CatalogPaths.isInstalled() {
+            if let scene3D = document?.resolvedScene3D(for: frame) ?? frame.scene3D, CatalogPaths.isInstalled() {
                 return try await render3D(scene3D: scene3D, frame: frame, progress: progress)
             }
             await teardownSceneRenderer()
-            return try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
+            return try await withModelJob {
+                try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
+            }
         }
     }
 
-    private func render3D(scene3D: JSONValue, frame: StoryboardFrame, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
-        progress(L("Rendering 3D scene…"))
-        let sceneData = try scene3D.encodedData()
+    private func withModelJob<T: Sendable>(_ work: () async throws -> T) async rethrows -> T {
+        await MainActor.run { RuntimeActivity.shared.beginModelJob() }
+        do {
+            let value = try await work()
+            await MainActor.run { RuntimeActivity.shared.endModelJob() }
+            return value
+        } catch {
+            await MainActor.run { RuntimeActivity.shared.endModelJob() }
+            throw error
+        }
+    }
+
+    private func ensureSceneRenderer() async throws -> SceneRenderer {
         let catalogRoot = CatalogPaths.existingRoot()
         let currentCatalogPath = catalogRoot?.path
         if let existing = sceneRenderer {
@@ -125,16 +147,20 @@ actor RenderService {
                 await teardownSceneRenderer()
             }
         }
-        let renderer: SceneRenderer
         if let current = sceneRenderer {
-            renderer = current
-        } else {
-            let created = try await MainActor.run {
-                try SceneRenderer(hostMode: .noWindow, catalogRoot: catalogRoot)
-            }
-            sceneRenderer = created
-            renderer = created
+            return current
         }
+        let created = try await MainActor.run {
+            try SceneRenderer(hostMode: .noWindow, catalogRoot: catalogRoot)
+        }
+        sceneRenderer = created
+        return created
+    }
+
+    private func render3D(scene3D: JSONValue, frame: StoryboardFrame, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
+        progress(L("Rendering 3D scene…"))
+        let sceneData = try scene3D.encodedData()
+        let renderer = try await ensureSceneRenderer()
         let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
         return RenderedFrame(image: result.pngData, prompt: "", seed: frame.seed, referenceIDs: [], renderKind: .scene3D)
     }
@@ -241,19 +267,23 @@ actor RenderService {
     func describe(image: ReferenceImage, kind: EntityKind) async throws -> String {
         try await withForegroundModel {
             await teardownSceneRenderer()
-            return try await Task.detached(priority: .userInitiated) {
-                try ModelPaths.require(.vision)
-                return try await VisualDescriber.describe(image: image, kind: kind, modelRoot: Self.modelDirectory())
-            }.value
+            return try await withModelJob {
+                try await Task.detached(priority: .userInitiated) {
+                    try ModelPaths.require(.vision)
+                    return try await VisualDescriber.describe(image: image, kind: kind, modelRoot: Self.modelDirectory())
+                }.value
+            }
         }
     }
 
     func synthesizeDescription(existing: String, observations: [String], kind: EntityKind) async throws -> String {
         try await withForegroundModel {
             await teardownSceneRenderer()
-            return try await Task.detached(priority: .userInitiated) {
-                try await PromptNormalizer.synthesizeDescription(existing: existing, observations: observations, kind: kind, modelRoot: Self.modelDirectory())
-            }.value
+            return try await withModelJob {
+                try await Task.detached(priority: .userInitiated) {
+                    try await PromptNormalizer.synthesizeDescription(existing: existing, observations: observations, kind: kind, modelRoot: Self.modelDirectory())
+                }.value
+            }
         }
     }
 
@@ -278,6 +308,8 @@ actor RenderService {
         }
         do {
             await teardownSceneRenderer()
+            await MainActor.run { RuntimeActivity.shared.beginModelJob() }
+            defer { Task { @MainActor in RuntimeActivity.shared.endModelJob() } }
             if enrichmentSession == nil {
                 enrichmentSession = try await loadEnrichment(forceFallback)
             }
@@ -309,9 +341,11 @@ actor RenderService {
         let started = await MainActor.run {
             guard !ModelManager.shared.isWorking else { return false }
             RuntimeActivity.shared.isDescribing = true
+            RuntimeActivity.shared.beginModelJob()
             return true
         }
         guard started else { throw RenderError.busy }
+        defer { Task { @MainActor in RuntimeActivity.shared.endModelJob() } }
 
         var modelLabel = ""
         var peak = 0

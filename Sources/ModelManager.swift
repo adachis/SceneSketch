@@ -110,9 +110,13 @@ enum ModelPaths {
     var isRendering = false
     var isDescribing = false
     private var activeBatches = 0
+    private var activeModelJobs = 0
     var isBusy: Bool { isRendering || activeBatches > 0 }
+    var isModelJobActive: Bool { activeModelJobs > 0 }
     func beginBatch() { activeBatches += 1 }
     func endBatch() { activeBatches = max(0, activeBatches - 1) }
+    func beginModelJob() { activeModelJobs += 1 }
+    func endModelJob() { activeModelJobs = max(0, activeModelJobs - 1) }
 }
 
 @MainActor @Observable final class ModelManager {
