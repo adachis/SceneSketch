@@ -80,8 +80,11 @@ extension SceneLayout {
                 !SceneLayoutRules.matches(#"\b(?:beside|near|above) [^.]{0,40} who (?:sits?|sat)\b"#, localAction)
             let quietSeat = (namedSeat || staysSeated) && !SceneLayoutRules.matches(
                 #"\b(?:lean\w*|slump\w*|bed|floor|ground|wheel|driv\w*|read\w*|whittl\w*|sprawl\w*|slouch\w*)\b"#, localAction)
+            let wakesFacingUp = spots.contains { $0.kind == "bed" } && SceneLayoutRules.matches(
+                #"\b(?:opens? (?:his|her|their) eyes|wakes? up|awakens?)\b[^.!?]*\b(?:ceiling|on (?:his|her|their) back)\b"#, localAction)
             let fixedPosture: LayoutPosture? = sitsUp || staysSeated || (namedSeat && !rises) ? .sitting
                 : rises && previousPose?.layoutPosture == .sitting ? .standing
+                : wakesFacingUp ? .lying
                 : silent ? previousPose?.layoutPosture : nil
             let priorContext = "Only answer about \(character.name).  Previous posture: \(previousPose?.layoutPosture.rawValue ?? "unknown").  Previous prop: \(holding.isEmpty ? "nothing" : holding)."
             let posture = LayoutSlot("How is \(label) positioned at the end of the action?", fixedPosture.map { [$0.rawValue] } ?? postures.map(\.rawValue))
@@ -91,7 +94,16 @@ extension SceneLayout {
                 #"\b(?:hold\w*|carry\w*|carries|take\w*|grab\w*|grip\w*|giv\w*|offering|pass\w*|put\w*|lift\w*|rais\w*|lower\w*|drink\w*|us(?:e[sd]?|ing)|bring\w*|draw\w*|read\w*|play\w*|aim\w*|wield\w*|fight\w*|pick\w* up)\b"#, localAction)
             let uninvolved = characters.count >= 4 && !localAction.isEmpty &&
                 ownProps.isEmpty && !handAction && previousProps.isEmpty
-            let holdOptions = silent || uninvolved ? [previousProps.first ?? "none"] : Array(candidateProps.prefix(8)) + ["none"]
+            let graspCue = #"\b(?:clasp\w*|clutch\w*|grasp\w*|grab\w*|grip\w*|seiz\w*) (?:both hands (?:tightly )?on )?(?:the |a |an |his |her |their )?"#
+            let explicitHold = localAction.range(of: graspCue, options: .regularExpression).flatMap { cue -> String? in
+                let handAction = String(localAction[cue.upperBound...].prefix { !".;,!?".contains($0) })
+                guard !SceneLayoutRules.matches(#"\b(?:lets? go|releas\w*|drops?|sets? [^.]* down)\b"#, localAction[cue.upperBound...].description)
+                else { return nil }
+                let grips = SceneLayoutRules.propCandidates(in: handAction, catalog: props)
+                return grips.count == 1 ? grips[0].id : nil
+            }
+            let holdOptions = explicitHold.map { [$0] } ??
+                (silent || uninvolved ? [previousProps.first ?? "none"] : Array(candidateProps.prefix(8)) + ["none"])
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
                                   holdOptions)
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }
@@ -136,7 +148,11 @@ extension SceneLayout {
                 return localAction.range(of: pattern, options: [.regularExpression, .backwards])
                     .map { (peer, $0.lowerBound) }
             }.max { $0.index < $1.index }?.peer
-            if let watching, hasDeparture {
+            let throughWindshield = spots.contains { $0.id == "windshield" } && SceneLayoutRules.matches(
+                #"\b(?:look\w*|glanc\w*|star\w*|gaze\w*) (?:forward )?through (?:the )?(?:windshield|windscreen)\b"#, localAction)
+            if throughWindshield {
+                facing = LayoutSlot(facing.name, ["window:windshield"])
+            } else if let watching, hasDeparture {
                 facing = LayoutSlot(facing.name, [codes[watching]])
             } else if let explicitGaze {
                 facing = LayoutSlot(facing.name, [codes[explicitGaze]])
@@ -150,9 +166,12 @@ extension SceneLayout {
             let movementOptions: [LayoutMovement]
             let directlyArrives = SceneLayoutRules.matches(
                 #"\b(?:enter(?:s|ed|ing)?|arriv(?:es?|ed|ing)|return(?:s|ed|ing)? home)\b"#, localAction)
+            let directlyWithdraws = SceneLayoutRules.matches(
+                #"\b(?:run\w*|walk\w*|sprint\w*|step\w*|mov\w*)[ ,]+away\b"#, localAction)
             let directlyFollows = SceneLayoutRules.matches(SceneLayoutBlocking.follows, localAction)
             let travels = SceneLayoutRules.matches(SceneLayoutBlocking.movement, localAction)
             if silent || !hasMotion || (fixedPosture == .sitting && !rises) { movementOptions = [.staying] }
+            else if directlyWithdraws { movementOptions = [.withdrawing] }
             else if directlyFollows && !SceneLayoutRules.matches(SceneLayoutBlocking.watchesDeparture, localAction) {
                 movementOptions = [.following]
             } else if directlyArrives && !SceneLayoutRules.matches(SceneLayoutBlocking.departure, localAction) {

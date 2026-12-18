@@ -16,7 +16,7 @@ export function cameraObstacles(setGroup, propGroups) {
       const e = inverse.elements;
       const scale = new THREE.Vector3(Math.hypot(e[0], e[4], e[8]),
         Math.hypot(e[1], e[5], e[9]), Math.hypot(e[2], e[6], e[10]));
-      obstacles.push({ box, inverse, scale });
+      obstacles.push({ box, inverse, scale, matrixWorld: mesh.matrixWorld.clone() });
     });
   }
   return obstacles;
@@ -68,6 +68,18 @@ export function clearCameraPosition(position, target, camera, obstacles, accepts
         candidate.copy(position).add(offset);
         if (clear()) return candidate.clone();
       }
+    }
+  }
+  // Oversized geometry can cover the entire local search. Find a point past
+  // the combined bounds on the view line before giving up a constrained search.
+  const bounds = new THREE.Box3();
+  for (const { box, matrixWorld } of obstacles) bounds.union(box.clone().applyMatrix4(matrixWorld));
+  if (!bounds.isEmpty()) {
+    const extent = bounds.getSize(new THREE.Vector3()).length();
+    const safeDistance = extent + bounds.getCenter(new THREE.Vector3()).distanceTo(target) + camera.near;
+    for (const sign of [1, -1]) {
+      candidate.copy(target).addScaledVector(direction, sign * safeDistance);
+      if (clear()) return candidate.clone();
     }
   }
   return null;

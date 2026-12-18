@@ -509,9 +509,15 @@ export function resolveCameraAndHideOccluders({
   const background = foreground && typeof camSpec.look_at === 'string'
     ? castList.find((entry) => entry.id === camSpec.look_at.split('.')[0]) : null;
   const target = finalCam.target.clone();
-  const obstacles = camSpec?.geometry_clearance && !camSpec?.pinned
-    ? cameraObstacles(setGroup, staticPropGroups || []) : null;
-  if (obstacles) {
+  let obstacles = null;
+  if (camSpec?.geometry_clearance && !camSpec?.pinned) {
+    const props = [...(staticPropGroups || [])];
+    for (const cast of castList) {
+      cast.charRoot?.traverse((node) => {
+        if (node.name.startsWith('held_') && node.userData.pickInfo?.kind === 'prop') props.push(node);
+      });
+    }
+    obstacles = cameraObstacles(setGroup, props);
     const insideVehicle = isCar && camSpec.inside_vehicle;
     const inCabinBounds = (point) => !insideVehicle ||
       clampInsideRoom(point, setSpec, 0.12, true).distanceToSquared(point) < 1e-10;
