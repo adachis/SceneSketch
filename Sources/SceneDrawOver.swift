@@ -70,12 +70,13 @@ struct SceneDrawOverPrompt {
             location = "at the \(place)"
         }
 
-        let time = switch set["time"]?.stringValue {
-        case "night": "at night"
+        let sceneTime = set["time"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let time = switch sceneTime {
+        case nil, "", "night", "midnight": "at night"
+        case "evening": "in the evening"
         case "dawn": "at dawn"
         case "dusk": "at dusk"
-        case "day": "during the day"
-        default: ""
+        default: "during the day"
         }
         let depicted = (resolved?.cast ?? []).filter { $0.inFrustum && !$0.occluded }.sorted { $0.center < $1.center }
         expectedFacing = depicted.map(\.facing)
