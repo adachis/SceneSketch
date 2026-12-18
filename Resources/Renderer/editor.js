@@ -20,7 +20,6 @@ import {
   computeYawToward,
   findSpot,
   fovDegToLensMm,
-  hideOccludingWalls,
   lensMmToFovDeg,
   normalizeFacingAndAt,
   resolveAtPlacement,
@@ -28,6 +27,9 @@ import {
   resolveCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
+import { settleLayout } from './settle.js';
+import { resolveCameraAndHideOccluders, hideOccludersForView } from './occluders.js';
+import { setupSceneLighting } from './lighting.js';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -71,63 +73,19 @@ function isHierarchyVisible(obj) {
   return true;
 }
 
-function setupLighting(scene, setCfg, lamps, setSpec) {
-  const isNight = (setCfg.time || 'night') === 'night';
-  const lampsOn = ['lamp_on', 'candlelight', 'fluorescent_on', 'overhead_on'].includes(setCfg.lights);
-
-  for (const lamp of lamps) {
-    if (lamp.bulb) lamp.bulb.visible = lampsOn;
-  }
-
-  if (setSpec?.lights?.day && setSpec?.lights?.night) {
-    const cfg = isNight ? setSpec.lights.night : setSpec.lights.day;
-    scene.background = new THREE.Color(cfg.background || (isNight ? '#22314d' : '#ebe7dd'));
-    if (isNight) {
-      scene.fog = new THREE.Fog(cfg.background || '#22314d', 18, 38);
+function computeNonOutlineBox(root) {
+  const box = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    if (!obj.isMesh || obj.userData?.isSelectionOutline) return;
+    if (obj.geometry) {
+      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+      const b = obj.geometry.boundingBox.clone();
+      b.applyMatrix4(obj.matrixWorld);
+      box.union(b);
     }
-    const amb = cfg.ambient || { color: '#ffffff', intensity: 0.7 };
-    scene.add(new THREE.HemisphereLight(amb.color, '#4a505c', amb.intensity));
-    if (cfg.key) {
-      const key = new THREE.DirectionalLight(cfg.key.color, cfg.key.intensity);
-      key.position.set(cfg.key.position[0], cfg.key.position[1], cfg.key.position[2]);
-      key.castShadow = true;
-      key.shadow.mapSize.set(2048, 2048);
-      key.shadow.camera.near = 1;
-      key.shadow.camera.far = 32;
-      key.shadow.camera.left = -10;
-      key.shadow.camera.right = 10;
-      key.shadow.camera.top = 10;
-      key.shadow.camera.bottom = -10;
-      key.shadow.bias = -0.0005;
-      key.shadow.normalBias = 0.025;
-      scene.add(key);
-    }
-    if (cfg.fill) {
-      const fill = new THREE.DirectionalLight(cfg.fill.color, cfg.fill.intensity);
-      fill.position.set(cfg.fill.position[0], cfg.fill.position[1], cfg.fill.position[2]);
-      scene.add(fill);
-    }
-    if (isNight && Array.isArray(cfg.lamps) && (lampsOn || setCfg.lights !== 'dark_powercut')) {
-      scene.add(new THREE.AmbientLight(0xffddb0, lampsOn ? 0.42 : 0.24));
-      for (const lp of cfg.lamps) {
-        const pt = new THREE.PointLight(lp.color || '#ffd28e', (lp.intensity || 0.9) * (lampsOn ? 1.0 : 0.55), 8, 1.5);
-        pt.position.set(lp.position[0], lp.position[1], lp.position[2]);
-        scene.add(pt);
-      }
-    }
-    return;
-  }
-
-  scene.background = new THREE.Color(isNight ? '#283854' : '#ebe7dd');
-  if (isNight) scene.fog = new THREE.Fog('#283854', 15, 32);
-  scene.add(new THREE.HemisphereLight(isNight ? 0x80a8e0 : 0xfffaf0, isNight ? 0x3b485e : 0x8c8478, isNight ? 0.48 : 0.95));
-  const key = new THREE.DirectionalLight(isNight ? 0xcbe0ff : 0xfff5e4, isNight ? 1.45 : 1.35);
-  key.position.set(-4.5, 8.5, -9.0);
-  key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.bias = -0.0005;
-  key.shadow.normalBias = 0.025;
-  scene.add(key);
+  });
+  return box;
 }
 
 function attachSelectionOutlines(root, accentColor, baseThickness) {
@@ -394,6 +352,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   let walls = new Map();
   let lamps = [];
   let hiddenWalls = [];
+  let hiddenObjects = [];
+  let lastSettled = [];
   let lightingRoot = new THREE.Group();
   threeScene.add(lightingRoot);
 
@@ -403,7 +363,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   let castCache = new Map();
   let propCache = new Map();
   let setCacheKey = null;
-  let lightCacheKey = null;
+  let lightKeyBase = null;
+  let lastLightCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+  let occluderDragSlow = false;
+  let lastDragOccCostMs = 0;
+  let lastDragOccAt = 0;
 
   let substitutions = [];
   let warnings = [];
@@ -412,9 +376,77 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   let wheelTimer = null;
   let syncQueue = Promise.resolve();
 
+  renderer.setClearColor(0x000000, 1);
+
   function renderNow() {
     if (disposed) return;
     renderer.render(threeScene, camera);
+  }
+
+  function applyEditorLighting(setCfg, force = false) {
+    if (!setSpec) return;
+    const nextBase = `${setSpec.id}|${setCfg?.time || 'night'}|${setCfg?.lights || ''}`;
+    const isNight = ['night', 'evening', 'dusk', 'midnight'].includes(
+      String(setCfg?.time || 'night').toLowerCase().trim()
+    );
+    const camMoved = lastLightCamPos.distanceToSquared(camera.position) > 1e-6;
+    if (force || lightKeyBase !== nextBase) {
+      while (lightingRoot.children.length) {
+        lightingRoot.remove(lightingRoot.children[0]);
+      }
+      lightingRoot.background = null;
+      lightingRoot.fog = null;
+      setupSceneLighting(lightingRoot, setCfg, lamps, setSpec, 'paper', {
+        setGroup,
+        cameraPos: camera.position,
+      });
+      threeScene.background = lightingRoot.background || threeScene.background;
+      threeScene.fog = lightingRoot.fog || null;
+      lightKeyBase = nextBase;
+      lastLightCamPos.copy(camera.position);
+    } else if (isNight && camMoved) {
+      const fillPos = new THREE.Vector3(
+        camera.position.x + 1.5,
+        Math.max(2.6, camera.position.y + 1.8),
+        camera.position.z + 2.0
+      );
+      for (const ch of lightingRoot.children) {
+        if (ch.userData?._nightFillRole === 'coolFill') {
+          ch.position.copy(fillPos);
+        } else if (ch.userData?._nightFillRole === 'backBounce') {
+          ch.position.set(-fillPos.x, 3.5, -fillPos.z);
+        }
+      }
+      lastLightCamPos.copy(camera.position);
+    }
+  }
+
+  function recomputeOccluders({ duringDrag = false, excludedNodes = [] } = {}) {
+    if (!setGroup) return;
+    if (duringDrag && occluderDragSlow) return;
+    const now = performance.now();
+    if (duringDrag && lastDragOccCostMs > 12 && now - lastDragOccAt < 32) return;
+
+    const t0 = performance.now();
+    const res = hideOccludersForView({
+      camera,
+      target: cameraTarget,
+      castList: castEntries,
+      setGroup,
+      staticPropGroups: propEntries.map((p) => p.propObj),
+      walls,
+      setSpec,
+      excludedNodes,
+    });
+    hiddenWalls = res.hiddenWalls;
+    hiddenObjects = res.hiddenObjects;
+    const dt = performance.now() - t0;
+    lastDragOccCostMs = dt;
+    lastDragOccAt = now;
+    if (duringDrag && dt > 25) {
+      occluderDragSlow = true;
+    }
+    renderer.shadowMap.needsUpdate = true;
   }
 
   function requestRender() {
@@ -491,8 +523,6 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   }
 
   function updateCastTransforms(entry) {
-    entry.charRoot.position.copy(entry.position);
-    entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
     entry.charRoot.updateWorldMatrix(true, true);
     const headBone = getBone(entry.bones, 'head');
     const chestBone = getBone(entry.bones, 'spine_02', 'chest');
@@ -505,7 +535,19 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     entry.palmLeftWorld = getPalmWorldPos(entry.bones, 'l');
     entry.palmRightWorld = getPalmWorldPos(entry.bones, 'r');
     entry.handTargetWorld = entry.palmLeftWorld.clone().add(entry.palmRightWorld).multiplyScalar(0.5);
+    const hiddenHeldMeshes = [];
+    for (const hp of entry.heldProps || []) {
+      hp.propObj.traverse((obj) => {
+        if (obj.isMesh && obj.visible) {
+          obj.visible = false;
+          hiddenHeldMeshes.push(obj);
+        }
+      });
+    }
     entry.bounds = getPosedBounds(entry.charRoot);
+    for (const m of hiddenHeldMeshes) {
+      m.visible = true;
+    }
   }
 
   function refreshTowardFacing() {
@@ -566,19 +608,9 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       lamps = built.lamps;
       threeScene.add(setGroup);
       setCacheKey = nextSetKey;
-      lightCacheKey = null;
+      lightKeyBase = null;
     }
-
-    const nextLightKey = `${setSpec.id}|${setCfg.time || 'night'}|${setCfg.lights || ''}`;
-    if (lightCacheKey !== nextLightKey) {
-      while (lightingRoot.children.length) {
-        lightingRoot.remove(lightingRoot.children[0]);
-      }
-      setupLighting(lightingRoot, setCfg, lamps, setSpec);
-      threeScene.background = lightingRoot.background || threeScene.background;
-      threeScene.fog = lightingRoot.fog || null;
-      lightCacheKey = nextLightKey;
-    }
+    occluderDragSlow = false;
 
     // Build or reuse static props
     const nextPropEntries = [];
@@ -590,13 +622,16 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       const cacheKey = `${idx}:${propItem.id}`;
       let cached = propCache.get(cacheKey);
       let propObj;
+      let propSpec;
       let selectionOutlines;
       if (cached) {
         propObj = cached.propObj;
+        propSpec = cached.propSpec;
         selectionOutlines = cached.selectionOutlines;
         propCache.delete(cacheKey);
+        propObj.visible = true;
       } else {
-        const propSpec = resolveCatalogEntry(store.propsById, store.props, propItem.id, substitutions, 'prop');
+        propSpec = resolveCatalogEntry(store.propsById, store.props, propItem.id, substitutions, 'prop');
         propObj = await store.loadModel('props', propSpec.file);
         if (disposed) {
           disposeObjectMaterials(propObj);
@@ -622,12 +657,23 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       propObj.position.copy(position);
       propObj.rotation.y = propYaw * DEG2RAD;
       propObj.userData.pickInfo = { kind: 'prop', id: propItem.id, propIndex: idx };
+      const box = computeNonOutlineBox(propObj);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const volume = Math.max(1e-5, size.x * size.y * size.z);
 
       const pEntry = {
+        idx,
         id: propItem.id,
         propIndex: idx,
         spec: propItem,
+        propSpec,
         propObj,
+        obj: propObj,
+        box,
+        volume,
+        atSpot: propItem.at?.spot || null,
+        pinned: Boolean(propItem.pinned),
         position: position.clone(),
         yaw: propYaw,
         selectionOutlines,
@@ -663,6 +709,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         entry.spec = member;
         entry.position.copy(position);
         entry.baseYaw = spotYaw;
+        entry.seatY = seatY;
       } else {
         const selection = resolveCastSelection(member.look || {}, store, substitutions, warnings);
         const poseEntry = resolveCatalogEntry(
@@ -682,7 +729,16 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         charRoot.userData.pickInfo = { kind: 'cast', id: member.id };
         const bones = collectBones(charRoot);
         charRoot.position.copy(position);
-        charRoot.rotation.y = spotYaw * DEG2RAD;
+
+        let initYaw = spotYaw;
+        const initFacing = member.facing || {};
+        if (typeof initFacing.yaw === 'number') {
+          initYaw = initFacing.yaw;
+        } else if (typeof initFacing.toward === 'string' && initFacing.toward !== 'camera') {
+          const targetPt = resolveLookAtPoint(initFacing.toward, nextCastMap, setSpec);
+          initYaw = computeYawToward(position, targetPt);
+        }
+        charRoot.rotation.y = initYaw * DEG2RAD;
 
         const { usedBinocIK } = applyPose(charRoot, poseDef, {
           seatY,
@@ -698,6 +754,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           lift: 0.07,
         });
 
+        const heldProps = [];
         const hold = member.hold || {};
         for (const handKey of ['both', 'right', 'left']) {
           const propId = hold[handKey];
@@ -731,6 +788,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
               saturation: 0.55,
               lift: 0.08,
             });
+            heldProps.push({ propObj: heldObj, propSpec, handKey });
           } catch (err) {
             warnings.push(`Failed held prop "${propId}" on "${member.id}": ${err.message}`);
           }
@@ -751,9 +809,10 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           position: position.clone(),
           seatY,
           baseYaw: spotYaw,
-          yaw: spotYaw,
+          yaw: initYaw,
           eyeHeight: estEye,
           bones,
+          heldProps,
           headWorld: position.clone().add(new THREE.Vector3(0, estEye, 0)),
           headBoneWorld: position.clone().add(new THREE.Vector3(0, estEye - 0.08, 0)),
           chestWorld: position.clone().add(new THREE.Vector3(0, estEye * 0.72, 0)),
@@ -766,6 +825,34 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           selectionOutlines,
         };
       }
+
+      // Preliminary facing & pose application as each member joins nextCastMap (matches renderer.js).
+      const facing = entry.spec.facing || {};
+      let resolvedYaw = entry.baseYaw;
+      if (typeof facing.yaw === 'number') {
+        resolvedYaw = facing.yaw;
+      } else if (typeof facing.toward === 'string' && facing.toward !== 'camera') {
+        const pt = resolveLookAtPoint(facing.toward, nextCastMap, setSpec);
+        resolvedYaw = computeYawToward(entry.position, pt);
+      }
+      entry.yaw = resolvedYaw;
+      if (existing && existing.sig === sig && existing.seatY === seatY) {
+        entry.charRoot.position.copy(entry.position);
+        entry.charRoot.rotation.y = resolvedYaw * DEG2RAD;
+        const { usedBinocIK } = applyPose(entry.charRoot, entry.poseDef, {
+          seatY: entry.seatY,
+          basePosition: entry.position,
+          lookPitchDeg: 0,
+          poseId: entry.poseEntry.id,
+        });
+        for (const hp of entry.heldProps || []) {
+          attachPropToHand(hp.propObj, hp.propSpec, entry.bones, hp.handKey, {
+            charRoot: entry.charRoot,
+            usedBinocIK,
+          });
+        }
+      }
+      updateCastTransforms(entry);
 
       nextCastMap.set(member.id, entry);
       nextCastList.push(entry);
@@ -780,47 +867,154 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     castEntries = nextCastList;
     castMap = nextCastMap;
 
-    // Resolve initial facing before final camera
+    // Settle layout on mount / setScene (only unpinned items).
+    const preCastPos = new Map(castEntries.map((c) => [c.id, c.position.clone()]));
+    const prePropPos = new Map(propEntries.map((p) => [p.idx, p.position.clone()]));
+    const settled = settleLayout({ castList: castEntries, propEntries, setGroup, setSpec });
+    lastSettled = settled;
+    if (settled.length > 0) {
+      for (const entry of castEntries) {
+        const prev = preCastPos.get(entry.id);
+        if (prev && prev.distanceTo(entry.position) > 1e-4) {
+          entry.spec.at = {
+            position: [round3(entry.position.x), round3(entry.position.y), round3(entry.position.z)],
+          };
+        }
+      }
+      for (const pEntry of propEntries) {
+        const prev = prePropPos.get(pEntry.idx);
+        if (prev && prev.distanceTo(pEntry.position) > 1e-4) {
+          pEntry.spec.at = {
+            position: [round3(pEntry.position.x), round3(pEntry.position.y), round3(pEntry.position.z)],
+          };
+          pEntry.atSpot = null;
+        }
+      }
+    }
+
+    // Refresh inter-cast facing after settling, then compute initial camera for `toward: "camera"`.
     for (const entry of castEntries) {
       const facing = entry.spec.facing || {};
-      if (typeof facing.yaw === 'number') {
-        entry.yaw = facing.yaw;
-      } else if (facing.toward && facing.toward !== 'camera') {
+      if (typeof facing.toward === 'string' && facing.toward !== 'camera' && !facing.toward.startsWith('spot:')) {
         const pt = resolveLookAtPoint(facing.toward, castMap, setSpec);
         entry.yaw = computeYawToward(entry.position, pt);
-      } else {
-        entry.yaw = entry.baseYaw;
+        entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
       }
-      updateCastTransforms(entry);
     }
 
     const camSpec = sceneJson.camera && Object.keys(sceneJson.camera).length
       ? sceneJson.camera
       : resolveCameraSpec(sceneJson, store.sets, sceneJson.shot_type, sceneJson.focus);
     const hasExplicitPos = Array.isArray(camSpec?.from?.position);
-    const resolvedCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
+    const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
       width: viewWidth,
       height: viewHeight,
       applyFramingFixes: !hasExplicitPos,
     });
 
-    camera.fov = resolvedCam.fov;
-    camera.aspect = viewWidth / viewHeight;
-    camera.updateProjectionMatrix();
-    camera.position.copy(resolvedCam.position);
-    cameraTarget.copy(resolvedCam.target);
-    cameraLensMm = typeof camSpec.lens_mm === 'number'
-      ? clamp(camSpec.lens_mm, 18, 85)
-      : clamp(fovDegToLensMm(resolvedCam.fov), 18, 85);
-    camera.lookAt(cameraTarget);
-    camera.updateMatrixWorld(true);
-
-    refreshTowardFacing();
+    // Apply final facing, poses, and held props.
     for (const entry of castEntries) {
+      const facing = entry.spec.facing || {};
+      if (facing.toward === 'camera') {
+        entry.yaw = computeYawToward(entry.position, initCam.position);
+        entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
+      } else if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:')) {
+        const pt = resolveLookAtPoint(facing.toward, castMap, setSpec);
+        entry.yaw = computeYawToward(entry.position, pt);
+        entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
+      }
+
+      let lookPitchDeg = 0;
+      if (typeof facing.toward === 'string' && !facing.toward.startsWith('spot:') && facing.toward !== 'camera') {
+        const targetPt = resolveLookAtPoint(facing.toward, castMap, setSpec);
+        const horizDist = Math.hypot(targetPt.x - entry.position.x, targetPt.z - entry.position.z);
+        const dy = targetPt.y - (entry.position.y + entry.eyeHeight);
+        if (horizDist > 0.2) {
+          lookPitchDeg = clamp(-Math.atan2(dy, horizDist) * (180 / Math.PI), -25, 25);
+        }
+      }
+
+      const { usedBinocIK } = applyPose(entry.charRoot, entry.poseDef, {
+        seatY: entry.seatY,
+        basePosition: entry.position,
+        lookPitchDeg,
+        poseId: entry.poseEntry.id,
+      });
+      for (const hp of entry.heldProps || []) {
+        attachPropToHand(hp.propObj, hp.propSpec, entry.bones, hp.handKey, {
+          charRoot: entry.charRoot,
+          usedBinocIK,
+        });
+      }
       updateCastTransforms(entry);
     }
 
-    hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+    // Final camera resolution using settled, posed character coordinates and bounds.
+    const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
+      width: viewWidth,
+      height: viewHeight,
+      applyFramingFixes: !hasExplicitPos,
+    });
+    if (initCam.position.distanceTo(finalCam.position) > 0.25) {
+      for (const entry of castEntries) {
+        if (entry.spec.facing?.toward === 'camera') {
+          entry.yaw = computeYawToward(entry.position, finalCam.position);
+          entry.charRoot.rotation.y = entry.yaw * DEG2RAD;
+          const { usedBinocIK } = applyPose(entry.charRoot, entry.poseDef, {
+            seatY: entry.seatY,
+            basePosition: entry.position,
+            lookPitchDeg: 0,
+            poseId: entry.poseEntry.id,
+          });
+          for (const hp of entry.heldProps || []) {
+            attachPropToHand(hp.propObj, hp.propSpec, entry.bones, hp.handKey, {
+              charRoot: entry.charRoot,
+              usedBinocIK,
+            });
+          }
+          updateCastTransforms(entry);
+        }
+      }
+    }
+    if (castEntries.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
+      const spotId = camSpec.look_at.slice(5);
+      const nearProps = propEntries.filter((p) => p.atSpot === spotId);
+      if (nearProps.length > 0) {
+        let avgY = 0;
+        const center = new THREE.Vector3();
+        for (const p of nearProps) {
+          p.box.getCenter(center);
+          avgY += center.y;
+        }
+        finalCam.target.y = Math.max(0.2, Math.min(finalCam.target.y, avgY / nearProps.length + 0.12));
+      }
+    }
+
+    camera.fov = finalCam.fov;
+    camera.aspect = viewWidth / viewHeight;
+    camera.updateProjectionMatrix();
+    camera.position.copy(finalCam.position);
+    cameraTarget.copy(finalCam.target);
+    cameraLensMm = typeof camSpec.lens_mm === 'number'
+      ? clamp(camSpec.lens_mm, 18, 85)
+      : clamp(fovDegToLensMm(finalCam.fov), 18, 85);
+    camera.lookAt(cameraTarget);
+    camera.updateMatrixWorld(true);
+
+    const occRes = resolveCameraAndHideOccluders({
+      camera,
+      finalCam,
+      camSpec,
+      castList: castEntries,
+      setGroup,
+      staticPropGroups: propEntries.map((p) => p.propObj),
+      walls,
+      setSpec,
+    });
+    hiddenWalls = occRes.hiddenWalls;
+    hiddenObjects = occRes.hiddenObjects;
+
+    applyEditorLighting(setCfg, true);
 
     // Keep selection if ID still exists
     if (selected) {
@@ -842,6 +1036,10 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     updateSelectionOutlines();
     renderer.shadowMap.needsUpdate = true;
     renderNow();
+
+    if (settled.length > 0) {
+      onChange(structuredClone(currentScene), { kind: 'settle', id: null });
+    }
   }
 
   function getSelectedItem() {
@@ -959,6 +1157,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   function onPointerDown(e) {
     if (disposed || e.button !== 0) return;
     canvas.focus();
+    occluderDragSlow = false;
     const ndc = getNDC(e.clientX, e.clientY);
     raycaster.setFromCamera(ndc, camera);
 
@@ -1072,11 +1271,29 @@ export async function mountEditor(store, container, initialScene, options = {}) 
 
       if (item.kind === 'cast') {
         refreshTowardFacing();
-        updateCastTransforms(item.entry);
+        const { usedBinocIK } = applyPose(item.entry.charRoot, item.entry.poseDef, {
+          seatY: item.entry.seatY,
+          basePosition: item.entry.position,
+          lookPitchDeg: 0,
+          poseId: item.entry.poseEntry.id,
+        });
+        for (const hp of item.entry.heldProps || []) {
+          attachPropToHand(hp.propObj, hp.propSpec, item.entry.bones, hp.handKey, {
+            charRoot: item.entry.charRoot,
+            usedBinocIK,
+          });
+        }
+        for (const c of castEntries) {
+          updateCastTransforms(c);
+        }
       } else {
         item.root.position.copy(item.entry.position);
+        item.root.updateMatrixWorld(true);
       }
-      hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+      recomputeOccluders({
+        duringDrag: true,
+        excludedNodes: item.kind === 'prop' ? [item.root] : [],
+      });
       updateRingVisual();
       renderer.shadowMap.needsUpdate = true;
       requestRender();
@@ -1120,7 +1337,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       camera.updateMatrixWorld(true);
 
       refreshTowardFacing();
-      hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+      for (const c of castEntries) {
+        updateCastTransforms(c);
+      }
+      recomputeOccluders({ duringDrag: true });
+      applyEditorLighting(currentScene?.set || {});
       requestRender();
     }
   }
@@ -1136,11 +1357,16 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     }
 
     if (state.mode === 'move' && state.moved) {
+      recomputeOccluders({ duringDrag: false });
+      renderNow();
       const p = state.item.entry.position;
       commitMove(state.item, p.x, p.y, p.z, state.snapSpot);
     } else if (state.mode === 'turn' && state.moved) {
       commitTurn(state.item, state.currentYaw);
     } else if (state.mode === 'orbit' && state.moved) {
+      recomputeOccluders({ duringDrag: false });
+      applyEditorLighting(currentScene?.set || {});
+      renderNow();
       commitCamera();
     }
   }
@@ -1153,6 +1379,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       cameraLensMm = clamp(cameraLensMm - e.deltaY * 0.08, 18, 85);
       camera.fov = clamp(lensMmToFovDeg(cameraLensMm), 16, 82);
       camera.updateProjectionMatrix();
+      recomputeOccluders({ duringDrag: true });
     } else {
       const offset = camera.position.clone().sub(cameraTarget);
       const dist = offset.length();
@@ -1164,14 +1391,23 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         camera.updateMatrixWorld(true);
       }
       refreshTowardFacing();
-      hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+      for (const c of castEntries) {
+        updateCastTransforms(c);
+      }
+      recomputeOccluders({ duringDrag: true });
+      applyEditorLighting(currentScene?.set || {});
     }
 
     requestRender();
     if (wheelTimer !== null) clearTimeout(wheelTimer);
     wheelTimer = setTimeout(() => {
       wheelTimer = null;
-      if (!disposed) commitCamera();
+      if (!disposed) {
+        recomputeOccluders({ duringDrag: false });
+        applyEditorLighting(currentScene?.set || {});
+        renderNow();
+        commitCamera();
+      }
     }, 180);
   }
 
@@ -1214,9 +1450,25 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       item.root.position.copy(item.entry.position);
       if (item.kind === 'cast') {
         refreshTowardFacing();
-        updateCastTransforms(item.entry);
+        const { usedBinocIK } = applyPose(item.entry.charRoot, item.entry.poseDef, {
+          seatY: item.entry.seatY,
+          basePosition: item.entry.position,
+          lookPitchDeg: 0,
+          poseId: item.entry.poseEntry.id,
+        });
+        for (const hp of item.entry.heldProps || []) {
+          attachPropToHand(hp.propObj, hp.propSpec, item.entry.bones, hp.handKey, {
+            charRoot: item.entry.charRoot,
+            usedBinocIK,
+          });
+        }
+        for (const c of castEntries) {
+          updateCastTransforms(c);
+        }
+      } else {
+        item.root.updateMatrixWorld(true);
       }
-      hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+      recomputeOccluders({ duringDrag: false });
       updateRingVisual();
       requestRender();
       commitMove(item, item.entry.position.x, item.entry.position.y, item.entry.position.z, null);
@@ -1248,7 +1500,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       }
       selected = null;
       updateSelectionOutlines();
-      hiddenWalls = hideOccludingWalls(camera, castEntries, walls);
+      recomputeOccluders({ duringDrag: false });
       renderer.shadowMap.needsUpdate = true;
       requestRender();
       onSelect(null);
@@ -1397,6 +1649,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         substitutions: structuredClone(substitutions),
         cast: castDiag,
         hiddenWalls: hiddenWalls.slice(),
+        hiddenObjects: hiddenObjects.slice(),
+        settled: structuredClone(lastSettled),
         camera: {
           position: camera.position.toArray(),
           target: cameraTarget.toArray(),

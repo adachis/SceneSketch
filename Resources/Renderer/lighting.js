@@ -133,11 +133,13 @@ export function setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode
   const nightFillInt = Math.max(dayFillInt * (hasInteriorLamps ? 0.46 : 0.68), hasInteriorLamps ? 0.28 : 0.44);
   const coolFill = new THREE.DirectionalLight('#b0cefa', nightFillInt);
   coolFill.position.copy(fillPos);
+  coolFill.userData._nightFillRole = 'coolFill';
   scene.add(coolFill);
 
   // Add subtle cool bounce from opposite side to prevent harsh dark side silhouettes.
   const backBounce = new THREE.DirectionalLight('#8daee4', hasInteriorLamps ? 0.12 : 0.22);
   backBounce.position.set(-fillPos.x, 3.5, -fillPos.z);
+  backBounce.userData._nightFillRole = 'backBounce';
   scene.add(backBounce);
 
   if (Array.isArray(nightCfg?.lamps) && lampsOn) {

@@ -42,6 +42,7 @@ final class SceneEditorHost: NSObject {
     private var currentSelectedID: String?
     private var currentAccentHex: String = SceneEditorHost.accentHexString()
     private var syncTask: Task<Void, Never>?
+    private var changeEventSequence = 0
 
     var onChange: ((JSONValue, SceneEditorChangeMeta) -> Void)?
     var onSelect: ((String?) -> Void)?
@@ -190,8 +191,11 @@ final class SceneEditorHost: NSObject {
         return try JSONDecoder().decode(Scene3DDiagnostics.self, from: data)
     }
 
-    func snapshotPNG() async throws -> Data {
+    func snapshotPNG(snapshotWidth: CGFloat? = nil) async throws -> Data {
         let config = WKSnapshotConfiguration()
+        if let snapshotWidth {
+            config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
+        }
         let image = try await webView.takeSnapshot(configuration: config)
         guard let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
@@ -292,6 +296,7 @@ final class SceneEditorHost: NSObject {
         }
 
         if !isMounted {
+            let seqBefore = changeEventSequence
             let script = """
             let container = document.getElementById('ss2-editor-container');
             if (!container) {
@@ -338,7 +343,9 @@ final class SceneEditorHost: NSObject {
                 contentWorld: .page
             )
             isMounted = true
-            lastSyncedSceneJSON = sceneText
+            if changeEventSequence == seqBefore {
+                lastSyncedSceneJSON = sceneText
+            }
             if let diagStr = diagRaw as? String,
                let diagData = diagStr.data(using: .utf8),
                let diag = try? JSONDecoder().decode(Scene3DDiagnostics.self, from: diagData) {
@@ -348,6 +355,7 @@ final class SceneEditorHost: NSObject {
         }
 
         if sceneChanged {
+            let seqBefore = changeEventSequence
             let diagRaw = try await webView.callAsyncJavaScript(
                 """
                 const editor = window.__ss2Editor;
@@ -367,7 +375,9 @@ final class SceneEditorHost: NSObject {
                 in: nil,
                 contentWorld: .page
             )
-            lastSyncedSceneJSON = sceneText
+            if changeEventSequence == seqBefore {
+                lastSyncedSceneJSON = sceneText
+            }
             if let diagStr = diagRaw as? String,
                let diagData = diagStr.data(using: .utf8),
                let diag = try? JSONDecoder().decode(Scene3DDiagnostics.self, from: diagData) {
@@ -437,6 +447,7 @@ final class SceneEditorHost: NSObject {
                   let sceneStr = dict["scene"] as? String,
                   let sceneData = sceneStr.data(using: .utf8),
                   let sceneVal = try? JSONValue.decodeObject(from: sceneData) {
+            changeEventSequence += 1
             let kind = (dict["kind"] as? String) ?? ""
             let id = dict["id"] as? String
             lastSyncedSceneJSON = try? String(decoding: sceneVal.encodedData(sortedKeys: true), as: UTF8.self)

@@ -414,7 +414,7 @@ export function resolveCameraAndHideOccluders({
   };
 
   // If hiding would remove a held/sat-on/leaned-on object (or key room landmark furniture), move camera along its arc.
-  if ((hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && shotLower !== 'pov') {
+  if (!camSpec?.pinned && (hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && shotLower !== 'pov') {
     const needStrict = hasProtectedFlagged(evalRes.flagged);
     const pivot = target.clone();
     const offset = origPos.clone().sub(pivot);
@@ -505,4 +505,36 @@ export function resolveCameraAndHideOccluders({
 
   const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
   return { hiddenWalls, hiddenObjects, subjectCoverage };
+}
+
+/**
+ * Recompute wall and object occluder hiding for the current camera without moving it.
+ * Never hides cast-protected objects or anything in `excludedNodes` (e.g. a dragged item).
+ */
+export function hideOccludersForView({
+  camera,
+  target,
+  castList,
+  setGroup,
+  staticPropGroups,
+  walls,
+  setSpec,
+  excludedNodes = [],
+}) {
+  const candidates = collectCandidateOccluders(setGroup, staticPropGroups, castList, setSpec);
+  for (const c of candidates) c.node.visible = true;
+
+  const hiddenWalls = hideOccludingWalls(camera, castList, walls);
+  const evalRes = evaluateOccluders(camera, castList, candidates, setSpec, target);
+  const excludedSet = new Set(excludedNodes.filter(Boolean));
+  const candById = new Map(candidates.map((c) => [c.id, c]));
+
+  const hiddenObjects = [];
+  for (const cid of [...evalRes.flagged].sort()) {
+    const cand = candById.get(cid);
+    if (!cand || cand.protectedByCast || excludedSet.has(cand.node)) continue;
+    cand.node.visible = false;
+    hiddenObjects.push(cand.reportId);
+  }
+  return { hiddenWalls, hiddenObjects };
 }

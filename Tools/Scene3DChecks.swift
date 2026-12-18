@@ -673,8 +673,459 @@ enum Scene3DChecks {
         precondition(multiDoc.frames[0].history.count == 1 && multiDoc.frames[0].history[0].renderKind == .scene3D)
 
         await RenderService.shared.teardownSceneRenderer()
-        print(String(format: "PASS: editor3d-cases (fps=%.1f, select, 50cm move + undo, ring turn + undo, delete + undo, orbit + undo, shared look, 1.2.1 compat, preview update without history, PDF export)", fps))
+
+        // 9. Settling on mount and setScene (unpinned items only, kind: "settle", one undo step)
+        try await testEditorSettleAndUndo()
+
+        // 10. Occluder hiding during drag & cast-supported object protection
+        try await testEditorOccluderProtection()
+
+        // 11. Live editor vs render() parity on Mildred + 5 scenes from renderer-v1.1/tests
+        let paritySummary = try await testEditorRenderParity()
+
+        print(String(format: "PASS: editor3d-cases (fps=%.1f, select, 50cm move + undo, ring turn + undo, delete + undo, orbit + undo, shared look, 1.2.1 compat, preview update without history, PDF export, settle + undo, occluders, parity max_mad=%.3f)", fps, paritySummary.maxMAD))
     }
+
+    @MainActor
+    private static func testEditorSettleAndUndo() async throws {
+        let settleSceneText = """
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
+          "cast": [
+            {
+              "id": "child_pinned",
+              "pinned": true,
+              "look": { "age": 9, "sex": "female", "outfit": "tshirt_jeans" },
+              "at": { "spot": "trail_mid", "offset": [0, 0, 0] },
+              "facing": { "toward": "camera" },
+              "pose": "pose.stand_neutral"
+            },
+            {
+              "id": "adult_unpinned",
+              "look": { "age": 35, "sex": "male", "outfit": "tshirt_jeans" },
+              "at": { "spot": "trail_mid", "offset": [0.2, 0, 0] },
+              "facing": { "toward": "camera" },
+              "pose": "pose.stand_neutral"
+            }
+          ],
+          "props": [
+            { "id": "prop.crate", "pinned": true, "at": { "position": [1.5, 0, 0] } },
+            { "id": "prop.book_single", "at": { "position": [1.5, 0, 0.05] } }
+          ],
+          "camera": { "shot": "wide", "from": { "position": [0, 1.5, 3.2] }, "look_at": "child_pinned.head", "lens_mm": 28 }
+        }
+        """
+        let initialScene = try JSONValue.decodeObject(from: Data(settleSceneText.utf8))
+        var doc = StoryboardDocument()
+        doc.frames[0].scene3D = initialScene
+        let frameID = doc.frames[0].id
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let binding = Binding(get: { doc }, set: { doc = $0 })
+
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+
+        var settleEvents: [(kind: String, scene: JSONValue)] = []
+        host.onChange = { updated, meta in
+            settleEvents.append((meta.kind, updated))
+            undo.beginUndoGrouping()
+            DocumentEditing.setScene3D(updated, for: frameID, in: binding, undoManager: undo)
+            undo.endUndoGrouping()
+        }
+
+        try await host.waitUntilMounted(scene: initialScene, tool: .arrange, selectedID: nil)
+        try await Task.sleep(for: .milliseconds(120))
+
+        precondition(settleEvents.count == 1, "Expected exactly 1 settle onChange on mount, got \(settleEvents.count)")
+        precondition(settleEvents[0].kind == "settle", "Expected kind == 'settle', got \(settleEvents[0].kind)")
+
+        let castArr = doc.frames[0].scene3D?.objectValue?["cast"]?.arrayValue ?? []
+        let childObj = castArr.first(where: { $0.objectValue?["id"]?.stringValue == "child_pinned" })?.objectValue
+        let adultObj = castArr.first(where: { $0.objectValue?["id"]?.stringValue == "adult_unpinned" })?.objectValue
+        precondition(childObj?["at"]?.objectValue?["spot"]?.stringValue == "trail_mid", "Pinned cast must not be moved")
+        precondition(adultObj?["at"]?.objectValue?["position"]?.arrayValue?.count == 3, "Unpinned cast must settle to position")
+
+        let propsArr = doc.frames[0].scene3D?.objectValue?["props"]?.arrayValue ?? []
+        let cratePos = propsArr.first(where: { $0.objectValue?["id"]?.stringValue == "prop.crate" })?
+            .objectValue?["at"]?.objectValue?["position"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+        let bookPos = propsArr.first(where: { $0.objectValue?["id"]?.stringValue == "prop.book_single" })?
+            .objectValue?["at"]?.objectValue?["position"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+        precondition(cratePos == [1.5, 0, 0], "Pinned prop must not move")
+        precondition(bookPos.count == 3 && hypot(bookPos[0] - 1.5, bookPos[2] - 0.05) > 0.1, "Unpinned prop must settle away from pinned crate")
+
+        undo.undo()
+        precondition(doc.frames[0].scene3D == initialScene, "One undo must restore unsettled scene")
+
+        // Also verify setScene triggers settle once with kind: "settle"
+        let secondSceneText = """
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
+          "cast": [
+            {
+              "id": "elder",
+              "look": { "age": 70, "sex": "male", "outfit": "pelts_tunic" },
+              "at": { "spot": "trail_mid" },
+              "facing": { "toward": "camera" },
+              "pose": "pose.stand_neutral"
+            },
+            {
+              "id": "youth",
+              "look": { "age": 11, "sex": "female", "outfit": "pelts_tunic" },
+              "at": { "spot": "trail_mid", "offset": [0.1, 0, 0] },
+              "facing": { "toward": "camera" },
+              "pose": "pose.stand_neutral"
+            }
+          ],
+          "props": [],
+          "camera": { "shot": "wide", "from": { "position": [0, 1.5, 3.5] }, "look_at": "elder.head", "lens_mm": 28 }
+        }
+        """
+        let secondScene = try JSONValue.decodeObject(from: Data(secondSceneText.utf8))
+        let countBeforeSetScene = settleEvents.count
+        try await host.waitUntilMounted(scene: secondScene, tool: .arrange, selectedID: nil)
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(settleEvents.count == countBeforeSetScene + 1 && settleEvents.last?.kind == "settle", "setScene must emit 1 settle onChange")
+
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+    }
+
+    @MainActor
+    private static func testEditorOccluderProtection() async throws {
+        let dragSceneText = """
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
+          "cast": [
+            {
+              "id": "elder",
+              "pinned": true,
+              "look": { "age": 70, "sex": "male", "outfit": "pelts_tunic" },
+              "at": { "position": [0, 0, 0] },
+              "facing": { "toward": "camera" },
+              "pose": "pose.stand_neutral"
+            }
+          ],
+          "props": [
+            { "id": "prop.crate", "pinned": true, "at": { "position": [0.85, 0, 1.8] } }
+          ],
+          "camera": { "shot": "wide", "from": { "position": [0, 1.4, 3.4] }, "look_at": [0, 1.1, 0], "lens_mm": 28, "pinned": true }
+        }
+        """
+        let dragScene = try JSONValue.decodeObject(from: Data(dragSceneText.utf8))
+        let host = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let window = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+
+        try await host.waitUntilMounted(scene: dragScene, tool: .arrange, selectedID: nil)
+
+        // Drag prop.crate directly in front of elder (between camera and elder) and confirm it is NOT hidden during drag.
+        let duringDragHidden = try await host.evaluateJS(
+            """
+            const ed = window.__ss2Editor;
+            const dbg = ed.getDebugState();
+            const prop = dbg.propPoints[0];
+            const elder = dbg.castPoints['elder'];
+            const canvas = document.querySelector('canvas');
+            const r = canvas.getBoundingClientRect();
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + prop.center.x, clientY: r.top + prop.center.y, pointerId: 21 }));
+            canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, button: 0, clientX: r.left + elder.base.x, clientY: r.top + prop.center.y, pointerId: 21 }));
+            const diag = ed.diagnostics();
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, clientX: r.left + elder.base.x, clientY: r.top + prop.center.y, pointerId: 21 }));
+            return diag.hiddenObjects || [];
+            """
+        ) as? [String] ?? []
+        precondition(!duringDragHidden.contains("prop.crate"), "Dragged prop must never be hidden during drag: \(duringDragHidden)")
+
+        // Check kitchen scene hides kitchen_table but never chair_1 (sat on).
+        let kitchenScene = try JSONValue.decodeObject(from: Data(parityKitchenJSON.utf8))
+        try await host.waitUntilMounted(scene: kitchenScene, tool: .arrange, selectedID: nil)
+        let kitchenHidden = try await host.evaluateJS("return window.__ss2Editor.diagnostics().hiddenObjects || [];") as? [String] ?? []
+        precondition(kitchenHidden.contains("kitchen_table"), "Expected kitchen_table hidden, got \(kitchenHidden)")
+        precondition(!kitchenHidden.contains("chair_1"), "Sat-on chair_1 must never be hidden")
+        precondition(!kitchenHidden.contains("chair_1"), "Sat-on chair_1 must never be hidden")
+
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+    }
+
+    @MainActor
+    private static func testEditorRenderParity() async throws -> (maxMAD: Double, results: [(name: String, mad: Double)]) {
+        let cases: [(name: String, json: String)] = [
+            ("mildred", parityMildredJSON),
+            ("set.bedroom_small", parityBedroomJSON),
+            ("set.living_room", parityLivingRoomJSON),
+            ("conan_02", parityConan02JSON),
+            ("set.back_yard", parityBackYardJSON),
+            ("set.kitchen", parityKitchenJSON),
+        ]
+
+        let size = CGSize(width: 1024, height: 576)
+        let renderer = try SceneRenderer(hostMode: .noWindow)
+        let host = try SceneEditorHost(frame: CGRect(origin: .zero, size: size))
+        let window = NSWindow(
+            contentRect: NSRect(origin: CGPoint(x: -16000, y: -16000), size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host.webView
+        window.orderBack(nil)
+
+        var results: [(name: String, mad: Double)] = []
+        var maxMAD = 0.0
+
+        for item in cases {
+            let sceneData = Data(item.json.utf8)
+            let rendered = try await renderer.render(sceneData, size: size, background: "paper")
+            let sceneVal = try JSONValue.decodeObject(from: sceneData)
+            try await host.waitUntilMounted(scene: sceneVal, tool: .arrange, selectedID: nil)
+            try await Task.sleep(for: .milliseconds(120))
+            let snapData = try await host.snapshotPNG(snapshotWidth: size.width)
+            let mad = try meanAbsoluteRGBDiff(pngA: rendered.pngData, pngB: snapData, width: Int(size.width), height: Int(size.height))
+            results.append((item.name, mad))
+            if mad > maxMAD { maxMAD = mad }
+            print(String(format: "PARITY %@: mad=%.3f / 255", item.name, mad))
+            precondition(mad < 2.0, "Parity MAD for \(item.name) was \(mad) >= 2.0")
+        }
+
+        await host.teardown()
+        window.contentView = nil
+        window.close()
+        await renderer.unloadAndTeardown()
+        return (maxMAD, results)
+    }
+
+    private static func meanAbsoluteRGBDiff(pngA: Data, pngB: Data, width: Int, height: Int) throws -> Double {
+        func rgbaBytes(from pngData: Data) throws -> [UInt8] {
+            guard let source = CGImageSourceCreateWithData(pngData as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+                throw SceneRendererError.imageDecodeFailed
+            }
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            guard let ctx = CGContext(
+                data: &bytes,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ) else {
+                throw SceneRendererError.imageDecodeFailed
+            }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return bytes
+        }
+
+        let a = try rgbaBytes(from: pngA)
+        let b = try rgbaBytes(from: pngB)
+        var sum: Int64 = 0
+        let count = width * height
+        for idx in 0..<count {
+            let base = idx * 4
+            sum += Int64(abs(Int(a[base]) - Int(b[base])))
+            sum += Int64(abs(Int(a[base + 1]) - Int(b[base + 1])))
+            sum += Int64(abs(Int(a[base + 2]) - Int(b[base + 2])))
+        }
+        return Double(sum) / Double(count * 3)
+    }
+
+    private static let parityMildredJSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.bedroom_small", "time": "night", "lights": "lamp_on" },
+      "cast": [
+        {
+          "id": "mildred",
+          "look": {
+            "age": 11, "sex": "female", "build": "average", "skin": "light",
+            "hair": { "style": "long_straight", "color": "red" },
+            "gray": "none", "glasses": "round", "beard": "none", "outfit": "tshirt_jeans", "lines": 0
+          },
+          "at": { "spot": "window_1", "side": "inside", "offset": [0, 0, 0.15] },
+          "facing": { "toward": "spot:window_1", "through": true },
+          "pose": "pose.lean_binoculars",
+          "hold": { "both": "prop.binoculars" }
+        }
+      ],
+      "props": [ { "id": "prop.crate", "at": { "spot": "yard_center" } } ],
+      "camera": { "shot": "wide", "from": { "behind": "mildred", "distance": 2.6, "height": "eye" }, "look_at": "mildred.head", "lens_mm": 28 }
+    }
+    """
+
+    private static let parityBedroomJSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.bedroom_small", "time": "night", "lights": "lamp_on" },
+      "cast": [
+        {
+          "id": "elder",
+          "look": { "age": 70, "sex": "male", "build": "average", "skin": "light", "hair": { "style": "short_cropped", "color": "silver" }, "gray": "full", "glasses": "round", "beard": "trimmed", "outfit": "cardigan", "lines": 4 },
+          "at": { "spot": "bed_1", "offset": [0, 0, 0] },
+          "facing": { "toward": "youth" },
+          "pose": "pose.sit_bed_edge",
+          "hold": { "both": "prop.journal_open" }
+        },
+        {
+          "id": "youth",
+          "look": { "age": 11, "sex": "female", "build": "average", "skin": "medium", "hair": { "style": "bob_bangs", "color": "chestnut" }, "gray": "none", "glasses": "none", "beard": "none", "outfit": "tshirt_jeans", "lines": 0 },
+          "at": { "spot": "tv_corner", "offset": [0, 0, 0] },
+          "facing": { "toward": "elder" },
+          "pose": "pose.hold_flashlight",
+          "hold": { "right": "prop.flashlight" }
+        }
+      ],
+      "props": [],
+      "shot_type": "medium",
+      "focus": "elder"
+    }
+    """
+
+    private static let parityLivingRoomJSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.living_room", "time": "night", "lights": "lamp_on" },
+      "cast": [
+        {
+          "id": "elder",
+          "look": { "age": 70, "sex": "male", "build": "average", "skin": "light", "hair": { "style": "short_cropped", "color": "silver" }, "gray": "full", "glasses": "round", "beard": "trimmed", "outfit": "cardigan", "lines": 4 },
+          "at": { "spot": "couch_1", "offset": [0, 0, 0] },
+          "facing": { "toward": "youth" },
+          "pose": "pose.sit_couch",
+          "hold": { "right": "prop.book_single" }
+        },
+        {
+          "id": "youth",
+          "look": { "age": 11, "sex": "female", "build": "average", "skin": "medium", "hair": { "style": "bob_bangs", "color": "chestnut" }, "gray": "none", "glasses": "none", "beard": "none", "outfit": "tshirt_jeans", "lines": 0 },
+          "at": { "spot": "armchair_1", "offset": [0, 0, 0] },
+          "facing": { "toward": "elder" },
+          "pose": "pose.sit_chair",
+          "hold": {}
+        }
+      ],
+      "props": [],
+      "shot_type": "wide",
+      "focus": "elder"
+    }
+    """
+
+    private static let parityConan02JSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.forest_trail", "time": "day", "lights": "daylight" },
+      "cast": [
+        {
+          "id": "conan",
+          "look": { "age": 15, "sex": "male", "build": "average", "skin": "dark", "hair": { "style": "short_textured", "color": "black" }, "glasses": "none", "beard": "none", "outfit": "pelts_tunic" },
+          "at": { "spot": "trail_mid", "offset": [0, 0, 0] },
+          "facing": { "toward": "pict_1" },
+          "pose": "pose.stand_arms_crossed",
+          "hold": {}
+        },
+        {
+          "id": "pict_1",
+          "look": { "age": 30, "sex": "male", "build": "average", "skin": "dark", "hair": { "style": "short_textured", "color": "brown" }, "glasses": "none", "beard": "full", "outfit": "pelts_tunic" },
+          "at": { "spot": "trail_mid", "offset": [-0.35, 0, 0] },
+          "facing": { "toward": "conan" },
+          "pose": "pose.hold_flashlight",
+          "hold": { "both": "prop.axe" }
+        },
+        {
+          "id": "pict_2",
+          "look": { "age": 32, "sex": "male", "build": "average", "skin": "dark", "hair": { "style": "short_textured", "color": "brown" }, "glasses": "none", "beard": "full", "outfit": "pelts_tunic" },
+          "at": { "spot": "trail_mid", "offset": [0.35, 0, 0] },
+          "facing": { "toward": "conan" },
+          "pose": "pose.hold_flashlight",
+          "hold": { "both": "prop.axe" }
+        }
+      ],
+      "props": [
+        { "id": "prop.tree_1_b_color1", "at": { "spot": "trail_mid" } },
+        { "id": "prop.tree_dead_large", "at": { "spot": "trail_mid" } }
+      ],
+      "camera": { "shot": "over the shoulder", "from": { "behind": "pict_1", "distance": 1.8, "height": "eye" }, "look_at": "conan.head", "lens_mm": 50 }
+    }
+    """
+
+    private static let parityBackYardJSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.back_yard", "time": "day", "lights": "daylight" },
+      "cast": [
+        {
+          "id": "elder",
+          "look": { "age": 70, "sex": "male", "build": "average", "skin": "light", "hair": { "style": "short_cropped", "color": "silver" }, "gray": "full", "glasses": "round", "beard": "trimmed", "outfit": "cardigan", "lines": 4 },
+          "at": { "spot": "porch_steps", "offset": [0, 0, 0] },
+          "facing": { "toward": "youth" },
+          "pose": "pose.sit_chair",
+          "hold": {}
+        },
+        {
+          "id": "youth",
+          "look": { "age": 11, "sex": "female", "build": "average", "skin": "medium", "hair": { "style": "bob_bangs", "color": "chestnut" }, "gray": "none", "glasses": "none", "beard": "none", "outfit": "tshirt_jeans", "lines": 0 },
+          "at": { "spot": "yard_center", "offset": [0, 0, 0] },
+          "facing": { "toward": "elder" },
+          "pose": "pose.stand_watching",
+          "hold": { "both": "prop.crate" }
+        }
+      ],
+      "props": [],
+      "shot_type": "wide",
+      "focus": "elder"
+    }
+    """
+
+    private static let parityKitchenJSON = """
+    {
+      "format": "scenesketch.scene/1",
+      "set": { "id": "set.kitchen", "time": "day", "lights": "overhead_on" },
+      "cast": [
+        {
+          "id": "elder",
+          "look": { "age": 70, "sex": "male", "build": "average", "skin": "light", "hair": { "style": "short_cropped", "color": "silver" }, "gray": "full", "glasses": "round", "beard": "trimmed", "outfit": "cardigan", "lines": 4 },
+          "at": { "spot": "chair_1", "offset": [0, 0, 0] },
+          "facing": { "toward": "youth" },
+          "pose": "pose.sit_chair",
+          "hold": { "right": "prop.cup_tea" }
+        },
+        {
+          "id": "youth",
+          "look": { "age": 11, "sex": "female", "build": "average", "skin": "medium", "hair": { "style": "bob_bangs", "color": "chestnut" }, "gray": "none", "glasses": "none", "beard": "none", "outfit": "tshirt_jeans", "lines": 0 },
+          "at": { "spot": "counter_1", "offset": [0, 0, 0] },
+          "facing": { "toward": "elder" },
+          "pose": "pose.stand_watching",
+          "hold": {}
+        }
+      ],
+      "props": [],
+      "shot_type": "medium",
+      "focus": "elder"
+    }
+    """
 
     @MainActor
     static func runEditorScreenshots(outDir: URL) async throws {
