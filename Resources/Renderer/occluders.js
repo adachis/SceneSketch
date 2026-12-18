@@ -519,9 +519,12 @@ export function resolveCameraAndHideOccluders({
     }
     obstacles = cameraObstacles(setGroup, props);
     const insideVehicle = isCar && camSpec.inside_vehicle;
-    const inCabinBounds = (point) => !insideVehicle ||
-      clampInsideRoom(point, setSpec, 0.12, true).distanceToSquared(point) < 1e-10;
-    const clear = clearCameraPosition(camera.position, target, camera, obstacles, inCabinBounds)
+    const closeToEye = shotLower === 'pov' || camSpec.side_intent === 'pov';
+    const requestedPosition = camera.position.clone();
+    const accepts = (point) =>
+      (!closeToEye || requestedPosition.distanceToSquared(point) <= 0.25) &&
+      (!insideVehicle || clampInsideRoom(point, setSpec, 0.12, true).distanceToSquared(point) < 1e-10);
+    const clear = clearCameraPosition(camera.position, target, camera, obstacles, accepts)
       || clearCameraPosition(camera.position, target, camera, obstacles);
     if (clear) {
       camera.position.copy(clear);

@@ -131,6 +131,12 @@ enum SceneLayoutRules {
                 return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
             }
         }
+        if names.count == 2 && matches(#"\b(?:pov|point of view)\b"#, text),
+           let subject = patterns.indices.first(where: {
+               matches(patterns[$0] + #"\s+(?:leans?|bends?|looks?) (?:over|toward|at|down at) us\b"#, text)
+           }) {
+            return .init(size: .pov, anchor: 1 - subject, target: subject, explicit: true)
+        }
         if matches(#"\breverse angle\b"#, text) {
             let shoulder = #"\b(?:over|behind) (?:his|her|their) shoulder\b"#
             for sentence in text.split(whereSeparator: { ".!?;".contains($0) }) {

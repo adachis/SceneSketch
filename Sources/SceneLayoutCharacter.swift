@@ -50,7 +50,7 @@ extension SceneLayout {
         })
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Stage the visible action.  Track who performs each action, including pronouns and relative clauses.  Keep unstated posture.  Walking and running use standing.  Choose an item still in hand or being passed.  After an exchange, choose what they take.  Exclude dropped items and other people’s items.  Face the person or place they look at, speak to, or approach.
+        Storyboard a single visible moment.  Attribute actions, pronouns, and relative clauses to the person performing them.  Keep each person's previous posture when their posture is unstated.  Use standing for walking and running.  Report what is in the character's hands at the end of the visible action, or what they are carrying or actively passing in that moment.  When they set one object down and take another, choose the object they take.  Objects nearby, set down, or carried by somebody else do not count.  Choose a specific target when someone looks at, addresses, or approaches it.
         Set: \(set.name)
         People: \(characters.map(\.name).joined(separator: ", "))
         Shot: \(String(action.prefix(1100)))
@@ -76,7 +76,10 @@ extension SceneLayout {
             let sitsUp = SceneLayoutRules.matches(SceneLayoutBlocking.sitsUp, localAction)
             let rises = SceneLayoutRules.matches(SceneLayoutBlocking.rises, localAction)
             let staysSeated = previousPose?.layoutPosture == .sitting && !rises
-            let namedSeat = SceneLayoutRules.matches(SceneLayoutBlocking.sits, localAction) &&
+            let tablePeer = SceneLayoutRules.matches(
+                #"\b(?:sits?|seated|sat)\b[^.!?]{0,90}\bacross (?:the table )?from\s+"# + SceneLayoutRules.namePattern(character.name, among: names),
+                lowerAction)
+            let namedSeat = tablePeer || SceneLayoutRules.matches(SceneLayoutBlocking.sits, localAction) &&
                 !SceneLayoutRules.matches(#"\b(?:beside|near|above) [^.]{0,40} who (?:sits?|sat)\b"#, localAction)
             let quietSeat = (namedSeat || staysSeated) && !SceneLayoutRules.matches(
                 #"\b(?:lean\w*|slump\w*|bed|floor|ground|wheel|driv\w*|read\w*|whittl\w*|sprawl\w*|slouch\w*)\b"#, localAction)
@@ -94,9 +97,11 @@ extension SceneLayout {
                 #"\b(?:hold\w*|carry\w*|carries|take\w*|grab\w*|grip\w*|giv\w*|offering|pass\w*|put\w*|lift\w*|rais\w*|lower\w*|drink\w*|us(?:e[sd]?|ing)|bring\w*|draw\w*|read\w*|play\w*|aim\w*|wield\w*|fight\w*|pick\w* up)\b"#, localAction)
             let uninvolved = characters.count >= 4 && !localAction.isEmpty &&
                 ownProps.isEmpty && !handAction && previousProps.isEmpty
-            let graspCue = #"\b(?:clasp\w*|clutch\w*|grasp\w*|grab\w*|grip\w*|seiz\w*) (?:both hands (?:tightly )?on )?(?:the |a |an |his |her |their )?"#
+            let graspCue = #"\b(?:clasp\w*|clutch\w*|grasp\w*|grab\w*|grip\w*|seiz\w*|hold(?:s|ing)?|carr(?:y|ies|ying)) (?:both hands (?:tightly )?on )?(?:the |a |an |his |her |their )?"#
             let explicitHold = localAction.range(of: graspCue, options: .regularExpression).flatMap { cue -> String? in
-                let handAction = String(localAction[cue.upperBound...].prefix { !".;,!?".contains($0) })
+                let objectPhrase = String(localAction[cue.upperBound...].prefix { !".;,!?".contains($0) })
+                let boundary = objectPhrase.range(of: #"\b(?:beside|near|next to|while|during)\b"#, options: .regularExpression)
+                let handAction = boundary.map { String(objectPhrase[..<$0.lowerBound]) } ?? objectPhrase
                 guard !SceneLayoutRules.matches(#"\b(?:lets? go|releas\w*|drops?|sets? [^.]* down)\b"#, localAction[cue.upperBound...].description)
                 else { return nil }
                 let grips = SceneLayoutRules.propCandidates(in: handAction, catalog: props)
