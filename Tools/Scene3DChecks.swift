@@ -2496,6 +2496,14 @@ extension Scene3DChecks {
         document.frames[0].storeRender(image: oldImage, prompt: "", seed: 1, source: document.frames[0],
                                       referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
         document.frames[0].approved = true
+        let fresh = try StoryboardDocument(data: document.encodedData())
+        try expect(fresh.currentImage(for: fresh.frames[0]) == oldImage && fresh.frames[0].approved,
+                   "A matching image fingerprint and approval must survive saving")
+        var legacy = document
+        legacy.frames[0].renderedSceneFingerprint = nil
+        let reopenedLegacy = try StoryboardDocument(data: legacy.encodedData())
+        try expect(reopenedLegacy.currentImage(for: reopenedLegacy.frames[0]) == nil && !reopenedLegacy.frames[0].approved,
+                   "A legacy 3D image without a fingerprint must be stale")
         let pending = OpenBoard(document)
         let id = document.frames[0].id
         DocumentEditing.setScene3D(edit, for: id, in: pending.binding, undoManager: nil)
@@ -2506,7 +2514,15 @@ extension Scene3DChecks {
             let mergedID = pending.document.mergeShots([id, other.id])
             try expect(mergedID == id, "Merge must keep the first shot")
         }
-        let board = OpenBoard(try StoryboardDocument(data: pending.document.encodedData()))
+        let reopened = try StoryboardDocument(data: pending.document.encodedData())
+        let stale = reopened.frames[0]
+        try expect(reopened.currentImage(for: stale) == nil && stale.renderedSceneFingerprint == scene.sceneFingerprint,
+                   "Saving and merging must preserve the old fingerprint and hide the stale image")
+        let board = OpenBoard(reopened)
+        var approving = board.document
+        approving.frames[0].approved = true
+        DocumentEditing.apply(approving, to: board.binding, undoManager: nil)
+        try expect(!board.document.frames[0].approved, "A stale image cannot be approved")
         let window = checkWindow(BoardEditor(document: board.binding, renderService: held))
         defer { window.contentView = nil; window.close() }
         do {
@@ -2517,6 +2533,18 @@ extension Scene3DChecks {
         }
         await gate.open()
         try await waitFor("pending preview to replace the stale image") { board.document.frames[0].image != oldImage }
+        let refreshed = board.document.frames[0]
+        try expect(refreshed.renderedSceneFingerprint == edit.sceneFingerprint && board.document.currentImage(for: refreshed) != nil,
+                   "The replacement image must use the edited scene's fingerprint")
+        var generated = board.document
+        generated.frames[0].storeRender(image: oldImage, prompt: "", seed: 2, source: stale, referenceIDs: [],
+                                        renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
+        generated = try StoryboardDocument(data: generated.encodedData())
+        let version = generated.frames[0].history.first
+        try expect(version?.renderedSceneFingerprint == edit.sceneFingerprint, "History lost its saved fingerprint")
+        generated.frames[0].selectVersion(refreshed.imageRevision)
+        try expect(generated.currentImage(for: generated.frames[0]) == refreshed.image,
+                   "Restoring a matching history version should make it current")
     }
 
     private actor ExportRenderProbe {
@@ -2548,6 +2576,37 @@ extension Scene3DChecks {
         try expect(pdf.contains("3D view unavailable") == !busy, "PDF placeholder did not match the render result")
         try expect(busy ? result.warning == nil : result.warning?.contains("First view") == true, "Export must identify the failed shot")
         try expect(calls == (busy ? 3 : 2), "Export did not retry busy or continue past a failed frame")
+        if busy {
+            let gate = AsyncGate()
+            let blocked = RenderService(before3DRender: {
+                await gate.wait()
+                throw RenderError.busy
+            })
+            let export = Task {
+                try await StoryboardExporter.renderedPDF(document: document, scenes: [document.scenes[0].id], options: options, service: blocked)
+            }
+            try await waitFor("the blocked export to try rendering") { await gate.entered }
+            await gate.open()
+            export.cancel()
+            do {
+                _ = try await export.value
+                throw RegressionFailure("The blocked export ignored cancellation")
+            } catch is CancellationError {}
+        } else {
+            let bundleProbe = ExportRenderProbe()
+            let bundleService = RenderService(before3DRender: { try await bundleProbe.beforeRender(busy: false) })
+            let scenes: Set<UUID> = [document.scenes[0].id]
+            let prepared = try await StoryboardExporter.renderMissing3DImages(document: document, scenes: scenes, service: bundleService)
+            try expect(prepared.warning?.contains("First view") == true && prepared.warning?.contains("Second view") == false,
+                       "The bundle should report only the failed shot")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try StoryboardExporter.bundle(document: prepared.document, scenes: scenes, to: folder, includeUnrendered: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let images = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "png" }
+            try expect(images.count == 2 && images.allSatisfy { CGImageSourceCreateWithURL($0 as CFURL, nil) != nil },
+                       "The bundle must include the rendered shot and a PNG placeholder")
+        }
     }
 
     private static func testPreviewEviction(scene: JSONValue) async throws {
