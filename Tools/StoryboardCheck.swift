@@ -19,6 +19,10 @@ struct StoryboardCheck {
         } else if mode == "editor3d-cases" {
             try await Scene3DChecks.runEditorCases()
             return
+        } else if mode == "stage2-swift-regression" {
+            do { try await Scene3DChecks.runSwiftRegression(args[1]) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
         } else if mode == "scene3d-screenshots" {
             guard args.count >= 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
             try Scene3DChecks.runScreenshots(outDir: URL(fileURLWithPath: args[1], isDirectory: true))

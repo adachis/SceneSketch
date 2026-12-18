@@ -4,8 +4,11 @@ import UniformTypeIdentifiers
 
 struct BoardEditor: View {
     @Binding private var storedDocument: StoryboardDocument
-    init(document: Binding<StoryboardDocument>, importDescription: ImportDescription = ImportDescription()) {
+    private let renderService: RenderService
+
+    init(document: Binding<StoryboardDocument>, importDescription: ImportDescription = ImportDescription(), renderService: RenderService = .shared) {
         _storedDocument = document
+        self.renderService = renderService
         _importDescription = State(initialValue: importDescription)
     }
     private var trackedDocument: Binding<StoryboardDocument> {
@@ -225,7 +228,8 @@ struct BoardEditor: View {
                             next.frames[i].updatePreviewImage(data)
                             storedDocument = next
                         }
-                    }
+                    },
+                    renderService: renderService
                 )
                 .id(document.frames[index].id)
             } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {

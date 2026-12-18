@@ -66,7 +66,7 @@ enum Scene3DChecks {
         try testSceneJSONRoundTripAndUndo()
         try testOldDocumentByteCompatibility()
         try await testCatalogSchemeHandler()
-        try testZipHashCheckAndExtract()
+        try await testZipHashCheckAndExtract()
         try await testRenderPathAndHistory()
         try testPreviewPreservationAndApproval()
         try testDuplicateIDsAndBlockingMessages()
@@ -298,7 +298,7 @@ enum Scene3DChecks {
         precondition(missing.statusCode == 404)
     }
 
-    private static func testZipHashCheckAndExtract() throws {
+    private static func testZipHashCheckAndExtract(checkAtomicReplacement: Bool = false) async throws {
         let fm = FileManager.default
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("scenesketch-zip-test-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
@@ -338,6 +338,32 @@ enum Scene3DChecks {
 
         try ModelInstaller.installVerifiedCatalogZip(at: validZip, expectedSHA256: expectedHash, into: destination)
         precondition(CatalogPaths.isInstalled(at: destination))
+        guard checkAtomicReplacement else { return }
+        try Data("old".utf8).write(to: destination.appendingPathComponent("index.json"))
+        let observer = Task.detached {
+            var samples = 0
+            var misses = 0
+            while !Task.isCancelled {
+                if !FileManager.default.fileExists(atPath: destination.path) { misses += 1 }
+                samples += 1
+            }
+            return (samples, misses)
+        }
+        do {
+            for _ in 0..<16 {
+                try ModelInstaller.installVerifiedCatalogZip(at: validZip, expectedSHA256: expectedHash, into: destination)
+            }
+        } catch {
+            observer.cancel()
+            throw error
+        }
+        observer.cancel()
+        let (samples, misses) = await observer.value
+        let installedIndex = try Data(contentsOf: destination.appendingPathComponent("index.json"))
+        let replacementIndex = try Data(contentsOf: sourceDir.appendingPathComponent("index.json"))
+        try expect(samples > 0 && misses == 0 && installedIndex == replacementIndex,
+                   "Catalog replacement exposed a missing destination in \(misses) of \(samples) observations")
+        print("PASS: catalog exchange never hid the destination (\(samples) observations)")
     }
 
     @MainActor
@@ -2330,5 +2356,324 @@ private final class MockURLSchemeTask: NSObject, WKURLSchemeTask {
 
     func didFailWithError(_ error: Error) {
         onComplete?()
+    }
+}
+
+@MainActor
+extension Scene3DChecks {
+    private struct RegressionFailure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    nonisolated private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        if !condition() { throw RegressionFailure(message) }
+    }
+
+    private static func waitFor(_ label: String, until condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { throw RegressionFailure("Timed out waiting for \(label)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private actor AsyncGate {
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        var entered: Bool { !waiters.isEmpty }
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            opened = true
+            for waiter in waiters { waiter.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    static func runSwiftRegression(_ name: String) async throws {
+        prepareApp()
+        let scene = try JSONValue.decodeObject(from: Data(parityMildredJSON.utf8))
+        let alternative = try JSONValue.decodeObject(from: Data(parityBedroomJSON.utf8))
+        switch name {
+        case "stale-preview": try await testBoardPreview(scene: scene, edit: alternative)
+        case "view-preview": try await testBoardPreview(scene: scene, edit: nil)
+        case "remove-cast": try await testSynchronousRemoval()
+        case "lowercase-ids": try testLowercaseCastIDs()
+        case "detached-event": try await testDetachedEvent(scene: scene, alternative: alternative)
+        case "catalog-exchange": try await testZipHashCheckAndExtract(checkAtomicReplacement: true)
+        case "catalog-mount": try await testCatalogMount(scene: scene)
+        case "cancel-catalog": try await testCatalogCancellation()
+        case "model-slot": try await testSingleModelSlot(scene: scene)
+        case "malformed-cast": try testMalformedCast()
+        default: throw RegressionFailure("Unknown regression: \(name)")
+        }
+        print("PASS: \(name)")
+    }
+
+    @Observable
+    @MainActor
+    final class OpenBoard {
+        var document: StoryboardDocument
+        var writes = 0
+        let file = NSDocument()
+        init(_ document: StoryboardDocument) { self.document = document }
+        var binding: Binding<StoryboardDocument> {
+            Binding(get: { self.document }, set: {
+                self.writes += 1
+                self.file.updateChangeCount(.changeDone)
+                self.document = $0
+            })
+        }
+    }
+
+    private final class CheckWindow: NSWindow {
+        var fixtureUndo: UndoManager?
+        override var undoManager: UndoManager? { fixtureUndo ?? super.undoManager }
+    }
+
+    private static func checkWindow<V: View>(_ view: V, undoManager: UndoManager? = nil) -> NSWindow {
+        let window = CheckWindow(contentRect: NSRect(x: -16000, y: -16000, width: 1100, height: 740),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.fixtureUndo = undoManager
+        let content = NSHostingView(rootView: view)
+        window.contentView = content
+        window.orderBack(nil)
+        content.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private static func changeEvent(frameID: UUID, scene: JSONValue) throws -> [String: Any] {
+        ["type": "change", "frameID": frameID.uuidString, "mountGeneration": 1, "kind": "camera",
+         "scene": String(decoding: try scene.encodedData(), as: UTF8.self)]
+    }
+
+    private static func testBoardPreview(scene: JSONValue, edit: JSONValue?) async throws {
+        let gate = AsyncGate()
+        let service = RenderService(before3DRender: { await gate.wait() })
+        var document = StoryboardDocument()
+        document.frames[0].scene3D = scene
+        let approvedImage = Data([1, 2, 3])
+        if edit != nil {
+            document.frames[0].storeRender(image: approvedImage, prompt: "", seed: 1,
+                                           source: document.frames[0], referenceIDs: [], renderKind: .scene3D)
+            document.frames[0].approved = true
+        }
+        let savedBytes = try document.encodedData()
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sketchboard")
+        try savedBytes.write(to: fixture)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let board = OpenBoard(try StoryboardDocument(data: Data(contentsOf: fixture)))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let window = checkWindow(BoardEditor(document: board.binding, renderService: service), undoManager: undo)
+        board.file.addWindowController(NSWindowController(window: window))
+        defer { window.contentView = nil; window.close() }
+        let id = document.frames[0].id
+        if let edit {
+            try await waitFor("board editor mount") {
+                guard let host = SceneEditorHost.activeHost(for: id) else { return false }
+                return (try? await host.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
+            }
+            undo.beginUndoGrouping()
+            try SceneEditorHost.activeHost(for: id)?.handleEditorEvent(changeEvent(frameID: id, scene: edit))
+            undo.endUndoGrouping()
+            try expect(board.document.frames[0].scene3D == edit, "Board did not apply the scene edit")
+        }
+        try await waitFor("board preview entering its render") { await gate.entered }
+        if edit != nil { undo.undo() }
+        await gate.open()
+        try await waitFor("board preview finishing") { !RuntimeActivity.shared.isRendering }
+        try await Task.sleep(for: .milliseconds(100))
+        if edit != nil {
+            try expect(board.document.frames[0].image == approvedImage && board.document.frames[0].approved,
+                       "A stale preview replaced the approved image restored by Undo")
+        } else {
+            let currentBytes = try board.document.encodedData()
+            try expect(currentBytes == savedBytes && board.writes == 0 && !undo.canUndo && !board.file.isDocumentEdited && !window.isDocumentEdited,
+                       "Viewing an image-less 3D shot changed its saved document")
+        }
+        await service.teardownSceneRenderer()
+    }
+
+    private static func testSynchronousRemoval() async throws {
+        let a = JSONValue.object(["id": .string("a")])
+        let b = JSONValue.object(["id": .string("b")])
+        let c = JSONValue.object(["id": .string("c")])
+        let scene = JSONValue.object(["cast": .array([a, b, c])])
+        var document = StoryboardDocument()
+        document.frames[0].scene3D = scene
+        let host = try SceneEditorHost(frameID: document.frames[0].id)
+        try await host.waitUntilMounted(scene: scene)
+        var current = document
+        let raw = Binding(get: { current }, set: { current = $0 })
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let binding = Binding(get: { current }, set: { DocumentEditing.apply($0, to: raw, undoManager: undo) })
+        let inspector = Scene3DInspector(document: binding, frameIndex: 0, selectedItemID: .constant(nil),
+                                         catalog: Scene3DCatalogStore.shared.current())
+        undo.beginUndoGrouping()
+        inspector.removeCastMember(at: 0, id: "a")
+        undo.endUndoGrouping()
+        let removedSynchronously = current.frames[0].scene3D?.objectValue?["cast"]?.arrayValue == [b, c]
+        if removedSynchronously { undo.undo() }
+        let restored = current == document
+        if removedSynchronously { undo.redo() }
+        let movedB = JSONValue.object(["id": .string("b"), "at": .object(["position": .array([.int(2), .int(0), .int(1)])])])
+        undo.beginUndoGrouping()
+        current.frames[0].scene3D = .object(["cast": .array([movedB, c])])
+        inspector.removeCastMember(at: 1, id: "c")
+        undo.endUndoGrouping()
+        try await Task.sleep(for: .milliseconds(150))
+        await host.teardown()
+        try expect(removedSynchronously && restored && current.frames[0].scene3D?.objectValue?["cast"]?.arrayValue == [movedB],
+                   "Inspector removal must be one synchronous Undo step and preserve later movement and deletion")
+    }
+
+    private static func testLowercaseCastIDs() throws {
+        let source = StoryEntity(id: UUID(uuidString: "a101a101-a101-a101-a101-a101a101a101")!, kind: .character, name: "Source")
+        let target = StoryEntity(id: UUID(uuidString: "b202b202-b202-b202-b202-b202b202b202")!, kind: .character, name: "Target")
+        let raw = source.id.uuidString.lowercased()
+        let lowTarget = target.id.uuidString.lowercased()
+        let scene = try JSONValue.decodeObject(from: Data("""
+        {"cast":[{"id":"\(raw)","hold":{"owner":"\(raw)"}},{"id":"\(lowTarget)","facing":{"toward":"\(raw).head"}}],
+         "camera":{"from":{"left":"\(raw)"},"look_at":"\(raw).head"}}
+        """.utf8))
+        var document = StoryboardDocument()
+        document.entities = [source, target]
+        let id = document.frames[0].id
+        let binding = Binding(get: { document }, set: { document = $0 })
+        DocumentEditing.setScene3D(scene, for: id, in: binding, undoManager: nil)
+        let text = String(decoding: try document.frames[0].scene3D!.encodedData(), as: UTF8.self)
+        try expect(!text.contains(raw) && !text.contains(lowTarget) && text.components(separatedBy: source.id.uuidString).count == 6,
+                   "Attach must canonicalize lowercase cast IDs and their references")
+        var deleted = document
+        deleted.removeEntity(source.id)
+        let deletedText = String(decoding: try deleted.frames[0].scene3D!.encodedData(), as: UTF8.self)
+        try expect(!deletedText.contains(source.id.uuidString) && deletedText.contains("person.head"),
+                   "Delete must detach and remap lowercase cast references")
+        document.mergeEntity(source.id, into: target.id)
+        let mergedText = String(decoding: try document.frames[0].scene3D!.encodedData(), as: UTF8.self)
+        try expect(!mergedText.contains(source.id.uuidString) && document.frames[0].scene3D?.objectValue?["cast"]?.arrayValue?.count == 1,
+                   "Merge must keep only the canonical target cast member")
+    }
+
+    private static func testDetachedEvent(scene: JSONValue, alternative: JSONValue) async throws {
+        let host = try SceneEditorHost()
+        try await host.waitUntilMounted(scene: scene)
+        let payload = try changeEvent(frameID: host.currentFrameID, scene: alternative)
+        var callbacks = 0
+        host.onChange = { _, _ in callbacks += 1 }
+        host.handleEditorEvent(payload)
+        try expect(callbacks == 1, "The mounted host did not accept the control event")
+        let coordinator = SceneEditorWebView.Coordinator()
+        coordinator.host = host
+        SceneEditorWebView.dismantleNSView(host.webView, coordinator: coordinator)
+        host.handleEditorEvent(payload)
+        try expect(callbacks == 1 && host.onChange == nil, "A detached host still accepted an editor event")
+        await host.teardown()
+    }
+
+    private static func testCatalogMount(scene: JSONValue) async throws {
+        let service = RenderService()
+        let gate = AsyncGate()
+        let change = Task { try await service.performCatalogChange { await gate.wait() } }
+        try await waitFor("catalog mutation") { await gate.entered }
+        let host = try SceneEditorHost()
+        host.update(scene: scene, tool: .arrange, selectedID: nil, suspended: false)
+        try? await waitFor("premature catalog mount") { host.hasLiveWebGLResources }
+        let mountedDuringChange = host.hasLiveWebGLResources
+        await gate.open()
+        try await change.value
+        try await waitFor("editor resuming after catalog change") { host.hasLiveWebGLResources }
+        await host.teardown()
+        try expect(!mountedDuringChange, "A new editor loaded the catalog during mutation")
+    }
+
+    private static func testCatalogCancellation() async throws {
+        let service = RenderService()
+        let gate = AsyncGate()
+        let running = Task { try await service.withForegroundModel(clearMLXCache: false) { await gate.wait() } }
+        try await waitFor("occupied model slot") { await gate.entered }
+        let mutation = AsyncGate()
+        let waiting = Task { try await service.performCatalogChange { await mutation.wait() } }
+        try await Task.sleep(for: .milliseconds(75))
+        waiting.cancel()
+        do {
+            try await waiting.value
+            throw RegressionFailure("Canceled catalog waiter succeeded")
+        } catch is CancellationError {}
+        await gate.open()
+        try await running.value
+        let mutated = await mutation.entered
+        try expect(!mutated, "Canceled catalog waiter ran its mutation")
+        try await service.performCatalogChange {}
+    }
+
+    private static func testMalformedCast() throws {
+        let scene = try JSONValue.decodeObject(from: Data("""
+        {"cast":[{"id":"a"},[],null,3,"str",{"id":"b"}],"props":[[],null,2,"prop",{"id":"p"}]}
+        """.utf8))
+        let result = Scene3DHelper.removeCastMember("a", from: scene)
+        try expect(result == .object(["cast": .array([.object(["id": .string("b")])]),
+                                      "props": .array([.object(["id": .string("p")])])]),
+                   "Cast removal must discard non-object cast and prop entries")
+    }
+
+    private actor ModelIntervals: ShotEnrichmentSession {
+        struct Interval { let name: String; let start: ContinuousClock.Instant; let end: ContinuousClock.Instant }
+        nonisolated let choice = EnrichmentModelChoice.qwen3_4B(URL(fileURLWithPath: "/"))
+        let shot = AsyncGate()
+        var intervals: [Interval] = []
+        func unload() async {}
+        func enrichShot(contextPack: String, entities: [StoryEntity]) async throws -> DescribedShot {
+            let start = ContinuousClock.now
+            await shot.wait()
+            intervals.append(Interval(name: "shot", start: start, end: .now))
+            return .init(linkedDescription: "Enriched shot.", plainDescription: "Enriched shot.", inFrameTokens: [], usedFallback: false)
+        }
+        func judgeLocation(name: String, description: String) async throws -> Bool {
+            let start = ContinuousClock.now
+            try await Task.sleep(for: .milliseconds(40))
+            intervals.append(Interval(name: "location", start: start, end: .now))
+            return true
+        }
+        func preview() async throws {
+            let start = ContinuousClock.now
+            try await Task.sleep(for: .milliseconds(40))
+            intervals.append(Interval(name: "preview", start: start, end: .now))
+        }
+    }
+
+    private static func testSingleModelSlot(scene: JSONValue) async throws {
+        let probe = ModelIntervals()
+        let service = RenderService(loadEnrichment: { _ in probe }, before3DRender: { try await probe.preview() })
+        let location = StoryEntity(kind: .location, name: "ROOM", description: "The room is lined with windows.")
+        let twoWindowsScene = StoryScene(title: "INT. ROOM - DAY", locationID: location.id)
+        let frame = StoryboardFrame(title: "Traveler", description: "A traveler waits.", sceneID: twoWindowsScene.id)
+        let draft = ScreenplayDraft(title: "Model slot", entities: [location], scenes: [twoWindowsScene],
+                                   frames: [frame], warnings: [])
+        let enrichment = Task {
+            try await service.enrich(draft: draft, progress: { _, _, _ in }, onShot: { _, _ in true })
+        }
+        try await waitFor("enrichment model call") { await probe.shot.entered }
+        let filtering = Task {
+            var filterDraft = draft
+            await service.filterLocationDescriptions(in: &filterDraft)
+        }
+        let preview = Task { try await service.render3DPreview(scene3D: scene) }
+        try await Task.sleep(for: .milliseconds(200))
+        await probe.shot.open()
+        _ = try await enrichment.value
+        await filtering.value
+        _ = try await preview.value
+        await service.teardownSceneRenderer()
+        let intervals = await probe.intervals.sorted { $0.start < $1.start }
+        try expect(Set(intervals.map(\.name)) == ["shot", "location", "preview"], "All three model jobs must run: \(intervals.map(\.name))")
+        try expect(zip(intervals, intervals.dropFirst()).allSatisfy { $0.end <= $1.start },
+                   "Model calls overlapped: \(intervals.map(\.name))")
     }
 }

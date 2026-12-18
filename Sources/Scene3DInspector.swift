@@ -631,7 +631,7 @@ struct Scene3DInspector: View {
         selectedItemID = idStr
     }
 
-    private func removeCastMember(at index: Int, id: String) {
+    func removeCastMember(at index: Int, id: String) {
         guard let currentScene = frame.scene3D else { return }
         let targetFrameID = frame.id
         if selectedItemID == id {

@@ -15,6 +15,9 @@ final class Scene3DPreviewScheduler {
     private var workerToken = UUID()
     private var lastRenderTime: ContinuousClock.Instant?
     private let clock = ContinuousClock()
+    private let renderService: RenderService
+
+    init(renderService: RenderService = .shared) { self.renderService = renderService }
 
     func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (UUID, Data) -> Void) {
         pending[frameID] = resolvedScene
@@ -44,7 +47,7 @@ final class Scene3DPreviewScheduler {
                     continue
                 }
                 do {
-                    let png = try await RenderService.shared.render3DPreview(scene3D: nextScene)
+                    let png = try await self.renderService.render3DPreview(scene3D: nextScene)
                     self.lastRenderTime = self.clock.now
                     if !Task.isCancelled {
                         onImage(nextID, png)
@@ -73,6 +76,7 @@ struct FrameEditor: View {
     let generate: () -> Void
     var onPreviewImage: @MainActor (UUID, Data) -> Void = { _, _ in }
     var catalogInstalledOverride: Bool? = nil
+    var renderService: RenderService = .shared
 
     @State private var insertion: UUID?
     @State private var showReferences = false
@@ -86,7 +90,7 @@ struct FrameEditor: View {
     @State private var diagnostics: Scene3DDiagnostics?
     @State private var models = ModelManager.shared
     @State private var activity = RuntimeActivity.shared
-    @State private var previewScheduler = Scene3DPreviewScheduler()
+    @State private var previewScheduler: Scene3DPreviewScheduler?
     @State private var observedFrameID: UUID?
     @State private var observedSceneKey: String?
     @State private var observedLooksKey: String?
@@ -250,16 +254,17 @@ struct FrameEditor: View {
                 .disabled(busy)
             }
             .onAppear {
+                if previewScheduler == nil { previewScheduler = Scene3DPreviewScheduler(renderService: renderService) }
                 observedFrameID = frameID
                 observedSceneKey = resolvedSceneKey
                 observedLooksKey = looksKey
                 observedLooks = document.characterLooks
                 if catalogReady, frame.image == nil, let resolvedScene {
-                    previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
+                    previewScheduler?.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
                 }
             }
             .onDisappear {
-                previewScheduler.cancelAll()
+                previewScheduler?.cancelAll()
             }
             .onChange(of: frameID) { _, newID in
                 observedFrameID = newID
@@ -272,7 +277,7 @@ struct FrameEditor: View {
                 if catalogReady, let idx = document.frames.firstIndex(where: { $0.id == newID }),
                    document.frames[idx].image == nil,
                    let resolved = document.resolvedScene3D(for: document.frames[idx]) {
-                    previewScheduler.schedule(frameID: newID, resolvedScene: resolved, onImage: onPreviewImage)
+                    previewScheduler?.schedule(frameID: newID, resolvedScene: resolved, onImage: onPreviewImage)
                 }
             }
             .onChange(of: resolvedSceneKey) { _, newKey in
@@ -280,7 +285,7 @@ struct FrameEditor: View {
                 if observedSceneKey != newKey, let newKey, let resolvedScene {
                     observedSceneKey = newKey
                     if catalogReady, document.frames[index].canAccept3DPreview {
-                        previewScheduler.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
+                        previewScheduler?.schedule(frameID: frameID, resolvedScene: resolvedScene, onImage: onPreviewImage)
                     }
                 } else {
                     observedSceneKey = newKey
@@ -301,7 +306,7 @@ struct FrameEditor: View {
                 )
                 for other in affected {
                     if let resolved = document.resolvedScene3D(for: other) {
-                        previewScheduler.schedule(frameID: other.id, resolvedScene: resolved, onImage: onPreviewImage)
+                        previewScheduler?.schedule(frameID: other.id, resolvedScene: resolved, onImage: onPreviewImage)
                     }
                 }
             }
