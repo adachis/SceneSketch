@@ -101,6 +101,13 @@ struct LayoutPromptContext: Equatable, Sendable {
     Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  Someone who lowers or raises a prop still holds it.  A released object is absent from the hands after it has been put down or passed.  When depicting the decisive moment of a throw, include the object as it leaves the hands.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
     """
     static let blockingRules = "Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  A pronoun in the POV heading identifies the viewer.  Choose the performer or object visible to that viewer as the camera subject.  Use an interior view for indoor action."
+
+    static let promptRules = """
+    Set: match the location's main use.  Use specialized sets for their intended activity.  Substitute spacious rooms for unavailable interiors, and respect the period outdoors.
+    Actor: stage the named actor at the decisive visible moment.  Use the actor's own action first, and the shot to resolve pronouns.  An observer can stay and face someone leaving.  Turns and looks do not move the actor.  Keep the previous mark unless they travel on the set.  Driving stays in the seat.  Following means traveling behind a companion, approaching means traveling toward a person or place, and fleeing means escaping danger.  Show props still held, being given or explicitly accepted, or leaving the hand in a throw.  Omit props already released.  Match the pose to the posture and action.
+    Blocking: keep a continuing position.  Frame involved actors unless a tight insert or viewpoint is specified.  Over-shoulder foregrounds the observer.  Explicit POV uses the off-camera viewer's eyes and frames what they see.  Use an interior view for indoor action.
+    """
+
 }
 
 enum SceneLayoutError: Error {
@@ -488,21 +495,23 @@ struct SceneLayout: Sendable {
                 relation = ["none"]
             }
             let label = "\(code) (\(character.name))"
-            castContext.append("\(label): \(String(character.description.prefix(90))); \(decision.posture.rawValue), \(movements[index].rawValue), faces \(decision.facing)" +
-                (canKeep ? "; previous spot: " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
-                (localAction == action ? "" : "; relevant action: " + String(localAction.prefix(170))))
-            var destinationSlot = LayoutSlot("\(label) moving toward", motionOptions)
-            if let destination {
-                destinationSlot.labels[destination] = Scene3DHelper.humanLabel(destination) + " (matches a direction stated for this actor)"
-            }
+            castContext.append("\(label): \(decision.posture.rawValue), \(movements[index].rawValue), faces \(decision.facing)" +
+                (canKeep ? "; prior " + (priorAt?["spot"]?.stringValue ?? "on set") : "") +
+                (localAction.isEmpty || localAction == action ? "" : "; " + String(localAction.prefix(140))))
+            var destinationSlot = LayoutSlot("\(code) destination" + (destination.map { " (stated: " + $0 + ")" } ?? ""), motionOptions)
+            destinationSlot.sharedMenu = "Marks"
+            var spotSlot = LayoutSlot("\(label) spot (keep when unchanged)", spotOptions)
+            spotSlot.sharedMenu = "Marks"
             slots += [
-                LayoutSlot("\(label) spot (keep when unchanged)", spotOptions),
+                spotSlot,
                 destinationSlot,
                 LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation),
             ]
         }
         for propID in staticCandidates {
-            slots.append(LayoutSlot("place \(propID) on set (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs))
+            var propSlot = LayoutSlot("Place \(propID) (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs)
+            propSlot.sharedMenu = "Marks"
+            slots.append(propSlot)
         }
 
         let lowered = action.lowercased()

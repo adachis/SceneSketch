@@ -86,11 +86,10 @@ extension SceneLayout {
                     NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
             }.map { facingMarks[$0.offset] }
             let facingHint = peerGaze ?? possibleAim
-            let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
+            let gazeNote = facingHint.map { "Possible final gaze: \($0)." } ?? ""
             let priorContext = """
             Actor: \(label).
-            Actor's relevant action: \(String(activity.prefix(420))).
-            Previous posture: \(previousStance). Previous pose: \(previousPose?.displayName ?? "unknown"). Previous mark: \(previousMark). Previous prop: \(holding.isEmpty ? "nothing" : holding).
+            \(activity.isEmpty || activity == lowerAction ? "" : "Actor action: " + String(activity.prefix(420)) + "\n")Prior: \(previousStance), \(previousPose?.displayName ?? "unknown"), mark \(previousMark), holding \(holding.isEmpty ? "nothing" : holding).
             \(postureNote) \(gazeNote)
             """
 
@@ -98,11 +97,11 @@ extension SceneLayout {
                 (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue))
             posture.sharedMenu = "Posture"
             posture.labels = [
-                "standing": "upright on feet, including walking and running",
-                "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
-                "lying": "reclined or lying down",
-                "kneeling": "one or both knees on the ground",
-                "crouching": "squatting low on feet",
+                "standing": "upright on feet",
+                "sitting": "seated",
+                "lying": "lying down",
+                "kneeling": "on knees",
+                "crouching": "squatting",
             ]
             let localProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props).map(\.id)
             var seenProps = Set<String>()
@@ -152,8 +151,8 @@ extension SceneLayout {
             var facing = LayoutSlot("Whom or what does \(label) face?", facingOptions)
             facing.sharedMenu = "Facing"
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
-            facing.labels["camera"] = "forward with no specific target"
-            facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
+            facing.labels["camera"] = "forward, no target"
+            facing.labels["away_from_camera"] = "away from viewer, no target"
             for opening in unmarkedOpenings {
                 facing.labels["opening:" + opening.id] = Scene3DHelper.humanLabel(opening.id)
             }
@@ -187,14 +186,14 @@ extension SceneLayout {
             var movement = LayoutSlot("How does \(label) travel in this shot?", possibleMovement.map(\.rawValue))
             movement.sharedMenu = "Travel"
             movement.labels = [
-                "staying": "same location, including sitting, standing up, gestures, turns, and riding or driving",
-                "arriving": "physically enters this location",
-                "leaving": "physically leaves the scene or is going out of sight",
-                "approaching": "physically walks or runs toward a place or another person in the scene",
-                "withdrawing": "physically moves away from someone while remaining in the scene",
-                "following": "keeps moving behind a person, including trailing or lagging behind them",
-                "passing": "moves ahead of another person or leads them in the same direction",
-                "fleeing": "runs away from danger or pursuit",
+                "staying": "same mark, including riding",
+                "arriving": "enters the location",
+                "leaving": "leaves the scene or sight",
+                "approaching": "moves toward person or place",
+                "withdrawing": "moves away within scene",
+                "following": "travels behind a person",
+                "passing": "travels ahead or leads",
+                "fleeing": "escapes danger or pursuit",
             ]
             let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
                 follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""
