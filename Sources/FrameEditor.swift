@@ -1,10 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum FrameViewMode: String, CaseIterable, Identifiable {
+enum FrameViewMode: String, CaseIterable, Identifiable {
     case scene3D = "3D"
     case image = "Image"
     var id: String { rawValue }
+}
+
+extension EnvironmentValues {
+    @Entry var initialFrameViewMode: FrameViewMode = .image
 }
 
 struct Scene3DPreviewKey: Equatable {
@@ -161,12 +165,13 @@ struct FrameEditor: View {
     @State private var message = ""
     @State private var removing: UUID?
 
-    @State private var viewMode: FrameViewMode = .scene3D
+    @State private var viewMode: FrameViewMode = .image
     @State private var tool: SceneEditorTool = .arrange
     @State private var selectedItemID: String?
     @State private var diagnostics: Scene3DDiagnostics?
     @State private var models = ModelManager.shared
     @State private var activity = RuntimeActivity.shared
+    @Environment(\.initialFrameViewMode) private var initialViewMode
     private var index: Int? { document.frames.firstIndex { $0.id == frameID } }
     private var context: StoryContext? { index.flatMap { try? StoryContext(frame: document.frames[$0], document: document) } }
 
@@ -320,13 +325,11 @@ struct FrameEditor: View {
                 .frame(minWidth: 310, idealWidth: 350, maxWidth: 400)
                 .disabled(busy)
             }
-            .onAppear {
-                if frame.renderedKind == .drawOver || frame.renderedKind == .pencil { viewMode = .image }
-            }
+            .onAppear { viewMode = initialViewMode }
             .onChange(of: frameID) {
                 selectedItemID = nil
                 diagnostics = nil
-                viewMode = .scene3D
+                viewMode = initialViewMode
             }
             .sheet(isPresented: $showHistory) { RenderHistoryView(document: $document, frameID: frameID) }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in

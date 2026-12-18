@@ -2325,7 +2325,10 @@ enum Scene3DChecks {
     }
 
     @MainActor
-    static func renderHostedImage<V: View>(_ content: V, size: CGSize, to url: URL) async throws {
+    static func renderHostedImage<V: View>(
+        _ content: V, size: CGSize, to url: URL,
+        beforeCapture: (() async throws -> Void)? = nil, sceneFrameID: UUID? = nil
+    ) async throws {
         let hostView = NSHostingView(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(origin: CGPoint(x: -16000, y: -16000), size: size),
@@ -2335,24 +2338,41 @@ enum Scene3DChecks {
         )
         window.isReleasedWhenClosed = false
         window.contentView = hostView
+        defer { window.contentView = nil; window.close() }
         hostView.frame = NSRect(origin: .zero, size: size)
+        if beforeCapture != nil || sceneFrameID != nil { window.orderBack(nil) }
         hostView.layoutSubtreeIfNeeded()
+        try await beforeCapture?()
+        var sceneSnapshot: (image: NSImage, bounds: NSRect)?
+        if let sceneFrameID {
+            try await waitFor("3D editor screenshot") {
+                guard let host = SceneEditorHost.activeHost(for: sceneFrameID) else { return false }
+                return (try? await host.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
+            }
+            if let editor = SceneEditorHost.activeHost(for: sceneFrameID) {
+                let data = try await editor.snapshotPNG()
+                if let image = NSImage(data: data) {
+                    sceneSnapshot = (image, editor.webView.convert(editor.webView.bounds, to: hostView))
+                }
+            }
+            guard sceneSnapshot != nil else { throw RegressionFailure("The 3D editor screenshot is missing its canvas") }
+        }
         try await Task.sleep(for: .milliseconds(120))
         hostView.layoutSubtreeIfNeeded()
         guard let rep = hostView.bitmapImageRepForCachingDisplay(in: hostView.bounds) else {
-            window.contentView = nil
-            window.close()
             throw CocoaError(.coderInvalidValue)
         }
         hostView.cacheDisplay(in: hostView.bounds, to: rep)
+        if let sceneSnapshot, let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            sceneSnapshot.image.draw(in: sceneSnapshot.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         guard let png = rep.representation(using: .png, properties: [:]) else {
-            window.contentView = nil
-            window.close()
             throw CocoaError(.coderInvalidValue)
         }
         try png.write(to: url, options: .atomic)
-        window.contentView = nil
-        window.close()
     }
 }
 
@@ -2725,7 +2745,7 @@ extension Scene3DChecks {
         let service = RenderService(before3DRender: { await gate.wait() })
         var document = StoryboardDocument()
         document.frames[0].scene3D = scene
-        let approvedImage = Data([1, 2, 3])
+        let approvedImage = edit == nil ? Data() : try await RenderService.shared.render3DPreview(scene3D: scene)
         if edit != nil {
             document.frames[0].storeRender(image: approvedImage, prompt: "", seed: 1,
                                            source: document.frames[0], referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
@@ -2738,7 +2758,11 @@ extension Scene3DChecks {
         let board = OpenBoard(try StoryboardDocument(data: Data(contentsOf: fixture)))
         let undo = UndoManager()
         undo.groupsByEvent = false
-        let window = checkWindow(BoardEditor(document: board.binding, renderService: service), undoManager: undo)
+        let window = checkWindow(
+            BoardEditor(document: board.binding, renderService: service)
+                .environment(\.initialFrameViewMode, edit == nil ? .image : .scene3D),
+            undoManager: undo
+        )
         board.file.addWindowController(NSWindowController(window: window))
         defer { window.contentView = nil; window.close() }
         let id = document.frames[0].id

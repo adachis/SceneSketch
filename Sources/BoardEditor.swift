@@ -266,7 +266,8 @@ struct BoardEditor: View {
     }
 
     private func cachedPreview(for frame: StoryboardFrame) -> Data? {
-        guard storedDocument.currentImage(for: frame) == nil, let scene = storedDocument.resolvedScene3D(for: frame),
+        guard frame.renderedKind == .scene3D || storedDocument.currentImage(for: frame) == nil,
+              let scene = storedDocument.resolvedScene3D(for: frame),
               let key = Scene3DPreviewKey(frameID: frame.id, scene: scene) else { return nil }
         return previews.image(for: key)
     }
