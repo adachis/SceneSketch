@@ -444,8 +444,8 @@ function recoverActionVisibility({
       for (const dy of heights) {
         let position = pivot.clone().addScaledVector(offset.clone().applyAxisAngle(WORLD_UP, azimuth * DEG2RAD), scale);
         position.y = initial.position.y + dy;
-        position = clampInsideRoom(position, room, isCar ? 0.13 : 0.22, isCar);
-        if (background && !isBehindForeground(position, viewPoint(foreground), viewPoint(background))) continue;
+        position = clampInsideRoom(position, room, isCar ? 0.13 : foreground ? 0.08 : 0.22, isCar);
+        if (background && !isBehindForeground(position, viewPoint(foreground), viewPoint(background), foreground.yaw)) continue;
         if (anchor) {
           const yaw = (anchor.yaw || 0) * DEG2RAD;
           const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
@@ -555,9 +555,9 @@ export function resolveCameraAndHideOccluders({
           if (camSpec?.inside_vehicle && isCar) {
             candPos = clampInsideRoom(candPos, setSpec, 0.12, true);
           } else if (!isCar && setSpec?.interior) {
-            candPos = clampInsideRoom(candPos, setSpec, 0.28);
+            candPos = clampInsideRoom(candPos, setSpec, foreground ? 0.08 : 0.28);
           }
-          if (background && !isBehindForeground(candPos, foreground.headWorld, background.headWorld)) continue;
+          if (background && !isBehindForeground(candPos, foreground.headWorld, background.headWorld, foreground.yaw)) continue;
           if (camSpec?.frame_action && !setSpec?.interior) {
             candPos = clampInsideRoom(candPos, { ...setSpec, interior: true }, 0.06);
           }

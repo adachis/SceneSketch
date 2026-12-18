@@ -81,7 +81,7 @@ globalThis.Worker = class WorkerShim {
 await import('../detmath.js');
 const THREE = await import('../vendor/three/build/three.module.js');
 const { CatalogStore } = await import('../catalog.js');
-const { resolveCamera, resolveCameraSpec } = await import('../cameraResolver.js');
+const { isBehindForeground, resolveCamera, resolveCameraSpec } = await import('../cameraResolver.js');
 const { resolveCastSelection } = await import('../castBuilder.js');
 const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js');
 const { removeCastMember } = await import('../editor.js');
@@ -123,6 +123,10 @@ const { SceneSketchRenderer } = await import('../renderer.js');
     const point = person.headWorld.clone().project(camera);
     assert.ok(Math.abs(point.x) < 1 && Math.abs(point.y) < 1 && Math.abs(point.z) < 1);
   }
+  const foreground = new THREE.Vector3(0, 1.5, -1.7);
+  const background = new THREE.Vector3(0, 1.5, -0.4);
+  assert.equal(isBehindForeground(new THREE.Vector3(0.8, 1.5, -1.9), foreground, background, 180), true);
+  assert.equal(isBehindForeground(new THREE.Vector3(0.8, 1.5, -1.9), foreground, background, -90), false);
   console.log('PASS: generated marks, eye position, named opening aim, and action framing');
 }
 

@@ -900,11 +900,15 @@ function boxOverlapRatio(a, b) {
   return iArea / Math.max(1e-6, Math.min(areaA, areaB));
 }
 
-export function isBehindForeground(camera, foreground, background) {
+export function isBehindForeground(camera, foreground, background, foregroundYaw) {
   const toward = background.clone().sub(foreground).setY(0).normalize();
   const from = camera.clone().sub(foreground).setY(0);
-  return from.length() <= 3.2 && from.normalize().dot(toward) < -0.05
-    && camera.distanceTo(foreground) + 0.1 < camera.distanceTo(background);
+  if (from.length() > 3.2 || camera.distanceTo(foreground) + 0.1 >= camera.distanceTo(background)) return false;
+  from.normalize();
+  if (from.dot(toward) >= -0.05) return false;
+  if (!Number.isFinite(foregroundYaw)) return true;
+  const yaw = foregroundYaw * DEG2RAD;
+  return from.dot(new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw))) < -0.03;
 }
 
 function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspect, allCast = [], exactSide = false }) {
@@ -957,10 +961,10 @@ function solveOverTheShoulder({ fgEntry, bgEntry, camY, baseLens, setSpec, aspec
             let candPos = fgHead.clone().addScaledVector(dirBehind, dist);
             candPos.y = testCamY;
             if (!isCar && setSpec?.interior) {
-              candPos = clampInsideRoom(candPos, setSpec, 0.28);
+              candPos = clampInsideRoom(candPos, setSpec, exactSide ? 0.08 : 0.28);
             }
             if (gridPos(candPos.distanceTo(fgHead)) < gridPos(0.60)) continue;
-            if (exactSide && !isBehindForeground(candPos, fgHead, bgHead)) continue;
+            if (exactSide && !isBehindForeground(candPos, fgHead, bgHead, fgEntry.yaw)) continue;
 
             const camToBg = bgHead.clone().sub(candPos);
             camToBg.y = 0;
@@ -1148,7 +1152,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
   const throughAnchor = frameAction && fgBehindId && castMap.get(fgBehindId)?.spec?.facing?.through
     ? castMap.get(fgBehindId) : null;
   const respectsSide = (candidate) => {
-    if (otsBackground) return isBehindForeground(candidate, otsForeground.headWorld, otsBackground.headWorld);
+    if (otsBackground) return isBehindForeground(candidate, otsForeground.headWorld, otsBackground.headWorld, otsForeground.yaw);
     if (!throughAnchor) return true;
     const yaw = (throughAnchor.yaw ?? throughAnchor.baseYaw ?? 0) * DEG2RAD;
     const toward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
@@ -1256,7 +1260,7 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
                 candPos.y = THREE.MathUtils.clamp(candPos.y, 0.72, 1.25);
                 candPos.z = THREE.MathUtils.clamp(candPos.z, -0.78, 1.28);
               } else if (setSpec?.interior) {
-                candPos = clampInsideRoom(candPos, setSpec, 0.28);
+                candPos = clampInsideRoom(candPos, setSpec, otsForeground ? 0.08 : 0.28);
                 if (setSpec.id === 'set.bar' && gridPos(candPos.z) < gridPos(-2.05)) continue;
               }
 
@@ -1592,7 +1596,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
 
   if (!isPinned && applyFramingFixes && setSpec?.interior && setSpec.id !== 'set.car_interior' && !Array.isArray(from.position)) {
     const preClamp = position.clone();
-    position = clampInsideRoom(position, setSpec, 0.28);
+    position = clampInsideRoom(position, setSpec, spec.side_intent === 'over_shoulder' ? 0.08 : 0.28);
     const clampAmt = preClamp.distanceTo(position);
     if (dirKey && anchorSubject && shotLower !== 'over the shoulder' && shotLower !== 'pov') {
       const baseDist = Math.max(0.85, (from.distance ?? 2.6) * preset.distScale);

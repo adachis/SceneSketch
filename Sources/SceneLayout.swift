@@ -240,10 +240,13 @@ struct SceneLayout: Sendable {
             let otherIndices = names.indices.filter { $0 != index }
             let namedFacing = otherIndices.first { candidate in
                 SceneLayoutRules.matches(
-                    #"\b(?:faces?|facing|look\w* (?:over )?at|star\w* at|confront\w*|(?:walk\w*|moves?|step\w*) toward|swing\w* [^.!?]{0,55} at) (?:the |his |her |young |old )?(?:father |mother )?"# + namePatterns[candidate],
+                    #"\b(?:faces?|facing|look\w* (?:over )?at|star\w* at|confront\w*|(?:walk\w*|moves?|step\w*) toward|swing\w* [^.!?]{0,55} at|(?:hurl|throw|toss)\w* [^.!?]{0,65} toward) (?:the |his |her |young |old )?(?:father |mother )?"# + namePatterns[candidate],
                     lowerAction)
             }
-            let inferredPeer = anybodyLooksAtPeer && (SceneLayoutRules.matches(
+            let explicitPronoun = characters.count == 2 && SceneLayoutRules.matches(
+                #"\b(?:watch\w*|observ\w*|look\w* at|(?:walk\w*|step\w*|runs?) [^.!?]{0,55}toward) (?:her|him|them)\b"#,
+                lowerAction)
+            let inferredPeer = explicitPronoun || (anybodyLooksAtPeer && SceneLayoutRules.matches(
                 #"\b(?:look\w* at (?:her|him|them)|peer\w*|turn\w*)\b"#, lowerAction)) ? otherIndices.first : nil
             let explicitWindow = (actorOutside || ((lookingOut[index] || facingWindow == "driver_window"
                 && SceneLayoutRules.matches(#"\blook\w* out (?:the )?driver"#, lowerAction)) && inferredPeer == nil))
@@ -261,7 +264,7 @@ struct SceneLayout: Sendable {
             let propOptions = named.isEmpty || !namedProps[index].handled ? ["none"] + named : named
 
             let destination = isMoving[index] ? SceneLayoutBlocking.destination(in: lowerAction, spots: spots) : nil
-            let motionOptions = namedFacing != nil && !isFollowing[index] && !isLeading[index] && !isFleeing[index]
+            let motionOptions = (namedFacing != nil || explicitPronoun) && !isFollowing[index] && !isLeading[index] && !isFleeing[index]
                 ? ["none"] : destination.map { [$0] } ?? (isMoving[index] ? ["none"] + spotIDs : ["none"])
             let followingTargets = otherIndices.filter { isLeading[$0] }
             let leadingTargets = otherIndices.filter { isFollowing[$0] }
@@ -397,7 +400,7 @@ struct SceneLayout: Sendable {
                 face = "spot:" + movement
             }
             var facing: [String: JSONValue] = ["toward": .string(face)]
-            if let windowYaw { facing["yaw"] = windowYaw }
+            if let windowYaw { facing = ["yaw": windowYaw] }
             if through { facing["through"] = .bool(true) }
             var member: [String: JSONValue] = [
                 "id": .string(key), "at": placement, "pose": .string(pose), "facing": .object(facing),

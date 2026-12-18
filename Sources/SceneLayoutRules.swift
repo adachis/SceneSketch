@@ -192,7 +192,11 @@ enum SceneLayoutRules {
             candidates += regex.matches(in: active, range: range).map { ($0.range, mention) }
         }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
-        for (pattern, item, id) in substitutions { collect(pattern, .init(id: id, missing: item)) }
+        for (pattern, item, id) in substitutions {
+            let exact = "prop." + item.replacingOccurrences(of: " ", with: "_")
+            let mention = available[exact] == nil ? PropMention(id: id, missing: item) : PropMention(id: exact)
+            collect(pattern, mention)
+        }
         for prop in catalog where prop.isHoldable {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
             collect(NSRegularExpression.escapedPattern(for: name), .init(id: prop.id))
