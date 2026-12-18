@@ -111,10 +111,32 @@ enum SceneLayoutRules {
         let patterns = names.map { namePattern($0, among: names) }
         for index in patterns.indices {
             let name = patterns[index]
-            let pov = "(?:" + name + #"['’]s (?:eyes|point of view|pov|binoculars)|\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name + ")"
-            if matches(pov, text) { return .init(size: .pov, anchor: index, target: nil, explicit: true) }
+            let viewpoints = [
+                name + #"['’]s (?:point of view|pov)\b"#,
+                #"\b(?:through|from)\s+"# + name + #"['’]s (?:eyes|binoculars)\b"#,
+                #"\bthrough the eyes of\s+"# + name,
+                #"\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name,
+            ]
+            if viewpoints.contains(where: { matches($0, text) }) {
+                return .init(size: .pov, anchor: index, target: nil, explicit: true)
+            }
             if matches(#"\b(?:over|behind|past)\s+"# + name + #"['’]s shoulder\b"#, text) {
                 return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
+            }
+        }
+        if matches(#"\breverse angle\b"#, text) {
+            let shoulder = #"\b(?:over|behind) (?:his|her|their) shoulder\b"#
+            for sentence in text.split(whereSeparator: { ".!?;".contains($0) }) {
+                guard let mention = sentence.range(of: shoulder, options: .regularExpression) else { continue }
+                let lead = sentence[..<mention.lowerBound]
+                let tail = sentence[mention.upperBound...]
+                let after = patterns.indices.compactMap { index in
+                    tail.range(of: patterns[index], options: .regularExpression).map { (index, $0.lowerBound) }
+                }.min { $0.1 < $1.1 }?.0
+                let before = patterns.indices.compactMap { index in
+                    lead.range(of: patterns[index], options: [.regularExpression, .backwards]).map { (index, $0.upperBound) }
+                }.max { $0.1 < $1.1 }?.0
+                if let anchor = after ?? before { return .init(size: .shoulder, anchor: anchor, target: nil, explicit: true) }
             }
         }
         for index in patterns.indices {

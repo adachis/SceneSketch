@@ -163,7 +163,7 @@ struct SceneLayout: Sendable {
             else {
                 let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
                 let task = """
-                Choose the best available physical stand-in for the screenplay location.  Match the kind of space, the scale, and the furniture.  When the exact location is unavailable, use a general-purpose room or outdoor space that could stage the action.  A bed, a medical corridor, and a vehicle are specialized settings.
+                Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
                 Period: \(period.rawValue)
                 Heading: \(heading)
                 Location: \(locationName)
@@ -181,7 +181,7 @@ struct SceneLayout: Sendable {
                 }
                 var slot = LayoutSlot("set", ranked + bySize.map(\.id))
                 slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
-                    let marks = (set.spots ?? []).prefix(5).map {
+                    let marks = (set.spots ?? []).prefix(7).map {
                         Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
                     }
                     return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
@@ -298,7 +298,10 @@ struct SceneLayout: Sendable {
             let key = character.id.uuidString.lowercased()
             if canStay { locked.insert(key) }
             let availableSeats = SceneLayoutBlocking.seatSpots(in: spots, for: lowerAction)
-            let actionMarks = spots.filter { $0.kind != "seat" && $0.kind != "bed" && (set.interior != true || $0.kind != "yard") }
+            let actionMarks = spots.filter {
+                $0.kind != "seat" && $0.kind != "bed" && (set.interior != true || $0.kind != "yard")
+                    && ($0.kind != "counter" || decision.pose.id == "pose.lean_counter")
+            }
             let spotOptions: [String]
             if canStay { spotOptions = ["keep"] }
             else if let specificSpot { spotOptions = [specificSpot] }
@@ -427,25 +430,36 @@ struct SceneLayout: Sendable {
             let peer = relation.count == 2 ? id(for: String(relation[1])) : nil
             var face = id(for: decision.facing) ?? decision.facing
             var through = false
-            var windowYaw: JSONValue?
+            var openingYaw: JSONValue?
             if face.hasPrefix("window:") {
                 let window = String(face.dropFirst("window:".count))
                 face = "spot:" + window
                 through = placement["spot"]?.stringValue == window
                 if through, placement["side"] == .string("outside"),
                    let opening = spots.first(where: { $0.id == window }), let yaw = opening.inside?.yaw {
-                    windowYaw = .double(yaw + 180)
+                    openingYaw = .double(yaw + 180)
                 } else if through, let outside = spots.first(where: { $0.kind == "yard" && $0.id.hasSuffix("_center") }) {
                     face = "spot:" + outside.id
                 }
             } else if face == "camera", let movement, movement != placement["spot"]?.stringValue {
                 face = "spot:" + movement
             }
+            // A mark can be inside a doorway while the opening itself is farther ahead.
+            let openingTarget = face.hasPrefix("opening:") ? String(face.dropFirst("opening:".count))
+                : placement["spot"]?.stringValue.flatMap { face == "spot:" + $0 && !through ? $0 : nil }
+            if let openingTarget, let origin = SceneLayoutBlocking.position(placement, in: spots),
+               let point = set.openings?.first(where: { $0.id == openingTarget })?.position, point.count == 3,
+               let direction = SceneLayoutBlocking.direction(from: origin, to: SIMD3(point[0], point[1], point[2])) {
+                openingYaw = SceneLayoutBlocking.facing(direction)["yaw"]
+            }
             var facing: [String: JSONValue] = ["toward": .string(face)]
-            if let windowYaw { facing = ["yaw": windowYaw] }
+            if let openingYaw { facing = ["yaw": openingYaw] }
             if through { facing["through"] = .bool(true) }
+            let walking = validPoses.first { $0.id == "pose.walk_casual" }
+            let pose = peer != nil && decision.posture == .standing && decision.pose.group != "locomotion"
+                ? walking ?? decision.pose : decision.pose
             var member: [String: JSONValue] = [
-                "id": .string(key), "at": placement, "pose": .string(decision.pose.id), "facing": .object(facing),
+                "id": .string(key), "at": placement, "pose": .string(pose.id), "facing": .object(facing),
                 "layout_lock": .bool(true),
             ]
             if let look = looks[character.id] { member["look"] = look }
@@ -477,6 +491,9 @@ struct SceneLayout: Sendable {
         let side = all[all.count - 1]
         let requestedSize: CameraShot = side.hasPrefix("over_shoulder:") ? .shoulder : Scene3DHelper.cameraShot(from: all[all.count - 3])
         var subject = all[all.count - 2]
+        if cast.isEmpty, subject == "set", let mark = SceneLayoutBlocking.focusSpot(in: lowered, spots: spots) {
+            subject = "spot:" + mark
+        }
         if side == "through_window", let window = cast.first(where: { $0["facing"]?["through"] == .bool(true) })?["at"]?["spot"]?.stringValue {
             subject = "spot:" + window
         }
@@ -484,20 +501,23 @@ struct SceneLayout: Sendable {
         if requestedSize == .pov, let anchor = chosenAnchor {
             let gaze = cast[anchor]["facing"]?["toward"]?.stringValue ?? ""
             let aim = lowered.range(of: #"\b(?:look\w*|views?|seeing)\b"#, options: .regularExpression)
-                .map { String(lowered[$0.upperBound...]) } ?? lowered
+                .map { String(lowered[$0.upperBound...].prefix { !".!?;".contains($0) }) }
             let outside = spots.first { $0.kind == "yard" && $0.id.hasSuffix("_center") }
-            let targetSpot = aim.contains("window") && SceneLayoutRules.matches(#"\b(?:out|outside|yard)\b"#, aim)
-                ? outside?.id
-                : SceneLayoutBlocking.focusSpot(in: aim, spots: spots)
+            let targetSpot = aim.flatMap { text in
+                text.contains("window") && SceneLayoutRules.matches(#"\b(?:out|outside|yard)\b"#, text)
+                    ? outside?.id : SceneLayoutBlocking.focusSpot(in: text, spots: spots)
+            }
             if let targetSpot { subject = "spot:" + targetSpot }
             else if let target = cue?.target { subject = codes[target] }
             else if gaze.hasPrefix("spot:") { subject = gaze }
             else if let target = codes.first(where: { $0 != codes[anchor] && id(for: $0) == gaze }) { subject = target }
+            else if codes.count == 2 && (subject == "set" || subject == codes[anchor] || subject == codes[anchor] + ".hands"),
+                    let peer = codes.first(where: { $0 != codes[anchor] }) { subject = peer }
             if var actor = cast[anchor].objectValue {
                 if !locked.contains(actor["id"]?.stringValue ?? "") {
                     if lowered.contains("driver"), let seat = spots.first(where: { $0.id == "driver_seat" }) {
                         actor["at"] = at(seat)
-                    } else if lowered.contains("window"), set.interior == true,
+                    } else if aim?.contains("window") == true, set.interior == true,
                               let window = spots.first(where: { $0.kind == "window" }) {
                         var inset = at(window).objectValue ?? [:]
                         inset["offset"] = .array([.int(0), .int(0), .double(0.45)])
@@ -529,7 +549,9 @@ struct SceneLayout: Sendable {
             }
         }
         if requestedSize == .shoulder, let anchor = chosenAnchor {
+            let gaze = cast[anchor]["facing"]?["toward"]?.stringValue
             let other = cue?.target.flatMap { $0 == anchor ? nil : $0 }
+                ?? codes.firstIndex(where: { $0 != codes[anchor] && id(for: $0) == gaze })
                 ?? codes.firstIndex(where: { $0 == subject && $0 != codes[anchor] })
                 ?? characters.indices.first { $0 != anchor }
             if let other {

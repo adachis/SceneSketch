@@ -16,12 +16,19 @@ struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
+    struct Opening: Codable, Equatable, Sendable {
+        let id: String
+        let kind: String?
+        let position: [Double]?
+    }
+
     let id: String
     let name: String
     let interior: Bool?
     let tags: [String]?
     let spots: [CatalogSpotInfo]?
     var size: [Double]? = nil
+    var openings: [Opening]? = nil
 }
 
 struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {

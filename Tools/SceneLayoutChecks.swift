@@ -261,6 +261,11 @@ enum SceneLayoutChecks {
         let shoulder = SceneLayoutRules.cameraCue(in: "Reverse over Kim’s shoulder.",
                                                   names: ["Officer Rivera", "Kim"])
         let observer = SceneLayoutRules.cameraCue(in: "Kim watches Rivera leave.", names: ["Officer Rivera", "Kim"])
+        let description = SceneLayoutRules.cameraCue(in: "Rivera’s eyes are half-closed.", names: ["Officer Rivera", "Kim"])
+        let reverse = SceneLayoutRules.cameraCue(in: "Reverse angle. The light is over her shoulder as Kim stares down at Rivera.",
+                                                 names: ["Officer Rivera", "Kim"])
+        try expect(description == nil && reverse?.anchor == 1 && reverse?.size == .shoulder,
+                   "A reverse angle can identify its shoulder anchor without treating descriptions of eyes as POV")
         try expect(viewpoint?.size == .pov && viewpoint?.anchor == 0 &&
                    shoulder?.size == .shoulder && shoulder?.anchor == 1 &&
                    observer?.size == .shoulder && observer?.target == 0 && observer?.explicit == false,
