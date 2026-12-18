@@ -2123,6 +2123,109 @@ enum Scene3DChecks {
 
         try await renderHostedImage(composedEditor, size: CGSize(width: 1080, height: 760), to: outDir.appendingPathComponent("editor-frame.png"))
 
+        // 2b. Free-camera composed editor screenshot (Side shows "Free", Subject/Height hidden)
+        let freeCamScene = try JSONValue.decodeObject(from: Data("""
+        {
+          "format": "scenesketch.scene/1",
+          "set": { "id": "set.bedroom_small", "time": "night", "lights": "lamp_on" },
+          "cast": [
+            {
+              "id": "mildred",
+              "look": { "age": 11, "sex": "female", "build": "average", "skin": "light",
+                        "hair": { "style": "long_straight", "color": "brown" },
+                        "glasses": true, "beard": null, "outfit": "tshirt_jeans" },
+              "at": { "spot": "room_center" },
+              "facing": { "toward": "spot:window_1" },
+              "pose": "pose.lean_binoculars",
+              "hold": { "both": "prop.binoculars" }
+            }
+          ],
+          "props": [ { "id": "prop.trap_box", "at": { "spot": "desk_1" } } ],
+          "camera": { "shot": "wide", "from": { "position": [1.6, 1.5, 2.4] }, "look_at": [0, 1.1, 0], "lens_mm": 28, "pinned": true }
+        }
+        """.utf8))
+        let freeHost = try SceneEditorHost(frame: CGRect(x: 0, y: 0, width: 1024, height: 576))
+        let freeWindow = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 576),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        freeWindow.isReleasedWhenClosed = false
+        freeWindow.contentView = freeHost.webView
+        freeWindow.orderBack(nil)
+        try await freeHost.waitUntilMounted(scene: freeCamScene, tool: .camera, selectedID: nil)
+        try await Task.sleep(for: .milliseconds(250))
+        let freeSnapshotData = try await freeHost.snapshotPNG()
+        await freeHost.teardown()
+        freeWindow.contentView = nil
+        freeWindow.close()
+
+        var freeDoc = doc
+        var freeMaraScene = maraScene.objectValue ?? [:]
+        freeMaraScene["camera"] = freeCamScene.objectValue?["camera"]
+        freeDoc.frames[0].scene3D = .object(freeMaraScene)
+        let freeBinding = Binding(get: { freeDoc }, set: { freeDoc = $0 })
+        let freeComposed = HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Picker(L("View"), selection: .constant(0)) {
+                            Text(L("3D")).tag(0)
+                            Text(L("Image")).tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 150)
+                        Spacer()
+                        Picker(L("Tool"), selection: .constant(1)) {
+                            Text(L("Arrange")).tag(0)
+                            Text(L("Camera")).tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 16)
+
+                    if let nsImg = NSImage(data: freeSnapshotData) {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .scaledToFit()
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(.horizontal, 24)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                HStack {
+                    Text(L("Ready")).font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(height: 46)
+                .padding(.horizontal, 18)
+            }
+            .frame(width: 720)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(freeDoc.frames[0].title).font(.title2)
+                Scene3DInspector(
+                    document: freeBinding,
+                    frameIndex: 0,
+                    selectedItemID: .constant(nil),
+                    catalog: catalog
+                )
+            }
+            .padding(20)
+            .frame(width: 360, alignment: .topLeading)
+        }
+        .frame(width: 1080, height: 760)
+        .background(Color(nsColor: .windowBackgroundColor))
+        try await renderHostedImage(freeComposed, size: CGSize(width: 1080, height: 760), to: outDir.appendingPathComponent("editor-free-camera.png"))
+
         // 3. Dedicated Inspector screenshot via ImageRenderer (pure SwiftUI, expanded look section)
         let inspectorShot = Scene3DInspector(
             document: docBinding,
