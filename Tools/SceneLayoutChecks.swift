@@ -280,6 +280,19 @@ enum SceneLayoutChecks {
         try expect(refreshed.shots[edited.frames[0].id] == nil, "Whole-board layout skips an edit")
         let targeted = try await engine.run(edited, ids: [edited.frames[0].id], replaceEdited: edited.frames[0].id)
         try expect(targeted.shots[edited.frames[0].id] != nil, "An explicit shot can be laid out again")
+        var pinned = document
+        if var root = firstScene?.objectValue, var camera = root["camera"]?.objectValue {
+            camera["pinned"] = .bool(true)
+            root["camera"] = .object(camera)
+            pinned.frames[0].scene3D = .object(root)
+            pinned.scenes[0].title = "INT. KITCHEN"
+            let refresh = try await engine.run(pinned, ids: [pinned.frames[0].id], replaceEdited: pinned.frames[0].id)
+            let replacement = refresh.shots[pinned.frames[0].id]?.scene
+            try expect(replacement?["camera"] == .object(camera) && replacement?["set"]?["id"] == .string("set.bedroom_small"),
+                       "Targeted layout preserves pinned placement and its set")
+        } else {
+            throw SceneLayoutError.invalidScene
+        }
         _ = DocumentEditing.applyLayout(result, from: document, to: binding, undoManager: nil)
         try expect(box.value.frames[0].scene3D == edited.frames[0].scene3D, "Edits made during layout are preserved")
         print("PASS: traits, period, ten sets, constrained decoding, adversarial input, keep, cancellation, edit guard, persistence, undo, and redo")

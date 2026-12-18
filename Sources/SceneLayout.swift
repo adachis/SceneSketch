@@ -55,8 +55,16 @@ struct SceneLayout: Sendable {
             $0.formUnion(Scene3DHelper.castIDs(in: $1.scene3D))
         }
         var sets: [UUID: CatalogSetInfo] = [:]
-        for frame in protected {
-            if let sceneID = frame.sceneID, sets[sceneID] == nil,
+        let pinnedTarget = document.frames.first { frame in
+            guard frame.id == replaceEdited, let scene = frame.scene3D else { return false }
+            return scene["camera"]?["pinned"] == .bool(true) ||
+                ["cast", "props"].contains { key in
+                    scene[key]?.arrayValue?.contains { $0["pinned"] == .bool(true) } == true
+                }
+        }
+        for frame in [pinnedTarget].compactMap({ $0 }) + protected {
+            let sceneID = frame.sceneID ?? frame.id
+            if sets[sceneID] == nil,
                let setID = frame.scene3D?["set"]?["id"]?.stringValue {
                 sets[sceneID] = catalog.set(for: setID)
             }
