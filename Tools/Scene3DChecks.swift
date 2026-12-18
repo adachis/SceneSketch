@@ -2751,7 +2751,7 @@ extension Scene3DChecks {
         let approvedImage = edit == nil ? Data() : try await RenderService.shared.render3DPreview(scene3D: scene)
         if edit != nil {
             document.frames[0].storeRender(image: approvedImage, prompt: "", seed: 1,
-                                           source: document.frames[0], referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene.sceneFingerprint)
+                                           source: document.frames[0], referenceIDs: [], renderKind: .pencil, renderedSceneFingerprint: scene.sceneFingerprint)
             document.frames[0].approved = true
         }
         let savedBytes = try document.encodedData()
