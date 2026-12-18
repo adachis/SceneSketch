@@ -1494,8 +1494,10 @@ enum Scene3DChecks {
         let realJSRemoved = await host.removeCastMember(scene: scene, id: "mildred")
         precondition(realJSRemoved != nil, "window.SceneSketchRenderer.removeCastMember must be exported by renderer JS")
         let swiftMildredRemoved = Scene3DHelper.removeCastMember("mildred", from: scene)
+        let jsMildredBytes = try realJSRemoved?.encodedData(sortedKeys: true)
+        let swiftMildredBytes = try swiftMildredRemoved.encodedData(sortedKeys: true)
         precondition(
-            try realJSRemoved?.encodedData(sortedKeys: true) == swiftMildredRemoved.encodedData(sortedKeys: true),
+            jsMildredBytes == swiftMildredBytes,
             "JS and Swift removeCastMember diverged on mildred"
         )
 
