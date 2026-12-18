@@ -302,6 +302,9 @@ enum SceneLayoutChecks {
         let out = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)
         let run = URL(fileURLWithPath: try option("--run", in: args), isDirectory: true)
         let fixture = URL(fileURLWithPath: try option("--mildred", in: args))
+        let suiteURL = URL(fileURLWithPath: try option("--suite", in: args))
+        let suite = try JSONDecoder().decode(Suite.self, from: Data(contentsOf: suiteURL))
+        let shots = Dictionary(uniqueKeysWithValues: suite.shots.map { ($0.id, $0) })
         let app = NSApplication.shared
         if app.activationPolicy() == .prohibited { app.setActivationPolicy(.accessory) }
         let fm = FileManager.default
@@ -311,20 +314,21 @@ enum SceneLayoutChecks {
         try expect(!files.isEmpty, "Automatic scenes for screenshot")
         let renderer = try SceneRenderer()
         var board = StoryboardDocument()
-        board.title = "Screenplay storyboard"
-        board.scenes[0].title = "Imported shots"
+        let firstID = files.first?.lastPathComponent.replacingOccurrences(of: ".scene.json", with: "") ?? ""
+        let productionID = shots[firstID]?.production
+        board.title = suite.productions.first(where: { $0.id == productionID })?.title ?? "Storyboard"
+        board.scenes[0].title = shots[firstID]?.location.name ?? "Imported shots"
         let sceneID = board.scenes[0].id
         board.frames = []
         for (index, file) in files.prefix(5).enumerated() {
             let scene = try JSONValue.decodeObject(from: Data(contentsOf: file))
             let image = try await renderer.render(scene.encodedData(), size: CGSize(width: 768, height: 432)).pngData
-            var frame = StoryboardFrame(title: "Shot \(index + 1)", sceneID: sceneID)
+            let id = file.lastPathComponent.replacingOccurrences(of: ".scene.json", with: "")
+            var frame = StoryboardFrame(title: "Shot \(index + 1)", description: shots[id]?.text ?? "", sceneID: sceneID)
             frame.setAutomaticScene3D(scene, shotSize: Scene3DHelper.cameraShot(from: scene["camera"]?["shot"]?.stringValue))
             if let fingerprint = scene.sceneFingerprint { frame.updatePreviewImage(image, fingerprint: fingerprint) }
             board.frames.append(frame)
         }
-        let boardBox = DocumentBox(board)
-        let boardBinding = Binding(get: { boardBox.value }, set: { boardBox.value = $0 })
 
         var mildredScene = try JSONValue.decodeObject(from: Data(contentsOf: fixture)).objectValue ?? [:]
         let subject = mildredScene["cast"]?.arrayValue?.first?["id"]?.stringValue ?? "mildred"
@@ -342,7 +346,7 @@ enum SceneLayoutChecks {
                                          catalog: catalog, resolvedCamera: diagnostics.camera)
         for (scheme, name) in [(ColorScheme.light, "light"), (.dark, "dark")] {
             try await Scene3DChecks.renderHostedImage(
-                BoardEditor(document: boardBinding).environment(\.colorScheme, scheme),
+                boardSnapshot(board, catalog: catalog).environment(\.colorScheme, scheme),
                 size: CGSize(width: 1400, height: 900), to: out.appendingPathComponent("board-\(name).png")
             )
             try await Scene3DChecks.renderHostedImage(
@@ -358,6 +362,55 @@ enum SceneLayoutChecks {
         }
         await renderer.unloadAndTeardown()
         print("PASS: generated board and resolved camera inspector screenshots in both themes")
+    }
+
+    private static func boardSnapshot(_ board: StoryboardDocument, catalog: Scene3DCatalog) -> some View {
+        // The offscreen bitmap capture cannot composite a WKWebView surface.
+        // Display the actual rendered shot in the same board columns.
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(board.title).font(.headline)
+                Text(board.scenes[0].title).font(.subheadline.weight(.semibold))
+                ForEach(board.frames) { frame in
+                    HStack(spacing: 9) {
+                        FrameImage(data: frame.image)
+                            .frame(width: 70, height: 40).clipped().cornerRadius(4)
+                        Text(frame.title)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .background {
+                        if frame.id == board.frames[0].id {
+                            RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.16))
+                        }
+                    }
+                }
+                Spacer(minLength: 16)
+            }
+            .padding(16)
+            .frame(width: 224)
+            Divider()
+            VStack(alignment: .leading, spacing: 16) {
+                FrameImage(data: board.frames[0].image)
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Text(board.frames[0].description).font(.body)
+                Spacer(minLength: 16)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(board.frames[0].title).font(.title2)
+                    Scene3DInspector(document: .constant(board), frameIndex: 0, selectedItemID: .constant(nil),
+                                     catalog: catalog)
+                }
+                .padding(20)
+            }
+            .frame(width: 330)
+        }
+        .background(.background)
     }
 
     private final class DocumentBox {
