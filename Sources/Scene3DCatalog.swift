@@ -29,6 +29,42 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
     let group: String?
     let tags: [String]?
 
+    var needsProp: String? = nil
+    var posture: LayoutPosture? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, group, tags, posture
+        case needsProp = "needs_prop"
+    }
+
+    var layoutPosture: LayoutPosture {
+        if let posture { return posture }
+        if group == "sit" || id.hasPrefix("pose.sit_") { return .sitting }
+        if id.hasPrefix("pose.lie_") { return .lying }
+        if id.hasPrefix("pose.kneel_") { return .kneeling }
+        if id.hasPrefix("pose.crouch_") { return .crouching }
+        return .standing
+    }
+
+    var requiredProp: String? {
+        if let needsProp { return needsProp }
+        if let tag = tags?.first(where: { $0.hasPrefix("needs_prop:") }) {
+            return String(tag.dropFirst("needs_prop:".count))
+        }
+        // Older catalog releases omit the prop requirements.
+        switch id {
+        case "pose.fight_sword_ready", "pose.fight_swing": return "sword"
+        case "pose.fight_block": return "shield"
+        case "pose.sit_read", "pose.stand_read": return "book"
+        case "pose.carry_box": return "box"
+        case "pose.smoke", "pose.stand_smoke", "pose.sit_smoke": return "cigarette"
+        case "pose.lean_binoculars", "pose.look_binoculars": return "binoculars"
+        case "pose.hold_flashlight": return "flashlight"
+        case "pose.lean_staff": return "staff"
+        default: return nil
+        }
+    }
+
     var layoutTags: [String] {
         let industrial = ["pose.talk_phone", "pose.hold_flashlight", "pose.lean_binoculars",
                           "pose.look_binoculars", "pose.sit_drive", "pose.stand_hands_pockets"]

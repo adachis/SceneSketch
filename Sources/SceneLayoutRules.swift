@@ -91,10 +91,6 @@ enum SceneLayoutRules {
         }?.1
     }
 
-    static func isSeated(_ action: String) -> Bool {
-        matches(#"\b(?:sits?|sitting|seated|takes? (?:a|his|her|their) seat|drives?|driver['’]s seat|passenger seat|(?:rear|back) seat|behind the wheel|(?:on|onto) (?:the|a|his|her) (?:couch|sofa|armchair|bench|stool)|(?:at|on) (?:the|a) bar stool|at the bar(?! counter))\b"#, action)
-    }
-
     struct CameraCue {
         let size: CameraShot
         let anchor: Int
@@ -128,7 +124,7 @@ enum SceneLayoutRules {
         var missing: String? = nil
     }
 
-    static func heldProps(in action: String, catalog: [CatalogPropInfo]) -> (mentions: [PropMention], handled: Bool) {
+    static func propCandidates(in action: String, catalog: [CatalogPropInfo]) -> [PropMention] {
         let aliases: [(String, String)] = [
             (#"hand ax(?:e|es)|hatchets?"#, "prop.axe_a"),
             (#"axes|axe"#, "prop.axe_a"),
@@ -157,26 +153,20 @@ enum SceneLayoutRules {
         let substitutions: [(String, String, String)] = [
             (#"ledgers?|account books?"#, "ledger", "prop.journal_closed"),
         ]
-        let lower = action.lowercased().replacingOccurrences(of: #"(?<=\w)[’']s\b"#, with: "", options: .regularExpression)
-        let release = #"\b(?:puts?|sets?|lays?|drops?|lowers?|releases?)\b[^.!?;]{0,70}?(?:\bdown\b|\bfrom (?:his|her|their) (?:eyes|hands)\b)"#
-        let handling = #"\b(?:hold\w*|carr\w*|grip\w*|clasp\w*|sipp\w*|aim\w*|rais\w*|swing\w*|whittl\w*|switch(?:es|ed)? on|look(?:s|ing)? through|peer\w* through|armed with|lean\w* on|slips?|bring\w*|sweeping|in (?:his|her|their) (?:teeth|hand))\b"#
-        let releases = matches(release, lower)
-        let available = Dictionary(uniqueKeysWithValues: catalog.filter(\.isHoldable).map { ($0.id, $0) })
-        let active = lower.replacingOccurrences(of: release, with: " ", options: .regularExpression)
-        let handled = matches(handling, active)
-            || matches(#"\b(?:shines?|shining)\b|\bthrough (?:a pair of )?binoculars\b|\bwear\w* (?:[\w-]+ ){0,3}(?:backpack|rucksack)\b"#, active)
+        let lower = action.lowercased()
+        let available = Set(catalog.filter(\.isHoldable).map(\.id))
         // Keep longer catalog names ahead of their generic aliases.
         var candidates: [(range: NSRange, mention: PropMention)] = []
         func collect(_ pattern: String, _ mention: PropMention) {
-            guard available[mention.id] != nil,
+            guard available.contains(mention.id),
                   let regex = try? NSRegularExpression(pattern: "\\b(?:" + pattern + ")\\b") else { return }
-            let range = NSRange(active.startIndex..., in: active)
-            candidates += regex.matches(in: active, range: range).map { ($0.range, mention) }
+            let range = NSRange(lower.startIndex..., in: lower)
+            candidates += regex.matches(in: lower, range: range).map { ($0.range, mention) }
         }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
         for (pattern, item, id) in substitutions {
             let exact = "prop." + item.replacingOccurrences(of: " ", with: "_")
-            let mention = available[exact] == nil ? PropMention(id: id, missing: item) : PropMention(id: exact)
+            let mention = !available.contains(exact) ? PropMention(id: id, missing: item) : PropMention(id: exact)
             collect(pattern, mention)
         }
         for prop in catalog where prop.isHoldable {
@@ -188,20 +178,27 @@ enum SceneLayoutRules {
         var taken: [NSRange] = []
         var seen = Set<String>()
         var mentions: [PropMention] = []
-        let activeText = active as NSString
         for candidate in candidates.sorted(by: {
             $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location
         }) where !taken.contains(where: { NSIntersectionRange($0, candidate.range).length != 0 }) {
-            let prefix = activeText.substring(to: candidate.range.location)
-            let incidental = matches(#"\b(?:beside|near|by|wearing|studying|looking at) (?:[\w-]+ ){0,3}$"#, prefix)
-            let wearable = candidate.mention.id == "prop.backpack" && matches(#"\bwear\w* (?:[\w-]+ ){0,3}$"#, prefix)
-            if (!incidental || wearable) && seen.insert(candidate.mention.id).inserted {
-                mentions.append(candidate.mention)
-            }
+            if seen.insert(candidate.mention.id).inserted { mentions.append(candidate.mention) }
             taken.append(candidate.range)
         }
-        let descriptor = !mentions.isEmpty && matches(#"^\s*\([^()]*\)\s*$"#, active)
-        return (mentions, handled || releases || descriptor)
+        return mentions
+    }
+
+    static func requiredProp(_ requirement: String, catalog: [CatalogPropInfo], preferred: [String]) -> CatalogPropInfo? {
+        let available = catalog.filter(\.isHoldable)
+        if let exact = available.first(where: { $0.id == requirement }) { return exact }
+        let key = requirement.lowercased()
+        let matching = available.filter { prop in
+            let name = prop.id.dropFirst("prop.".count).split(separator: "_")
+            return name.contains(Substring(key)) || (prop.tags ?? []).contains(key) || (prop.aliases ?? []).contains(key)
+        }
+        for id in preferred {
+            if let prop = matching.first(where: { $0.id == id }) { return prop }
+        }
+        return matching.first
     }
 
     static func namePattern(_ name: String, among names: [String]) -> String {

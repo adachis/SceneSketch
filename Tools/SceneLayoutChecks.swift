@@ -193,12 +193,29 @@ enum SceneLayoutChecks {
         var invalid = false
         func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
             try Task.checkCancellation()
+            var answers: [String: String] = [:]
             return slots.map { slot in
                 if invalid { return "disallowed_identifier" }
-                if slot.options.contains("keep") { return "keep" }
-                if slot.name.contains(" spot"), slot.options.contains("window_1") { return "window_1" }
-                if slot.name.contains("facing"), slot.options.contains("window:window_1") { return "window:window_1" }
-                return slot.options.first ?? ""
+                let options = slot.options(after: answers)
+                let preferred: String?
+                if slot.name == "set" {
+                    preferred = options.first { $0.hasPrefix("Living Room") }
+                } else if slot.name.hasPrefix("How is Rae") {
+                    preferred = "sitting"
+                } else if slot.name.hasPrefix("What is Rae") && slot.selector != nil {
+                    preferred = "pose.sit_read"
+                } else if slot.name.hasPrefix("What is Ash") && slot.selector != nil {
+                    preferred = "pose.fight_sword_ready"
+                } else if slot.name.hasPrefix("Whom or what does Ash") {
+                    preferred = "person_1"
+                } else if slot.name.contains(" spot") {
+                    preferred = options.contains("keep") ? "keep" : "window_1"
+                } else {
+                    preferred = nil
+                }
+                let value = preferred.flatMap { options.contains($0) ? $0 : nil } ?? options.first ?? ""
+                answers[slot.name] = value
+                return value
             }
         }
     }
@@ -218,18 +235,11 @@ enum SceneLayoutChecks {
                    fantasyLook["build"] == .string("heavy"), "Fantasy outfit and adult build")
         try expect(!SceneLayoutRules.periodAllows(tags: catalog.prop(for: "prop.smartphone")?.layoutTags ?? [], period: .fantasy), "Anachronistic props")
 
-        let namedProps = SceneLayoutRules.heldProps(
-            in: "She sets the binoculars down and grips the cord.", catalog: catalog.props)
-        try expect(namedProps.handled && namedProps.mentions.map(\.id) == ["prop.rope_bundle_b"],
-                   "Prop synonyms preserve ownership after a release")
-        let ledger = SceneLayoutRules.heldProps(in: "He holds two account books.", catalog: catalog.props)
-        try expect(ledger.mentions.first?.missing == "ledger" && ledger.mentions.first?.id == "prop.journal_closed",
-                   "Missing props identify their catalog substitutes")
-        let owned = SceneLayoutRules.actorActions(["Rae", "Ash"], in: "Rae confronts Ash and holds a map.")
-        try expect(SceneLayoutRules.heldProps(in: owned[0], catalog: catalog.props).mentions.first?.id == "prop.map" &&
-                   SceneLayoutRules.heldProps(in: owned[1], catalog: catalog.props).mentions.isEmpty,
-                   "The named object of an action doesn't inherit the actor's props")
-
+        let namedProps = SceneLayoutRules.propCandidates(in: "She sets the binoculars down and grips the cord.", catalog: catalog.props)
+        try expect(namedProps.map(\.id) == ["prop.binoculars", "prop.rope_bundle_b"],
+                   "Candidate retrieval supplies both objects without assigning ownership")
+        let ledger = SceneLayoutRules.propCandidates(in: "He holds two account books.", catalog: catalog.props)
+        try expect(ledger.first?.missing == "ledger" && ledger.first?.id == "prop.journal_closed", "Missing prop substitute")
         let viewpoint = SceneLayoutRules.cameraCue(in: "Through Rivera's binoculars toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
         let shoulder = SceneLayoutRules.cameraCue(in: "Reverse over Kim’s shoulder.",
@@ -239,11 +249,8 @@ enum SceneLayoutChecks {
                    shoulder?.size == .shoulder && shoulder?.anchor == 1 &&
                    observer?.size == .shoulder && observer?.target == 0 && observer?.explicit == false,
                    "POV and shoulder cues identify the foreground actor and use short names")
-        try expect(SceneLayoutRules.isSeated("she is behind the wheel") &&
-                   SceneLayoutRules.isSeated("he waits on the couch") &&
-                   SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
-                   .first?.id.hasPrefix("stool") == true,
-                   "Seat cues narrow poses and points to a physical seat")
+        try expect(SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
+                   .first?.id.hasPrefix("stool") == true, "Seat cues select a physical seat")
 
         guard let trail = catalog.set(for: "set.forest_trail") else { throw SceneLayoutError.unavailableCatalog }
         func actor(_ id: String, _ point: SIMD3<Double>, _ relation: [String: JSONValue] = [:]) -> JSONValue {
@@ -270,6 +277,34 @@ enum SceneLayoutChecks {
         let logits = MLXArray([Float(1), 1_000, 3, 2_000, 1_000_000])
         try expect(sampler.sample(logits: logits).item(Int.self) == 2 &&
                    sampler.sample(logits: logits).item(Int.self) == 3, "Disallowed tokens outrank all allowed tokens")
+
+        let conditional = LayoutChoiceSampler(allowedTokens: [[0, 2], []],
+                                              conditional: [1: .init(selector: 0, tokensByChoice: [[0, 1], [1, 3]])])
+        try expect(conditional.sample(logits: logits).item(Int.self) == 2 &&
+                   conditional.sample(logits: logits).item(Int.self) == 3, "Pose choices follow the same character's posture")
+        let rae = StoryEntity(kind: .character, name: "Rae", description: "")
+        let ash = StoryEntity(kind: .character, name: "Ash", description: "")
+        let forge = StoryEntity(kind: .location, name: "Workshop", description: "An interior with a sofa.")
+        var unknownLocation = StoryboardDocument()
+        unknownLocation.entities = [rae, ash, forge]
+        unknownLocation.scenes[0].title = "INT. WORKSHOP"
+        unknownLocation.scenes[0].locationID = forge.id
+        unknownLocation.frames[0].description = "Ash readies a sword against Rae, who is slumped on a sofa reading a book."
+        let target = unknownLocation.frames[0].id
+        let blocked = try await SceneLayout(catalog: catalog, model: TestChooser()).run(
+            unknownLocation, ids: [target], castByFrame: [target: [rae.id, ash.id]])
+        let scene = blocked.shots[target]?.scene
+        let cast = scene?["cast"]?.arrayValue ?? []
+        try expect(scene?["set"]?["id"] == .string("set.living_room")
+                   && scene?["substitutions"]?.arrayValue?.first?["requested"] == .string("Workshop"),
+                   "An unknown location uses a model-selected interior set and records the substitution")
+        try expect(cast.count == 2 && cast[0]["pose"] == .string("pose.sit_read")
+                   && cast[0]["hold"]?["right"] == .string("prop.book_single")
+                   && cast[1]["pose"] == .string("pose.fight_sword_ready")
+                   && cast[1]["hold"]?["right"] == .string("prop.sword_a")
+                   && cast[1]["facing"]?["toward"] == .string(rae.id.uuidString.lowercased())
+                   && !(scene?["props"]?.arrayValue ?? []).contains { $0["id"] == .string("prop.book_single") || $0["id"] == .string("prop.sword_a") },
+                   "Character choices isolate posture and facing, with required assets attached to hands")
 
         var document = StoryboardDocument()
         document.entities = [mildred]
