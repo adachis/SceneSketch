@@ -408,23 +408,23 @@ enum Scene3DChecks {
         }
         """.utf8))
 
-        let rendered = try await RenderService.shared.render(frame: frame) { _ in }
-        precondition(rendered.renderKind == .scene3D)
+        let rendered = try await RenderService.shared.render(frame: frame, drawOver: false) { _ in }
+        precondition(rendered.renderKind == .pencil)
         _ = try SceneRenderer.decodePNGBase64(rendered.image.base64EncodedString())
 
         let source = frame
         frame.storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind, renderedSceneFingerprint: rendered.renderedSceneFingerprint)
-        precondition(frame.currentVersion?.renderKind == .scene3D)
+        precondition(frame.currentVersion?.renderKind == .pencil)
 
         frame.storeRender(image: Data([1, 2, 3]), prompt: "2D prompt", seed: 99, source: source, referenceIDs: [], renderKind: nil)
         precondition(frame.currentVersion?.renderKind == nil)
-        precondition(frame.history.count == 1 && frame.history[0].renderKind == .scene3D)
+        precondition(frame.history.count == 1 && frame.history[0].renderKind == .pencil)
 
         var doc = StoryboardDocument()
         frame.sceneID = doc.scenes[0].id
         doc.frames = [frame]
         let restored = try StoryboardDocument(data: doc.encodedData())
-        precondition(restored.frames[0].history[0].renderKind == .scene3D)
+        precondition(restored.frames[0].history[0].renderKind == .pencil)
 
         await RenderService.shared.teardownSceneRenderer()
     }
@@ -1076,8 +1076,8 @@ enum Scene3DChecks {
         precondition(!pdfData.isEmpty)
 
         // Generate adds a history entry marked as 3D
-        let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc) { _ in }
-        precondition(rendered.renderKind == .scene3D)
+        let rendered = try await RenderService.shared.render(frame: multiDoc.frames[0], document: multiDoc, drawOver: false) { _ in }
+        precondition(rendered.renderKind == .pencil)
         let source = multiDoc.frames[0]
         multiDoc.frames[0].storeRender(image: rendered.image, prompt: rendered.prompt, seed: rendered.seed, source: source, referenceIDs: rendered.referenceIDs, renderKind: rendered.renderKind, renderedSceneFingerprint: rendered.renderedSceneFingerprint)
         precondition(multiDoc.frames[0].history.count == 1 && multiDoc.frames[0].history[0].renderKind == .scene3D)

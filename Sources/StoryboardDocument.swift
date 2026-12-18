@@ -195,6 +195,8 @@ enum JSONValue: Codable, Equatable, Sendable {
 
 enum RenderKind: String, Codable, Equatable, Sendable {
     case scene3D = "3d"
+    case drawOver
+    case pencil
 }
 
 struct RenderVersion: Identifiable, Codable, Equatable, Sendable {
@@ -273,15 +275,15 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         if let currentVersion { history.append(currentVersion) }
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
-        self.renderedSceneFingerprint = renderKind == .scene3D ? renderedSceneFingerprint : nil
+        self.renderedSceneFingerprint = renderKind != nil ? renderedSceneFingerprint : nil
     }
     var canAccept3DPreview: Bool {
-        image == nil || renderedKind == .scene3D
+        image == nil || renderedKind == .scene3D || renderedKind == .pencil
     }
-    mutating func updatePreviewImage(_ image: Data, fingerprint: Data) {
+    mutating func updatePreviewImage(_ image: Data, fingerprint: Data, kind: RenderKind = .scene3D) {
         guard canAccept3DPreview else { return }
         self.image = image; renderedPrompt = ""; imageRevision = UUID(); renderedAt = Date()
-        renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = .scene3D
+        renderedDescription = description; renderedShot = shot; renderedReferenceIDs = []; renderedKind = kind
         renderedSceneFingerprint = fingerprint
     }
     mutating func selectVersion(_ id: UUID) {
@@ -414,13 +416,19 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         return .object(root)
     }
     func isImageStale(for frame: StoryboardFrame) -> Bool {
-        guard frame.image != nil, frame.renderedKind == .scene3D else { return false }
+        guard frame.image != nil, frame.renderedKind != nil else { return false }
         guard let saved = frame.renderedSceneFingerprint, let scene = resolvedScene3D(for: frame) else { return true }
         return saved != scene.sceneFingerprint
     }
 
     func currentImage(for frame: StoryboardFrame) -> Data? {
         isImageStale(for: frame) ? nil : frame.image
+    }
+
+    func panelImage(for frame: StoryboardFrame, preview: Data?) -> Data? {
+        let current = currentImage(for: frame)
+        if frame.renderedKind == .scene3D { return preview ?? current }
+        return current ?? preview
     }
 
     mutating func removeEntity(_ id: UUID) {

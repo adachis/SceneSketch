@@ -24,6 +24,7 @@ final class Scene3DPreviewScheduler {
     private struct Request {
         let key: Scene3DPreviewKey
         let scene: JSONValue
+        let legacyRender: Data?
     }
 
     private struct Preview {
@@ -71,7 +72,10 @@ final class Scene3DPreviewScheduler {
         if let active, !frameIDs.contains(active.frameID) { self.active = nil }
     }
 
-    func schedule(frameID: UUID, resolvedScene: JSONValue, onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void) {
+    func schedule(
+        frameID: UUID, resolvedScene: JSONValue, legacyRender: Data? = nil,
+        onImage: @escaping @MainActor (Scene3DPreviewKey, Data) -> Void
+    ) {
         guard let key = Scene3DPreviewKey(frameID: frameID, scene: resolvedScene) else { return }
         if let image = image(for: key) {
             pending.removeValue(forKey: frameID)
@@ -82,7 +86,7 @@ final class Scene3DPreviewScheduler {
             pending.removeValue(forKey: frameID)
             return
         }
-        pending[frameID] = Request(key: key, scene: resolvedScene)
+        pending[frameID] = Request(key: key, scene: resolvedScene, legacyRender: legacyRender)
         guard workerTask == nil else { return }
 
         let token = UUID()
@@ -106,7 +110,15 @@ final class Scene3DPreviewScheduler {
                     guard let id = self.pending.keys.first,
                           let request = self.pending.removeValue(forKey: id) else { continue }
                     self.active = request.key
-                    let png = try await self.renderService.render3DPreview(scene3D: request.scene)
+                    let png: Data
+                    if let legacyRender = request.legacyRender,
+                       let pencil = await Task.detached(priority: .utility, operation: {
+                           try? SceneDrawOver.pencilImage(legacyRender)
+                       }).value {
+                        png = pencil
+                    } else {
+                        png = try await self.renderService.render3DPreview(scene3D: request.scene)
+                    }
                     try Task.checkCancellation()
                     self.lastRenderTime = self.clock.now
                     guard self.active == request.key else { continue }
@@ -139,6 +151,7 @@ struct FrameEditor: View {
     let status: String
     @Binding var showHistory: Bool
     let generate: () -> Void
+    var drawOverAvailable = false
     var catalogInstalledOverride: Bool? = nil
     var previewImage: Data? = nil
 
@@ -180,7 +193,7 @@ struct FrameEditor: View {
                     } else if catalogReady {
                         setupStage(frame: frame)
                     } else {
-                        FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                        FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                             .padding(24)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -206,6 +219,12 @@ struct FrameEditor: View {
                             Spacer()
                             Button(L("History…")) { showHistory = true }
                                 .disabled(document.frames[index].image == nil)
+                        }
+                        if document.isImageStale(for: frame), frame.renderedKind == .drawOver {
+                            Text(L("Drawing is out of date")).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if hasScene3D && catalogReady {
+                            generationButton(frame: frame, sceneAvailable: true)
                         }
                         Picker(L("Scene"), selection: $document.frames[index].sceneID) {
                             ForEach(document.scenes) { Text($0.title).tag(Optional($0.id)) }
@@ -292,21 +311,17 @@ struct FrameEditor: View {
                             )
                             .padding(.top, 4)
                         }
-                        Button(action: generate) {
-                            Label(
-                                busy ? L("Generating…") : (document.frames[index].image == nil ? L("Generate frame") : L("Generate another")),
-                                systemImage: "pencil.and.outline"
-                            )
-                            .frame(maxWidth: .infinity)
+                        if !hasScene3D || !catalogReady {
+                            generationButton(frame: frame, sceneAvailable: false)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(document.frames[index].description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (document.frames[index].scene3D == nil || !models.catalog3DInstalled))
                     }
                     .padding(20)
                 }
                 .frame(minWidth: 310, idealWidth: 350, maxWidth: 400)
                 .disabled(busy)
+            }
+            .onAppear {
+                if frame.renderedKind == .drawOver || frame.renderedKind == .pencil { viewMode = .image }
             }
             .onChange(of: frameID) {
                 selectedItemID = nil
@@ -330,6 +345,28 @@ struct FrameEditor: View {
                 Button(L("Remove reference"), role: .destructive) { if let id = removing { document.frames[index].referenceIDs.removeAll { $0 == id }; document.removeUnusedReferences() }; removing = nil }
             }
         }
+    }
+
+    private func generationButton(frame: StoryboardFrame, sceneAvailable: Bool) -> some View {
+        Button {
+            if sceneAvailable { viewMode = .image }
+            generate()
+        } label: {
+            Label(generationLabel(frame: frame, sceneAvailable: sceneAvailable), systemImage: "pencil.and.outline")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!sceneAvailable && frame.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private func generationLabel(frame: StoryboardFrame, sceneAvailable: Bool) -> String {
+        if busy { return L("Generating…") }
+        if sceneAvailable {
+            if !drawOverAvailable { return L("Render pencil panel") }
+            return frame.renderedKind == .drawOver ? L("Redraw panel") : L("Draw over 3D scene")
+        }
+        return frame.image == nil ? L("Generate frame") : L("Generate another")
     }
 
     @ViewBuilder
@@ -384,7 +421,7 @@ struct FrameEditor: View {
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -408,7 +445,7 @@ struct FrameEditor: View {
     private func setupStage(frame: StoryboardFrame) -> some View {
         if document.currentImage(for: frame) != nil || previewImage != nil {
             VStack(spacing: 12) {
-                FrameImage(data: document.currentImage(for: frame) ?? previewImage)
+                FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                 Button(L("Set up 3D scene")) {
                     setupScene3D()
                 }

@@ -10,7 +10,19 @@ struct StoryboardCheck {
     static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let mode = args.first else { return }
-        if mode == "layout3d-cases" {
+        if mode == "drawover-cases" {
+            try await DrawOverChecks.run(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-lifecycle" {
+            try await DrawOverChecks.lifecycle(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-people" {
+            try await DrawOverChecks.checkPeople(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-screenshots" {
+            try await DrawOverChecks.screenshots(Array(args.dropFirst()))
+            return
+        } else if mode == "layout3d-cases" {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return
         } else if mode == "layout3d-cancel" {

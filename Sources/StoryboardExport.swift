@@ -80,7 +80,7 @@ enum StoryboardExporter {
             try Task.checkCancellation()
             guard let sceneID = frame.sceneID, scenes.contains(sceneID) else { continue }
             numbers[sceneID, default: 0] += 1
-            guard document.currentImage(for: frame) == nil,
+            guard (frame.renderedKind != .drawOver && frame.renderedKind != .pencil || document.isImageStale(for: frame)),
                   let scene = document.resolvedScene3D(for: frame) else { continue }
             do {
                 guard CatalogPaths.isInstalled(), let fingerprint = scene.sceneFingerprint else {
@@ -88,7 +88,10 @@ enum StoryboardExporter {
                 }
                 let png = try await service.render3DPreview(scene3D: scene, waitForAvailability: true)
                 try Task.checkCancellation()
-                result.document.frames[index].updatePreviewImage(png, fingerprint: fingerprint)
+                result.document.frames[index].image = png
+                result.document.frames[index].renderedKind = .pencil
+                result.document.frames[index].renderedSceneFingerprint = fingerprint
+                result.document.frames[index].approved = false
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }

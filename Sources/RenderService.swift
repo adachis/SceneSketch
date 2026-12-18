@@ -147,7 +147,7 @@ actor RenderService {
                     try Task.checkCancellation()
                     let renderer = try await ensureSceneRenderer()
                     let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
-                    return result.pngData
+                    return try SceneDrawOver.pencilImage(result.pngData)
                 }
             } catch RenderError.busy where waitForAvailability {
                 // Downloads run outside the render slot. Release the slot before waiting so catalog work can acquire it.
@@ -156,10 +156,13 @@ actor RenderService {
         }
     }
 
-    func render(frame: StoryboardFrame, document: StoryboardDocument? = nil, adapterURL: URL? = nil, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
+    func render(frame: StoryboardFrame, document: StoryboardDocument? = nil, adapterURL: URL? = nil, drawOver: Bool? = nil, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
         try await withForegroundModel {
             if let scene3D = document?.resolvedScene3D(for: frame) ?? frame.scene3D, CatalogPaths.isInstalled() {
-                return try await render3D(scene3D: scene3D, frame: frame, progress: progress)
+                return try await render3D(
+                    scene3D: scene3D, frame: frame, period: document?.production.period, adapterURL: adapterURL,
+                    drawOver: drawOver ?? SceneDrawOver.automaticEnabled, progress: progress
+                )
             }
             return try await withModelJob {
                 try await generate(frame: frame, document: document, adapterURL: adapterURL, progress: progress)
@@ -206,12 +209,41 @@ actor RenderService {
         return created
     }
 
-    private func render3D(scene3D: JSONValue, frame: StoryboardFrame, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {
+    private func render3D(
+        scene3D: JSONValue, frame: StoryboardFrame, period: ProductionPeriod?, adapterURL: URL?,
+        drawOver: Bool, progress: @escaping @Sendable (String) -> Void
+    ) async throws -> RenderedFrame {
         progress(L("Rendering 3D scene…"))
-        let sceneData = try scene3D.encodedData()
         let renderer = try await ensureSceneRenderer()
-        let result = try await renderer.render(sceneData, size: CGSize(width: 1024, height: 576), background: "paper")
-        return RenderedFrame(image: result.pngData, prompt: "", seed: frame.seed, referenceIDs: [], renderKind: .scene3D, renderedSceneFingerprint: scene3D.sceneFingerprint)
+        let result = try await renderer.render(scene3D.encodedData(), size: CGSize(width: 1024, height: 576), background: "paper")
+        let fingerprint = scene3D.sceneFingerprint
+        if drawOver, SceneDrawOver.canDraw,
+           let adapter = adapterURL ?? Bundle.main.url(forResource: "StoryboardStyle", withExtension: "safetensors"),
+           FileManager.default.isReadableFile(atPath: adapter.path),
+           (try? ModelPaths.require(.drawing)) != nil {
+            let catalog = await Scene3DCatalogStore.shared.current()
+            let prompt = SceneDrawOverPrompt(scene: scene3D, diagnostics: result.diagnosticsJSON, catalog: catalog, period: period).text
+            do {
+                return try await withModelJob {
+                    let pipeline = try await SceneDrawOver.makePipeline(adapter: adapter, progress: progress)
+                    let drawing = try await SceneDrawOver.draw(
+                        pipeline: pipeline, reference: result.pngData, prompt: prompt, seed: frame.seed, progress: progress
+                    )
+                    return RenderedFrame(
+                        image: drawing.image, prompt: prompt, seed: drawing.seed, referenceIDs: [],
+                        renderKind: .drawOver, renderedSceneFingerprint: fingerprint
+                    )
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Keep the scene usable when local drawing resources are unavailable.
+            }
+        }
+        return RenderedFrame(
+            image: try SceneDrawOver.pencilImage(result.pngData), prompt: "", seed: frame.seed, referenceIDs: [],
+            renderKind: .pencil, renderedSceneFingerprint: fingerprint
+        )
     }
 
     private func generate(frame: StoryboardFrame, document: StoryboardDocument?, adapterURL: URL?, progress: @escaping @Sendable (String) -> Void) async throws -> RenderedFrame {

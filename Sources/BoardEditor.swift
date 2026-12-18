@@ -51,6 +51,7 @@ struct BoardEditor: View {
     @State private var layoutTask: Task<Void, Never>?
     @State private var layoutProgress: ImportDescription.Progress?
     @State private var pendingLayout = Set<UUID>()
+    @State private var pendingDrawOvers = Set<UUID>()
     @State private var showExport = false
     @State private var printTask: Task<Void, Never>?
     @State private var printWarning: String?
@@ -63,6 +64,7 @@ struct BoardEditor: View {
     @State private var recoveryTask: Task<Void, Never>?
     @State private var recoveryWarning = ""
     @State private var models = ModelManager.shared
+    @AppStorage(SceneDrawOver.preferenceKey) private var automaticDrawOver = SceneDrawOver.defaultEnabled
     @AppStorage("hasOfferedModelSetup") private var hasOfferedModelSetup = false
     @AppStorage("interfaceLanguage") private var interfaceLanguage = ""
     private var selectedIndex: Int? { document.frames.firstIndex { $0.id == selectedID } }
@@ -218,7 +220,7 @@ struct BoardEditor: View {
                         Section(isExpanded: Binding(get: { !collapsedScenes.contains(scene.id) }, set: { if $0 { collapsedScenes.remove(scene.id) } else { collapsedScenes.insert(scene.id) } })) {
                             ForEach(document.frames.filter { $0.sceneID == scene.id && filter.includes($0) }) { frame in
                                 HStack(spacing: 9) {
-                                    FrameImage(data: document.currentImage(for: frame) ?? cachedPreview(for: frame)).frame(width: 70, height: 40).clipped().cornerRadius(4)
+                                    FrameImage(data: document.panelImage(for: frame, preview: cachedPreview(for: frame))).frame(width: 70, height: 40).clipped().cornerRadius(4)
                                     Text(frame.title).foregroundColor(colorScheme == .dark ? .white : nil).lineLimit(1)
                                     Spacer(minLength: 0)
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
@@ -252,7 +254,8 @@ struct BoardEditor: View {
                     busy: busy,
                     status: status,
                     showHistory: $showHistory,
-                    generate: { generate(ids: [document.frames[index].id]) },
+                    generate: { generate(ids: [document.frames[index].id], drawOver: true) },
+                    drawOverAvailable: models.drawingReady && SceneDrawOver.canDraw,
                     previewImage: cachedPreview(for: document.frames[index])
                 )
                 .id(document.frames[index].id)
@@ -271,10 +274,12 @@ struct BoardEditor: View {
     private func schedulePreviews() {
         guard models.catalog3DInstalled, !models.isWorking else { return }
         for frame in storedDocument.frames
-        where storedDocument.isImageStale(for: frame) ||
-            ((frame.id == selectedID || frame.scene3DOrigin == .automatic) && frame.image == nil && cachedPreview(for: frame) == nil) {
+        where cachedPreview(for: frame) == nil &&
+            (frame.renderedKind == .scene3D || storedDocument.isImageStale(for: frame) ||
+                ((frame.id == selectedID || frame.scene3DOrigin == .automatic) && frame.image == nil)) {
             guard let scene = storedDocument.resolvedScene3D(for: frame) else { continue }
-            previews.schedule(frameID: frame.id, resolvedScene: scene, onImage: acceptPreview)
+            let legacyRender = frame.renderedKind == .scene3D ? storedDocument.currentImage(for: frame) : nil
+            previews.schedule(frameID: frame.id, resolvedScene: scene, legacyRender: legacyRender, onImage: acceptPreview)
         }
     }
 
@@ -282,13 +287,12 @@ struct BoardEditor: View {
         var next = storedDocument
         guard let index = next.frames.firstIndex(where: { $0.id == key.frameID }),
               let scene = next.resolvedScene3D(for: next.frames[index]),
-              Scene3DPreviewKey(frameID: key.frameID, scene: scene) == key,
-              next.frames[index].canAccept3DPreview else { return }
+              Scene3DPreviewKey(frameID: key.frameID, scene: scene) == key else { return }
         previews.store(image, for: key)
-        guard next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
+        guard next.frames[index].canAccept3DPreview, next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
 
         // DocumentEditing captured the scene and approval change in one undo step.
-        next.frames[index].updatePreviewImage(image, fingerprint: key.fingerprint)
+        next.frames[index].updatePreviewImage(image, fingerprint: key.fingerprint, kind: .pencil)
         storedDocument = next
     }
 
@@ -444,13 +448,16 @@ struct BoardEditor: View {
         case .production: showProduction = true
         case .setup: showSetup = true
         case .recover: showRecovery = true
-        case .render: if let selectedID { generate(ids: [selectedID]) }
+        case .render: if let selectedID { generate(ids: [selectedID], drawOver: true) }
         case .renderScene: generate(ids: document.frames.filter { $0.sceneID == currentSceneID }.map(\.id))
         case .renderMissing: generate(ids: document.frames.filter { $0.sceneID == currentSceneID && document.currentImage(for: $0) == nil }.map(\.id))
         case .stop: stopRequested = true
         case .previous: navigate(-1)
         case .next: navigate(1)
-        case .approve: if let i = selectedIndex { document.frames[i].approved.toggle() }
+        case .approve:
+            if let i = selectedIndex, document.currentImage(for: document.frames[i]) != nil {
+                document.frames[i].approved.toggle()
+            }
         case .history: showHistory = true
         case .attachScene3D: importingScene3D = true
         case .removeScene3D: removeScene3D()
@@ -528,10 +535,20 @@ struct BoardEditor: View {
                     layoutProgress = .init(current: current, total: total, paused: false)
                 }
                 try Task.checkCancellation()
-                DocumentEditing.applyLayout(layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited)
+                let applied = DocumentEditing.applyLayout(
+                    layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited
+                )
                 if !layout.unavailablePinnedSets.isEmpty {
                     errorMessage = L("Scenes with pins were kept because their sets aren’t installed.") + " " +
                         layout.unavailablePinnedSets.sorted().joined(separator: ", ")
+                }
+                if applied && automaticDrawOver && models.drawingReady && SceneDrawOver.canDraw {
+                    pendingDrawOvers.formUnion(document.frames.filter { frame in
+                        guard let shot = layout.shots[frame.id], frame.scene3DOrigin == .automatic,
+                              frame.scene3D == shot.scene else { return false }
+                        return frame.renderedKind != .drawOver || document.isImageStale(for: frame)
+                    }.map(\.id))
+                    startPendingDrawOvers()
                 }
             } catch is CancellationError {
                 return
@@ -541,28 +558,44 @@ struct BoardEditor: View {
         }
     }
 
-    private func generate(ids: [UUID]) {
+    private func startPendingDrawOvers() {
+        guard !busy, !pendingDrawOvers.isEmpty else { return }
+        let ids = document.frames.filter { pendingDrawOvers.contains($0.id) }.map(\.id)
+        pendingDrawOvers.removeAll()
+        if automaticDrawOver && !models.isWorking { generate(ids: ids, drawOver: true) }
+    }
+
+    private func generate(ids: [UUID], drawOver: Bool? = nil) {
+        guard !busy else { return }
         models.refresh()
-        let needsDrawing = ids.contains { id in
+        guard !models.isWorking else { showSetup = true; return }
+        let readyIDs = ids.filter { id in
+            guard let frame = document.frames.first(where: { $0.id == id }), canRender(frame) else { return false }
+            return models.drawingReady || (frame.scene3D != nil && models.catalog3DInstalled)
+        }
+        let needsSetup = !models.drawingReady && ids.contains { id in
             guard let frame = document.frames.first(where: { $0.id == id }), canRender(frame) else { return false }
             return frame.scene3D == nil || !models.catalog3DInstalled
         }
-        if needsDrawing && !models.drawingReady { showSetup = true; return }
-        guard !models.isWorking else { showSetup = true; return }
-        guard !ids.isEmpty else { return }; busy = true; stopRequested = false
+        guard !readyIDs.isEmpty else {
+            if needsSetup { showSetup = true }
+            return
+        }
+        busy = true
+        stopRequested = false
         RuntimeActivity.shared.beginBatch()
         Task {
             await renderService.beginRenderBatch()
             var completed = 0; var failed = false
-            for (offset, id) in ids.enumerated() {
+            for (offset, id) in readyIDs.enumerated() {
                 if stopRequested { break }
                 guard let index = document.frames.firstIndex(where: { $0.id == id }), canRender(document.frames[index]) else { continue }
                 var frame = document.frames[index]
                 if frame.image != nil { frame.seed = UInt64.random(in: 1...UInt64(UInt32.max)) }
                 let request = frame; let snapshot = document
                 do {
-                    status = L("Shot %@ of %@: preparing…", String(offset+1), String(ids.count))
-                    let result = try await renderService.render(frame: request, document: snapshot) { update in Task { @MainActor in status = L("Shot %@ of %@: %@", String(offset+1), String(ids.count), update) } }
+                    status = L("Shot %@ of %@: preparing…", String(offset+1), String(readyIDs.count))
+                    let result = try await renderService.render(frame: request, document: snapshot, drawOver: drawOver ?? automaticDrawOver) { update in Task { @MainActor in status = L("Shot %@ of %@: %@", String(offset+1), String(readyIDs.count), update) } }
                     if let i = document.frames.firstIndex(where: { $0.id == id }) {
                         document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs, renderKind: result.renderKind, renderedSceneFingerprint: result.renderedSceneFingerprint); completed += 1
                     }
@@ -570,7 +603,11 @@ struct BoardEditor: View {
             }
             await renderService.endRenderBatch()
             RuntimeActivity.shared.endBatch()
-            status = failed ? L("Generation failed after %@ frames.", String(completed)) : stopRequested ? L("Stopped after %@ frames.", String(completed)) : L("Generated %@ of %@ frames.", String(completed), String(ids.count)); busy = false
+            status = failed ? L("Generation failed after %@ frames.", String(completed)) : stopRequested ? L("Stopped after %@ frames.", String(completed)) : L("Generated %@ of %@ frames.", String(completed), String(readyIDs.count))
+            busy = false
+            if stopRequested { pendingDrawOvers.removeAll() }
+            if needsSetup && !stopRequested { showSetup = true }
+            startPendingDrawOvers()
         }
     }
     private func importScript(_ url: URL) {
@@ -606,13 +643,12 @@ struct BoardEditor: View {
             Task {
                 do {
                     let data: Data
-                    if let image = currentImage {
-                        data = image
-                    } else if let scene {
+                    if let scene, CatalogPaths.isInstalled(),
+                       (currentImage == nil || (frame.renderedKind != .drawOver && frame.renderedKind != .pencil)) {
                         data = try await renderService.render3DPreview(scene3D: scene, waitForAvailability: true)
-                    } else {
-                        return
-                    }
+                    } else if let currentImage {
+                        data = currentImage
+                    } else { return }
                     try data.write(to: url, options: .atomic)
                     status = L("Image exported.")
                 } catch {

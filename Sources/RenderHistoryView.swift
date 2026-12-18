@@ -28,7 +28,7 @@ struct RenderHistoryView: View {
                             DisclosureGroup(L("Rendered prompt")) { ScrollView { Text(selected.prompt).font(.caption).textSelection(.enabled) }.frame(maxHeight: 100) }
                         }
                         HStack {
-                            Text(selected.renderKind == .scene3D ? L("3D render") : L("Seed: %@", String(selected.seed))).font(.caption).foregroundStyle(.secondary)
+                            Text(versionLabel(selected)).font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button(L("Restore shot description")) {
                                 guard let index else { return }
@@ -44,4 +44,12 @@ struct RenderHistoryView: View {
             }
         }.frame(width: 1000, height: 650).onAppear { selection = versions.first?.id }
     }
+    private func versionLabel(_ version: RenderVersion) -> String {
+        switch version.renderKind {
+        case .scene3D: L("3D render")
+        case .pencil: L("Pencil panel")
+        default: L("Seed: %@", String(version.seed))
+        }
+    }
+
 }

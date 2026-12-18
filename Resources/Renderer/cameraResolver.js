@@ -1686,8 +1686,46 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     // Exterior locations with building facades still define which side is outdoors.
     position.copy(clampInsideRoom(position, { ...setSpec, interior: true }, 0.06));
   }
+  if (!isPinned && applyFramingFixes && anchorSubject &&
+      !Array.isArray(from.position) && ['wide', 'extreme wide', 'medium'].includes(shotLower)) {
+    fov = frameBackFacingSubject(position, target, fov, aspect, anchorSubject, safeCastMap, shotLower);
+  }
   return { position, target, fov, lens_mm: round2(fovDegToLensMm(fov)),
     ...cameraSide(position, spec, safeCastMap, setSpec) };
+}
+
+// A small back-facing silhouette is easy to misread in wide panels. Tighten the
+// lens without moving the camera across the action or overriding a pinned view.
+function frameBackFacingSubject(position, target, fov, aspect, subject, castMap, shot) {
+  const yaw = (subject.yaw ?? subject.baseYaw ?? 0) * DEG2RAD;
+  const toCamera = position.clone().sub(subject.position).setY(0).normalize();
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const facing = subject.spec?.facing?.toward;
+  if (facing === 'camera' ||
+      (facing !== 'away_from_camera' && gridScore(toCamera.dot(forward)) > gridScore(-0.7))) return fov;
+
+  const camera = new THREE.PerspectiveCamera(fov, aspect, 0.05, 60);
+  camera.position.copy(position);
+  camera.lookAt(target);
+  camera.updateMatrixWorld(true);
+  const box = estimateCastBox(subject);
+  const screen = projectBoxNdc(box, camera);
+  const height = (screen.maxY - screen.minY) / 2;
+  const minimumHeight = 0.52;
+  if (screen.inFront < 8 || gridScore(height) >= gridScore(minimumHeight)) return fov;
+
+  const cast = [...castMap.values()];
+  const primary = new Set([subject.id]);
+  const desired = 2 * Math.atan(Math.tan(fov * DEG2RAD / 2) * height / minimumHeight) * RAD2DEG;
+  const narrowest = Math.max(22, desired);
+  for (const fraction of [1, 0.75, 0.5, 0.25]) {
+    const candidate = fov + (narrowest - fov) * fraction;
+    if (gridAngle(candidate) >= gridAngle(fov)) continue;
+    camera.fov = candidate;
+    camera.updateProjectionMatrix();
+    if (isFramingSatisfied(camera, cast, shot, primary, null, true)) return candidate;
+  }
+  return fov;
 }
 
 export { clampInsideRoom };
