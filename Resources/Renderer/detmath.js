@@ -1296,6 +1296,7 @@ function detPow(x, y) {
   }
 
   // |y| > 2^31
+  let t1, t2;
   if (iy > 0x41e00000) {
     if (iy > 0x43f00000) {
       if (ix <= 0x3fefffff) return hy < 0 ? HUGE_VAL : 0.0;
@@ -1307,69 +1308,62 @@ function detPow(x, y) {
     const w = t * t * (0.5 - t * (0.3333333333333333333333 - t * 0.25));
     const u = IVLN2_H * t;
     const v = t * IVLN2_L - w * IVLN2;
-    const t1 = withLo(u + v, 0);
-    const t2 = v - (t1 - u);
-    // Continue to p_h, p_l -> z = s * exp(p_h + p_l)
-    const pH = withLo(y * t1, 0);
-    const pL = y * t2 + (t1 * y - pH);
-    const j2 = hiWord(pH);
-    if (j2 > 0x40900000) return s * HUGE_VAL;
-    if (j2 < -1064304640) return s * 0.0;
-    return s * detExp(pH + pL);
-  }
-
-  // |y| <= 2^31
-  let nExp = 0;
-  if (ix < 0x00100000) {
-    ax *= TWO53;
-    nExp -= 53;
-    ix = hiWord(ax);
-  }
-  nExp += (ix >> 20) - 0x3ff;
-  const j = ix & 0x000fffff;
-  ix = j | 0x3ff00000;
-  let k;
-  if (j <= 0x3988e) {
-    k = 0;
-  } else if (j < 0xbb67a) {
-    k = 1;
+    t1 = withLo(u + v, 0);
+    t2 = v - (t1 - u);
   } else {
-    k = 0;
-    nExp += 1;
-    ix -= 0x00100000;
+    // |y| <= 2^31
+    let nExp = 0;
+    if (ix < 0x00100000) {
+      ax *= TWO53;
+      nExp -= 53;
+      ix = hiWord(ax);
+    }
+    nExp += (ix >> 20) - 0x3ff;
+    const j = ix & 0x000fffff;
+    ix = j | 0x3ff00000;
+    let k;
+    if (j <= 0x3988e) {
+      k = 0;
+    } else if (j < 0xbb67a) {
+      k = 1;
+    } else {
+      k = 0;
+      nExp += 1;
+      ix -= 0x00100000;
+    }
+    ax = withHi(ax, ix);
+
+    const u = ax - BP[k];
+    const v = 1.0 / (ax + BP[k]);
+    const ss = u * v;
+    const ssH = withLo(ss, 0);
+    const tH = withHi(0.0, ((ix >> 1) | 0x20000000) + 0x00080000 + (k << 18));
+    const tL = ax - (tH - BP[k]);
+    const ssL = v * ((u - ssH * tH) - ssH * tL);
+
+    const s2 = ss * ss;
+    const s2H = withLo(ssH * ssH, 0);
+    const s2L = (ss + ssH) * ssL + (ssH * ssH - s2H);
+    const r = s2 * s2 * (POW_L1 + s2 * (POW_L2 + s2 * (POW_L3 + s2 * (POW_L4 + s2 * (POW_L5 + s2 * POW_L6))))) + s2L;
+
+    t1 = withLo(3.0 + s2H + r, 0);
+    t2 = r - (t1 - 3.0 - s2H);
+    const u2 = ssH * t1;
+    const v2 = ssL * t1 + t2 * ss;
+    const pH1 = withLo(u2 + v2, 0);
+    const pL1 = v2 - (pH1 - u2);
+    const zH = CP_H * pH1;
+    const zL = CP_L * pH1 + pL1 * CP + DP_L[k];
+
+    const t = nExp * 1.0;
+    t1 = withLo(zH + zL + DP_H[k] + t, 0);
+    t2 = zL - (t1 - t - DP_H[k] - zH);
   }
-  ax = withHi(ax, ix);
-
-  const u = ax - BP[k];
-  const v = 1.0 / (ax + BP[k]);
-  const ss = u * v;
-  const ssH = withLo(ss, 0);
-  const tH = withHi(0.0, ((ix >> 1) | 0x20000000) + 0x00080000 + (k << 18));
-  const tL = ax - (tH - BP[k]);
-  const ssL = v * ((u - ssH * tH) - ssH * tL);
-
-  const s2 = ss * ss;
-  const s2H = withLo(ssH * ssH, 0);
-  const s2L = (ss + ssH) * ssL + (ssH * ssH - s2H);
-  const r = s2 * s2 * (POW_L1 + s2 * (POW_L2 + s2 * (POW_L3 + s2 * (POW_L4 + s2 * (POW_L5 + s2 * POW_L6))))) + s2L;
-
-  let t1 = withLo(3.0 + s2H + r, 0);
-  let t2 = r - (t1 - 3.0 - s2H);
-  const u2 = ssH * t1;
-  const v2 = ssL * t1 + t2 * ss;
-  let pH = withLo(u2 + v2, 0);
-  let pL = v2 - (pH - u2);
-  let zH = CP_H * pH;
-  let zL = CP_L * pH + pL * CP + DP_L[k];
-
-  const t = nExp * 1.0;
-  t1 = withLo(zH + zL + DP_H[k] + t, 0);
-  t2 = zL - (t1 - t - DP_H[k] - zH);
 
   // Compute y * (t1 + t2) = pH + pL
   const y1 = withLo(y, 0);
-  pL = (y - y1) * t1 + y * t2;
-  pH = y1 * t1;
+  const pL = (y - y1) * t1 + y * t2;
+  let pH = y1 * t1;
   let z = pL + pH;
   const jhi = hiWord(z);
   const jlo = loWord(z);

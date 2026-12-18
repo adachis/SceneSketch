@@ -1,0 +1,440 @@
+import assert from 'assert';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { Worker as NodeWorker } from 'worker_threads';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RENDERER_DIR = path.resolve(__dirname, '..');
+const CATALOG_DIR = process.env.SCENESKETCH_CATALOG_DIR || '/mnt/logira-nas1/fleet/work/scenesketch/catalog/v1';
+const SCENES_V1_1_DIR = process.env.SCENESKETCH_SCENES_DIR || '/mnt/logira-nas1/fleet/work/scenesketch/v2/integrate-src/scenes_v1_1';
+const TESTS_V1_1_DIR = '/mnt/logira-nas1/fleet/work/scenesketch/v2/renderer-v1.1/tests';
+
+// Minimal browser/worker shims for running renderer & GLTFLoader in pure Node
+const blobMap = new Map();
+let blobSeq = 1;
+if (!URL.createObjectURL) {
+  URL.createObjectURL = (blob) => {
+    const id = `blob:node/${blobSeq++}`;
+    blobMap.set(id, blob);
+    return id;
+  };
+  URL.revokeObjectURL = (id) => blobMap.delete(id);
+}
+const origFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : input.url;
+  if (url.startsWith('file://')) {
+    return new Response(fs.readFileSync(fileURLToPath(url)), { status: 200 });
+  }
+  return origFetch(input, init);
+};
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.ProgressEvent = class ProgressEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    Object.assign(this, init);
+  }
+};
+globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+globalThis.document = {
+  createElement: () => ({
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      drawImage() {},
+      getImageData: () => ({ data: new Uint8ClampedArray(0) }),
+      putImageData() {},
+    }),
+  }),
+};
+globalThis.Worker = class WorkerShim {
+  constructor(url) {
+    this.onmessage = null;
+    this.onerror = null;
+    const blob = blobMap.get(url);
+    this._ready = blob.text().then((code) => {
+      const preamble = `
+        const { parentPort } = require("worker_threads");
+        globalThis.self = globalThis;
+        globalThis.onmessage = null;
+        globalThis.postMessage = (data, transfer) => parentPort.postMessage(data, transfer);
+        parentPort.on("message", (data) => globalThis.onmessage && globalThis.onmessage({ data }));
+        globalThis.process = undefined;
+      `;
+      const w = new NodeWorker(preamble + code, { eval: true });
+      w.on('message', (data) => this.onmessage?.({ data }));
+      w.on('error', (err) => this.onerror?.(err));
+      this._w = w;
+    });
+  }
+  postMessage(data, transfer) {
+    this._ready.then(() => this._w.postMessage(data, transfer));
+  }
+  terminate() {
+    this._ready.then(() => this._w.terminate());
+  }
+};
+
+await import('../detmath.js');
+const THREE = await import('../vendor/three/build/three.module.js');
+const { CatalogStore } = await import('../catalog.js');
+const { resolveCamera, resolveCameraSpec } = await import('../cameraResolver.js');
+const { resolveCastSelection } = await import('../castBuilder.js');
+const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js');
+const { removeCastMember } = await import('../editor.js');
+const { SceneSketchRenderer } = await import('../renderer.js');
+
+// --- Fix 6: Pinned camera test (reviewer script + OTS + behind-subject) ---
+{
+  const setSpec = {
+    id: 'set.bedroom_small',
+    interior: true,
+    size: [4, 2.8, 4],
+    spots: [{ id: 'center', position: [0, 0, 0], yaw: 0 }],
+    walls: [
+      { id: 'north', normal: [0, 0, 1], center: [0, 1.4, -2] },
+      { id: 'south', normal: [0, 0, -1], center: [0, 1.4, 2] },
+    ],
+  };
+  const castMap = new Map([
+    [
+      'a',
+      {
+        id: 'a',
+        position: new THREE.Vector3(0, 0, 0),
+        headWorld: new THREE.Vector3(0, 1.5, 0),
+        yaw: 0,
+        baseYaw: 0,
+        spec: { id: 'a', at: { spot: 'center' } },
+      },
+    ],
+    [
+      'b',
+      {
+        id: 'b',
+        position: new THREE.Vector3(0, 0, -1.5),
+        headWorld: new THREE.Vector3(0, 1.5, -1.5),
+        yaw: 180,
+        baseYaw: 180,
+        spec: { id: 'b', at: { position: [0, 0, -1.5] } },
+      },
+    ],
+  ]);
+
+  // Reviewer script exact check
+  const pinnedOut = resolveCamera(
+    {
+      shot: 'extreme close-up',
+      from: { front: 'a', distance: 2.6, height: 'eye' },
+      look_at: 'a.head',
+      lens_mm: 50,
+      pinned: true,
+    },
+    castMap,
+    setSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.strictEqual(pinnedOut.lens_mm, 50, `Expected pinned lens_mm=50, got ${pinnedOut.lens_mm}`);
+
+  const unpinnedOut = resolveCamera(
+    {
+      shot: 'extreme close-up',
+      from: { front: 'a', distance: 2.6, height: 'eye' },
+      look_at: 'a.head',
+      lens_mm: 50,
+    },
+    castMap,
+    setSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.strictEqual(unpinnedOut.lens_mm, 70, `Expected unpinned ECU lens_mm=70, got ${unpinnedOut.lens_mm}`);
+
+  // Pinned OTS and behind-subject wide should keep exact lens_mm and skip OTS solver / behind-subject fix
+  const pinnedOts = resolveCamera(
+    {
+      shot: 'over the shoulder',
+      from: { behind: 'a', distance: 1.8, height: 'eye' },
+      look_at: 'b.head',
+      lens_mm: 42,
+      pinned: true,
+    },
+    castMap,
+    setSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.strictEqual(pinnedOts.lens_mm, 42);
+  assert.deepStrictEqual(pinnedOts.target.toArray(), [0, 1.5, -1.5]);
+
+  const pinnedWideBehind = resolveCamera(
+    {
+      shot: 'wide',
+      from: { behind: 'a', distance: 2.6, height: 'eye' },
+      look_at: 'a.head',
+      lens_mm: 31,
+      pinned: true,
+    },
+    castMap,
+    setSpec,
+    { width: 1024, height: 576 }
+  );
+  assert.strictEqual(pinnedWideBehind.lens_mm, 31);
+  console.log('PASS Fix 6: pinned cameras');
+}
+
+// --- Fix 2 & 3: normalizeScene + direct malformed calls ---
+{
+  // Reviewer malformed direct calls
+  const camSpec = resolveCameraSpec(
+    { set: { id: 'set.bedroom_small' }, cast: {}, props: [] },
+    [{ id: 'set.bedroom_small', spots: [] }]
+  );
+  assert.strictEqual(camSpec.shot, 'wide');
+
+  const emptyIdx = {
+    cast: {
+      bodies: [],
+      bodiesByKey: new Map(),
+      outfitsByKey: new Map(),
+      outfitStyles: [],
+      hairByKey: new Map(),
+      hairStyles: [],
+      glassesByKey: new Map(),
+      beardsByKey: new Map(),
+      linesByKey: new Map(),
+    },
+  };
+  const sel = resolveCastSelection(null, emptyIdx, [], []);
+  assert.ok(sel && sel.body);
+
+  // Duplicate cast & prop IDs
+  const warnings = [];
+  const propMap = new Map();
+  const norm = normalizeScene(
+    {
+      set: { id: 'set.bedroom_small' },
+      cast: [
+        { id: 'mildred', look: { age: 11 } },
+        { id: 'mildred', look: { age: 25 } },
+        { id: 'mildred', look: { age: 40 } },
+      ],
+      props: [
+        { id: 'prop.crate', at: { spot: 'room_center' } },
+        { id: 'prop.crate', at: { position: [1, 0, 1] } },
+      ],
+    },
+    warnings,
+    propMap
+  );
+  assert.deepStrictEqual(norm.cast.map((c) => c.id), ['mildred', 'mildred-2', 'mildred-3']);
+  assert.deepStrictEqual(norm.props.map((p) => p.id), ['prop.crate', 'prop.crate-2']);
+  assert.strictEqual(warnings.filter((w) => w.includes('Duplicate')).length, 3);
+  const propsManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'props/manifest.json'), 'utf8'));
+  const propsById = new Map(propsManifest.map((p) => [p.id, p]));
+  assert.strictEqual(resolvePropCatalogId('prop.crate-2', propsById, propMap), 'prop.crate');
+  assert.strictEqual(resolvePropCatalogId('prop.crate-2', propsById, null), 'prop.crate');
+  console.log('PASS Fix 2 & 3 (unit): normalizeScene + malformed direct calls');
+}
+
+// --- Fix 8: removeCastMember pure function ---
+{
+  const scene = {
+    format: 'scenesketch.scene/1',
+    set: { id: 'set.bedroom_small' },
+    cast: [
+      { id: 'a', at: { spot: 'bed_1' }, facing: { toward: 'b' } },
+      { id: 'b', at: { spot: 'window_1' }, facing: { toward: 'a', through: true } },
+      { id: 'c', at: { spot: 'room_center' }, facing: { toward: 'a' } },
+    ],
+    props: [],
+    camera: {
+      shot: 'medium close-up',
+      from: { front: 'a', distance: 1.4, height: 'eye' },
+      look_at: 'a.head',
+      lens_mm: 50,
+    },
+  };
+  const origJson = JSON.stringify(scene);
+  const afterA = removeCastMember(scene, 'a');
+  assert.strictEqual(JSON.stringify(scene), origJson, 'removeCastMember must be pure');
+  assert.deepStrictEqual(afterA.cast.map((c) => c.id), ['b', 'c']);
+  assert.strictEqual(afterA.cast[0].facing.toward, 'camera');
+  assert.strictEqual(afterA.cast[0].facing.through, undefined);
+  assert.strictEqual(afterA.cast[1].facing.toward, 'camera');
+  assert.strictEqual(afterA.camera.shot, 'medium close-up');
+  assert.strictEqual(afterA.camera.from.front, 'b');
+  assert.strictEqual(afterA.camera.look_at, 'b.head');
+  assert.strictEqual(afterA.camera.lens_mm, 50);
+
+  const afterB = removeCastMember(afterA, 'b');
+  assert.strictEqual(afterB.camera.from.front, 'c');
+  assert.strictEqual(afterB.camera.look_at, 'c.head');
+
+  const afterC = removeCastMember(afterB, 'c');
+  assert.strictEqual(afterC.cast.length, 0);
+  assert.deepStrictEqual(afterC.camera, { shot: 'wide', lens_mm: 28 });
+  console.log('PASS Fix 8: removeCastMember pure logic');
+}
+
+// --- Fix 9 (CatalogStore unit): interrupted load resolves cancelled & leaves gltfLoader === null ---
+{
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    return { ok: true, json: async () => [] };
+  };
+  try {
+    const testStore = new CatalogStore();
+    const loading = testStore.load('sscatalog://v1');
+    setTimeout(() => testStore.unload(), 5);
+    const res = await loading;
+    assert.strictEqual(res.cancelled, true);
+    assert.strictEqual(testStore.gltfLoader, null);
+    console.log('PASS Fix 9 (CatalogStore): interrupted load cancelled cleanly');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+}
+
+// --- Integration tests using real catalog + 51 scenes in Node ---
+const server = http.createServer((req, res) => {
+  const u = decodeURIComponent(req.url.split('?')[0]);
+  const fp = u.startsWith('/catalog/') ? path.join(CATALOG_DIR, u.slice(9)) : path.join(RENDERER_DIR, u.slice(10));
+  if (!fs.existsSync(fp)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200);
+  res.end(fs.readFileSync(fp));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const { port } = server.address();
+const baseUrl = `http://127.0.0.1:${port}/catalog/`;
+
+try {
+  await SceneSketchRenderer.loadCatalog(baseUrl);
+
+  // Collect 51 scenes
+  const { convertAll9b, loadV1AndMockCatalogs } = await import(path.join(TESTS_V1_1_DIR, 'convert_9b.mjs'));
+  const { sets } = loadV1AndMockCatalogs();
+  const scenes51 = [
+    {
+      id: 'mildred',
+      scene: {
+        format: 'scenesketch.scene/1',
+        set: { id: 'set.bedroom_small', time: 'night', lights: 'lamp_on' },
+        cast: [
+          {
+            id: 'mildred',
+            look: { age: 11, sex: 'female', outfit: 'tshirt_jeans', glasses: 'round' },
+            at: { spot: 'window_1', side: 'inside', offset: [0, 0, 0.15] },
+            facing: { toward: 'spot:window_1', through: true },
+            pose: 'pose.lean_binoculars',
+            hold: { both: 'prop.binoculars' },
+          },
+        ],
+        props: [{ id: 'prop.crate', at: { spot: 'yard_center' } }],
+        camera: { shot: 'wide', from: { behind: 'mildred', distance: 2.6, height: 'eye' }, look_at: 'mildred.head', lens_mm: 28 },
+      },
+    },
+    ...sets.map((s) => ({
+      id: s.id,
+      scene: {
+        format: 'scenesketch.scene/1',
+        set: { id: s.id, time: 'day', lights: 'daylight' },
+        cast: [
+          { id: 'elder', look: { age: 70, sex: 'male', outfit: 'cardigan' }, at: { spot: s.spots?.[0]?.id || 'room_center' }, pose: 'pose.stand_neutral' },
+          { id: 'youth', look: { age: 11, sex: 'female', outfit: 'tshirt_jeans' }, at: { spot: s.spots?.[1]?.id || 'room_center' }, pose: 'pose.stand_neutral' },
+        ],
+        props: [],
+        shot_type: 'wide',
+        focus: 'elder',
+      },
+    })),
+    ...convertAll9b().map((it) => ({ id: it.id, scene: it.scene })),
+  ];
+
+  // --- Fix 1: settle(settle(s)) === settle(s) for all 51 scenes ---
+  for (const item of scenes51) {
+    const r1 = await SceneSketchRenderer.render(item.scene, { width: 1024, height: 576, diagnosticsOnly: true });
+    const s2 = structuredClone(item.scene);
+    // Apply settled positions onto unpinned items (skipping spot-seated cast where seatY relies on spot)
+    const castById = new Map((s2.cast || []).map((c) => [c.id, c]));
+    for (const mv of r1.diagnostics.settled || []) {
+      if (mv.kind === 'cast') {
+        const c = castById.get(mv.id);
+        if (c && !(c.pose || '').includes('sit_')) {
+          c.at = { position: mv.to };
+        }
+      } else if (mv.kind === 'prop') {
+        const p = (s2.props || []).find((pr) => pr.id === mv.id);
+        if (p) p.at = { position: mv.to };
+      }
+    }
+    const r2 = await SceneSketchRenderer.render(s2, { width: 1024, height: 576, diagnosticsOnly: true });
+    assert.deepStrictEqual(
+      r2.diagnostics.cast.map((c) => c.screenBox),
+      r1.diagnostics.cast.map((c) => c.screenBox),
+      `settle(settle(s)) differed for ${item.id}`
+    );
+  }
+  console.log(`PASS Fix 1 (Node): settle(settle(s)) === settle(s) across ${scenes51.length} scenes`);
+
+  // --- Fix 9 (Renderer): 10 renders interrupted by unload(), then render again ---
+  const mildred = scenes51[0].scene;
+  const expectedMildred = await SceneSketchRenderer.render(mildred, { width: 512, height: 288, diagnosticsOnly: true });
+  const batch = [];
+  for (let i = 0; i < 10; i++) {
+    batch.push(SceneSketchRenderer.render(scenes51[i % scenes51.length].scene, { width: 512, height: 288, diagnosticsOnly: true }));
+  }
+  const unloadPromise = SceneSketchRenderer.unload();
+  const afterUnloadRender = await SceneSketchRenderer.render(mildred, { width: 512, height: 288, diagnosticsOnly: true });
+  await unloadPromise;
+  const batchResults = await Promise.all(batch);
+  assert.strictEqual(batchResults.length, 10);
+  assert.strictEqual(afterUnloadRender.cancelled, undefined);
+  assert.deepStrictEqual(afterUnloadRender.diagnostics.camera, expectedMildred.diagnostics.camera);
+  assert.deepStrictEqual(afterUnloadRender.diagnostics.cast, expectedMildred.diagnostics.cast);
+  console.log('PASS Fix 9 (Node): 10 renders + mid-way unload() + re-render');
+
+  // --- Fix 3 (Fuzz): 2,000 mutated scenes through resolveCamera ---
+  let fuzzed = 0;
+  let rngState = 0x12345678;
+  const rand = () => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 0x100000000;
+  };
+  const garbageValues = [null, undefined, 0, -1e30, 1e30, Infinity, -Infinity, NaN, 'NaN', 'bad', '', {}, [], [NaN, 'x', Infinity], true, false];
+  const pickGarbage = () => garbageValues[Math.floor(rand() * garbageValues.length)];
+  const mutateVal = (val, depth = 0) => {
+    if (depth > 4) return val;
+    if (rand() < 0.18) return pickGarbage();
+    if (Array.isArray(val)) {
+      if (rand() < 0.15) return pickGarbage();
+      return val.map((x) => mutateVal(x, depth + 1));
+    }
+    if (val && typeof val === 'object') {
+      const out = {};
+      for (const k of Object.keys(val)) {
+        if (rand() < 0.15) continue; // drop key
+        out[k] = mutateVal(val[k], depth + 1);
+      }
+      if (rand() < 0.1) out.extra = pickGarbage();
+      return out;
+    }
+    return val;
+  };
+
+  for (let i = 0; i < 2000; i++) {
+    const base = scenes51[i % scenes51.length].scene;
+    const mutated = mutateVal(base);
+    const cam = SceneSketchRenderer.resolveCamera(mutated);
+    assert.ok(Array.isArray(cam.position) && cam.position.every(Number.isFinite));
+    assert.ok(Array.isArray(cam.target) && cam.target.every(Number.isFinite));
+    assert.ok(Number.isFinite(cam.lens_mm));
+    fuzzed++;
+  }
+  console.log(`PASS Fix 3 (resolveCamera fuzz): ${fuzzed}/2000 mutated scenes resolved without throwing`);
+} finally {
+  await SceneSketchRenderer.unload();
+  server.close();
+}

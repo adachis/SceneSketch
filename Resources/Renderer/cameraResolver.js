@@ -158,12 +158,15 @@ function isThroughMember(member, spotsMap) {
  * Port of `camera_resolver.py:_normalize_facing_and_at`.
  */
 export function normalizeFacingAndAt(scene, setSpec) {
+  if (!scene || typeof scene !== 'object') return;
   const spotsMap = getSpotsMap(setSpec);
+  const propsList = Array.isArray(scene.props) ? scene.props : [];
+  const castList = Array.isArray(scene.cast) ? scene.cast : [];
 
   const propSpotMap = new Map();
-  for (const p of scene.props || []) {
+  for (const p of propsList) {
     if (p && typeof p === 'object' && typeof p.id === 'string') {
-      const at = p.at || {};
+      const at = (p.at && typeof p.at === 'object') ? p.at : {};
       if (typeof at.spot === 'string' && spotsMap.has(at.spot)) {
         propSpotMap.set(p.id, `spot:${at.spot}`);
       }
@@ -175,9 +178,9 @@ export function normalizeFacingAndAt(scene, setSpec) {
   }
 
   const propHolderMap = new Map();
-  for (const m of scene.cast || []) {
+  for (const m of castList) {
     if (!m || typeof m !== 'object') continue;
-    const at = m.at || {};
+    const at = (m.at && typeof m.at === 'object') ? m.at : {};
     const sp = spotsMap.get(at.spot || '');
     if (typeof at.side === 'string' && !(sp?.sides && sp.sides.length)) {
       delete at.side;
@@ -192,8 +195,8 @@ export function normalizeFacingAndAt(scene, setSpec) {
     }
   }
 
-  const castIds = new Set((scene.cast || []).filter((m) => m && m.id).map((m) => m.id));
-  for (const m of scene.cast || []) {
+  const castIds = new Set(castList.filter((m) => m && m.id).map((m) => m.id));
+  for (const m of castList) {
     if (!m || typeof m !== 'object') continue;
     const facing = m.facing;
     if (!facing || typeof facing !== 'object') continue;
@@ -287,7 +290,10 @@ function computeEmptyCastPosition(targetSpotId, setSpec, shotType) {
  * Port of `camera_resolver.py:resolve_camera_spec`.
  */
 export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, focus = null) {
-  const setId = scene?.set?.id || '';
+  const safeScene = scene && typeof scene === 'object' ? scene : {};
+  const setId = (safeScene.set && typeof safeScene.set === 'object' && typeof safeScene.set.id === 'string')
+    ? safeScene.set.id
+    : '';
   const setsList = Array.isArray(setsListOrCatalog)
     ? setsListOrCatalog
     : (setsListOrCatalog?.sets || []);
@@ -295,11 +301,13 @@ export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, foc
   const spotsMap = getSpotsMap(setSpec);
   const spotsList = getSpotsList(setSpec);
 
-  const cast = (scene?.cast || []).filter((m) => m && typeof m === 'object' && m.id);
+  const rawCast = Array.isArray(safeScene.cast) ? safeScene.cast : [];
+  const rawProps = Array.isArray(safeScene.props) ? safeScene.props : [];
+  const cast = rawCast.filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && m.id);
   const castById = new Map(cast.map((m) => [m.id, m]));
-  const props = (scene?.props || []).filter((p) => p && typeof p === 'object');
+  const props = rawProps.filter((p) => p && typeof p === 'object');
 
-  let rawShot = String(shotType || scene?.shot_type || '').trim();
+  let rawShot = String(shotType || safeScene.shot_type || '').trim();
   if (!V0_SHOTS.has(rawShot) && rawShot !== 'insert') {
     rawShot = (!cast.length || cast.length >= 3) ? 'wide' : 'medium';
   }
@@ -593,42 +601,51 @@ export function resolveCameraSpec(scene, setsListOrCatalog, shotType = null, foc
  * Port of `camera_resolver.py:resolve_scene_layout`.
  */
 export function resolveSceneLayout(layout, setsListOrCatalog) {
+  const safeLayout = layout && typeof layout === 'object' ? layout : {};
   const setsList = Array.isArray(setsListOrCatalog)
     ? setsListOrCatalog
     : (setsListOrCatalog?.sets || []);
-  const setId = layout?.set?.id || '';
+  const setObj = (safeLayout.set && typeof safeLayout.set === 'object' && !Array.isArray(safeLayout.set))
+    ? safeLayout.set
+    : {};
+  const setId = typeof setObj.id === 'string' ? setObj.id : '';
   const setSpec = setsList.find((s) => s.id === setId) || { id: setId, spots: [], interior: true };
 
   const scene = {
-    format: layout.format || 'scenesketch.scene/1',
-    set: structuredClone(layout.set || {}),
-    cast: structuredClone(layout.cast || []),
-    props: structuredClone(layout.props || []),
+    format: typeof safeLayout.format === 'string' ? safeLayout.format : 'scenesketch.scene/1',
+    set: structuredClone(setObj),
+    cast: Array.isArray(safeLayout.cast) ? structuredClone(safeLayout.cast) : [],
+    props: Array.isArray(safeLayout.props) ? structuredClone(safeLayout.props) : [],
   };
   normalizeFacingAndAt(scene, setSpec);
-  scene.camera = resolveCameraSpec(scene, setsList, layout.shot_type, layout.focus);
+  scene.camera = resolveCameraSpec(scene, setsList, safeLayout.shot_type, safeLayout.focus);
   return scene;
+}
+
+function finiteOr(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 /**
  * Resolve a spot-based or explicit position into world { position, yaw, seatY }.
  */
 export function resolveAtPlacement(at, setSpec, warnings = null) {
-  if (!at) {
+  if (!at || typeof at !== 'object') {
     return { position: new THREE.Vector3(0, 0, 0), yaw: 0, seatY: null };
   }
-  if (Array.isArray(at.position) && at.position.length === 3) {
+  if (Array.isArray(at.position) && at.position.length >= 3) {
     return {
-      position: new THREE.Vector3(Number(at.position[0]), Number(at.position[1]), Number(at.position[2])),
+      position: new THREE.Vector3(finiteOr(at.position[0]), finiteOr(at.position[1]), finiteOr(at.position[2])),
       yaw: 0,
       seatY: null,
     };
   }
-  let spot = findSpot(setSpec, at.spot);
+  let spot = typeof at.spot === 'string' ? findSpot(setSpec, at.spot) : null;
   if (!spot) {
     const list = getSpotsList(setSpec);
     spot = list[0] || null;
-    if (warnings) {
+    if (warnings && at.spot !== undefined) {
       warnings.push(`Unknown spot "${at.spot}" in set "${setSpec?.id}"; using fallback`);
     }
     if (!spot) {
@@ -637,27 +654,27 @@ export function resolveAtPlacement(at, setSpec, warnings = null) {
   }
 
   let basePos = spot.position || [0, 0, 0];
-  let baseYaw = spot.yaw || 0;
-  if (at.side) {
+  let baseYaw = finiteOr(spot.yaw, 0);
+  if (typeof at.side === 'string') {
     if (spot[at.side] && Array.isArray(spot[at.side].position)) {
       basePos = spot[at.side].position;
-      baseYaw = spot[at.side].yaw ?? baseYaw;
+      baseYaw = finiteOr(spot[at.side].yaw, baseYaw);
     } else if (spot.sides && !Array.isArray(spot.sides) && spot.sides[at.side]) {
       basePos = spot.sides[at.side].position;
-      baseYaw = spot.sides[at.side].yaw ?? baseYaw;
+      baseYaw = finiteOr(spot.sides[at.side].yaw, baseYaw);
     }
   }
 
-  const worldPos = new THREE.Vector3(Number(basePos[0]), Number(basePos[1]), Number(basePos[2]));
-  if (Array.isArray(at.offset) && at.offset.length === 3) {
-    const localOffset = new THREE.Vector3(Number(at.offset[0]), Number(at.offset[1]), Number(at.offset[2]));
+  const worldPos = new THREE.Vector3(finiteOr(basePos[0]), finiteOr(basePos[1]), finiteOr(basePos[2]));
+  if (Array.isArray(at.offset) && at.offset.length >= 3) {
+    const localOffset = new THREE.Vector3(finiteOr(at.offset[0]), finiteOr(at.offset[1]), finiteOr(at.offset[2]));
     localOffset.applyAxisAngle(WORLD_UP, baseYaw * DEG2RAD);
     worldPos.add(localOffset);
   }
   return {
     position: worldPos,
     yaw: baseYaw,
-    seatY: typeof spot.seatY === 'number' ? spot.seatY : null,
+    seatY: typeof spot.seatY === 'number' && Number.isFinite(spot.seatY) ? spot.seatY : null,
   };
 }
 
@@ -709,9 +726,19 @@ function shotPreset(shotName = 'wide', isThrough = false, isAtDoor = false, appl
   return presets[key] || presets.wide;
 }
 
+export function resolveCameraFovDeg(
+  lensMm = 28,
+  shotName = 'wide',
+  { pinned = false, isThrough = false, isAtDoor = false, applyFramingFixes = true } = {}
+) {
+  const baseLens = (typeof lensMm === 'number' && Number.isFinite(lensMm) && lensMm > 0) ? lensMm : 28;
+  const scale = pinned ? 1 : shotPreset(shotName, isThrough, isAtDoor, applyFramingFixes).lensScale;
+  return THREE.MathUtils.clamp(lensMmToFovDeg(baseLens * scale), 16, 82);
+}
+
 export function resolveLookAtPoint(lookAt, castMap, setSpec) {
   if (Array.isArray(lookAt) && lookAt.length >= 3) {
-    return new THREE.Vector3(Number(lookAt[0]), Number(lookAt[1]), Number(lookAt[2]));
+    return new THREE.Vector3(finiteOr(lookAt[0]), finiteOr(lookAt[1], 1.0), finiteOr(lookAt[2]));
   }
   if (typeof lookAt === 'string') {
     if (lookAt.startsWith('spot:')) {
@@ -1264,15 +1291,16 @@ function enforceFramingRequirements({ position, target, fov, aspect, castMap, se
  * Compute camera position, target, and vertical FOV from `camera` block.
  */
 export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
+  const safeCastMap = castMap instanceof Map ? castMap : new Map();
   const width = options.width || 1024;
   const height = options.height || 576;
   const aspect = width / height;
   const applyFramingFixes = options.applyFramingFixes !== false;
 
-  const spec = cameraSpec || {};
-  const from = spec.from || {};
-  const dirKey = ['behind', 'front', 'left', 'right'].find((k) => from[k]);
-  const anchorSubject = dirKey ? castMap.get(from[dirKey]) : null;
+  const spec = (cameraSpec && typeof cameraSpec === 'object' && !Array.isArray(cameraSpec)) ? cameraSpec : {};
+  const from = (spec.from && typeof spec.from === 'object' && !Array.isArray(spec.from)) ? spec.from : {};
+  const dirKey = ['behind', 'front', 'left', 'right'].find((k) => typeof from[k] === 'string' && from[k]);
+  const anchorSubject = dirKey ? safeCastMap.get(from[dirKey]) : null;
   const isThrough = Boolean(
     anchorSubject && anchorSubject.spec?.facing?.through && dirKey === 'behind'
   );
@@ -1280,11 +1308,19 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     anchorSubject && anchorSubject.spec?.at?.spot === 'door' && dirKey === 'behind'
   );
 
+  const isPinned = Boolean(spec.pinned);
   const preset = shotPreset(spec.shot, isThrough, isAtDoor, applyFramingFixes);
-  const baseLens = spec.lens_mm || 28;
-  let fov = THREE.MathUtils.clamp(lensMmToFovDeg(baseLens * preset.lensScale), 16, 82);
+  const baseLens = (typeof spec.lens_mm === 'number' && Number.isFinite(spec.lens_mm) && spec.lens_mm > 0)
+    ? spec.lens_mm
+    : 28;
+  let fov = resolveCameraFovDeg(baseLens, spec.shot, {
+    pinned: isPinned,
+    isThrough,
+    isAtDoor,
+    applyFramingFixes,
+  });
 
-  const target = resolveLookAtPoint(spec.look_at, castMap, setSpec);
+  const target = resolveLookAtPoint(spec.look_at, safeCastMap, setSpec);
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
 
   const openingInfo = isThrough ? resolveOpeningInfo(anchorSubject, setSpec) : null;
@@ -1295,10 +1331,11 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   }
 
   let position = new THREE.Vector3(0, 1.4, 2.2);
-  if (Array.isArray(from.position)) {
-    position.set(Number(from.position[0]), Number(from.position[1]), Number(from.position[2]));
+  if (Array.isArray(from.position) && from.position.length >= 3) {
+    position.set(finiteOr(from.position[0]), finiteOr(from.position[1], 1.4), finiteOr(from.position[2], 2.2));
   } else if (dirKey && anchorSubject) {
-    const baseDist = (from.distance ?? 2.6) * preset.distScale;
+    const rawDist = (typeof from.distance === 'number' && Number.isFinite(from.distance)) ? from.distance : 2.6;
+    const baseDist = rawDist * preset.distScale;
     const facing = anchorSubject.spec?.facing || {};
     const yawDeg =
       facing.toward === 'camera'
@@ -1353,12 +1390,12 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     }
 
     // Framing fix 1: Over-the-shoulder separation (foreground head in side third, overlap < 20%).
-    if (applyFramingFixes && shotLower === 'over the shoulder' && dirKey === 'behind') {
+    if (!isPinned && applyFramingFixes && shotLower === 'over the shoulder' && dirKey === 'behind') {
       let bgEntry = null;
       if (typeof spec.look_at === 'string' && !spec.look_at.startsWith('spot:')) {
         const cid = spec.look_at.split('.')[0];
-        if (castMap.has(cid) && cid !== anchorSubject.id) {
-          bgEntry = castMap.get(cid);
+        if (safeCastMap.has(cid) && cid !== anchorSubject.id) {
+          bgEntry = safeCastMap.get(cid);
         }
       }
       if (bgEntry) {
@@ -1374,7 +1411,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
           baseLens,
           setSpec,
           aspect,
-          allCast: Array.from(castMap.values()),
+          allCast: Array.from(safeCastMap.values()),
         });
         if (ots) {
           position.copy(ots.position);
@@ -1387,13 +1424,14 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     // Two-shot framing: when camera is from left/right (or behind in medium) targeting another cast member,
     // aim between both cast members so the anchor cast member stays inside the frustum.
     if (
+      !isPinned &&
       applyFramingFixes &&
       (dirKey === 'left' || dirKey === 'right' || (dirKey === 'behind' && shotLower === 'medium')) &&
       typeof spec.look_at === 'string' &&
       !spec.look_at.startsWith('spot:')
     ) {
       const cid = spec.look_at.split('.')[0];
-      const otherEntry = castMap.get(cid);
+      const otherEntry = safeCastMap.get(cid);
       if (otherEntry && otherEntry.id !== anchorSubject.id) {
         const subHead = anchorSubject.headWorld || anchorSubject.position.clone().add(new THREE.Vector3(0, 1.4, 0));
         target.lerp(subHead, 0.45);
@@ -1405,7 +1443,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
 
     // Framing fix 2: Keep behind-subject at >= 35% of frame height in wide/extreme wide shots,
     // keep interior through-opening cameras inside the room, and fit opening corners in frame.
-    if (applyFramingFixes && dirKey === 'behind' && (shotLower === 'wide' || shotLower === 'extreme wide')) {
+    if (!isPinned && applyFramingFixes && dirKey === 'behind' && (shotLower === 'wide' || shotLower === 'extreme wide')) {
       if (isThrough && setSpec?.interior) {
         position = clampInsideRoom(position, setSpec, 0.30);
       }
@@ -1459,7 +1497,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     }
   }
 
-  if (applyFramingFixes && setSpec?.interior && setSpec.id !== 'set.car_interior' && !Array.isArray(from.position)) {
+  if (!isPinned && applyFramingFixes && setSpec?.interior && setSpec.id !== 'set.car_interior' && !Array.isArray(from.position)) {
     const preClamp = position.clone();
     position = clampInsideRoom(position, setSpec, 0.28);
     const clampAmt = preClamp.distanceTo(position);
@@ -1499,13 +1537,13 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     }
   }
 
-  if (applyFramingFixes && !Array.isArray(from.position)) {
+  if (!isPinned && applyFramingFixes && !Array.isArray(from.position)) {
     const enforced = enforceFramingRequirements({
       position,
       target,
       fov,
       aspect,
-      castMap,
+      castMap: safeCastMap,
       setSpec,
       spec,
       anchorSubject,

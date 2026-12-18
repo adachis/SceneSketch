@@ -21,13 +21,14 @@ import {
   computeYawToward,
   findSpot,
   fovDegToLensMm,
-  lensMmToFovDeg,
   normalizeFacingAndAt,
   resolveAtPlacement,
   resolveCamera as resolveCameraGeometry,
+  resolveCameraFovDeg,
   resolveCameraSpec,
   resolveLookAtPoint,
 } from './cameraResolver.js';
+import { isTransparentOrGlassMesh, normalizeScene, resolvePropCatalogId } from './normalize.js';
 import { settleLayout } from './settle.js';
 import { resolveCameraAndHideOccluders, hideOccludersForView } from './occluders.js';
 import { setupSceneLighting } from './lighting.js';
@@ -45,6 +46,81 @@ export function disposeActiveEditor() {
   if (activeEditor) {
     activeEditor.dispose();
   }
+}
+
+/**
+ * Pure helper that removes a cast member from a scene JSON object, retargeting
+ * dangling `facing.toward` references to `"camera"` and re-anchoring `camera`
+ * on the first remaining cast member (or a wide set shot if none remain).
+ */
+export function removeCastMember(scene, id) {
+  let next;
+  try {
+    next = structuredClone(scene && typeof scene === 'object' ? scene : {});
+  } catch {
+    next = {};
+  }
+  if (!next || typeof next !== 'object' || Array.isArray(next)) {
+    next = {};
+  }
+
+  const rawCast = Array.isArray(next.cast) ? next.cast : [];
+  next.cast = rawCast.filter((m) => m && typeof m === 'object' && m.id !== id);
+
+  const isRefToDeleted = (val) =>
+    typeof val === 'string' && !val.startsWith('spot:') && (val === id || val.startsWith(`${id}.`));
+
+  for (const m of next.cast) {
+    if (m.facing && typeof m.facing === 'object' && isRefToDeleted(m.facing.toward)) {
+      m.facing = { ...m.facing, toward: 'camera' };
+      delete m.facing.through;
+    }
+  }
+
+  const firstRemaining = next.cast.find((m) => typeof m?.id === 'string' && m.id) || null;
+
+  if (next.camera && typeof next.camera === 'object' && !Array.isArray(next.camera)) {
+    const cam = next.camera;
+    const from = (cam.from && typeof cam.from === 'object' && !Array.isArray(cam.from)) ? cam.from : null;
+    const dirKey = from ? ['behind', 'front', 'left', 'right'].find((k) => from[k] === id) : null;
+    const lookAtMatches = isRefToDeleted(cam.look_at);
+
+    if (dirKey || lookAtMatches) {
+      if (firstRemaining) {
+        const nextCam = { ...cam };
+        if (dirKey) {
+          nextCam.from = { ...from, [dirKey]: firstRemaining.id };
+        } else if (!from || Object.keys(from).length === 0) {
+          nextCam.from = { front: firstRemaining.id, distance: 2.6, height: 'eye' };
+        }
+        if (lookAtMatches) {
+          const dotIdx = cam.look_at.indexOf('.');
+          const part = dotIdx >= 0 ? cam.look_at.slice(dotIdx + 1) : 'head';
+          nextCam.look_at = `${firstRemaining.id}.${part || 'head'}`;
+        } else if (!nextCam.look_at) {
+          nextCam.look_at = `${firstRemaining.id}.head`;
+        }
+        if (!nextCam.shot) {
+          nextCam.shot = typeof next.shot_type === 'string' && next.shot_type ? next.shot_type : 'wide';
+        }
+        next.camera = nextCam;
+      } else {
+        next.camera = { shot: 'wide', lens_mm: 28 };
+      }
+    }
+  }
+
+  if (isRefToDeleted(next.focus)) {
+    if (firstRemaining) {
+      const dotIdx = next.focus.indexOf('.');
+      const part = dotIdx >= 0 ? `.${next.focus.slice(dotIdx + 1)}` : '';
+      next.focus = `${firstRemaining.id}${part}`;
+    } else {
+      delete next.focus;
+    }
+  }
+
+  return next;
 }
 
 function round1(n) {
@@ -148,6 +224,7 @@ function attachSelectionOutlines(root, accentColor, baseThickness) {
 }
 
 function disposeObjectMaterials(root) {
+  if (!root || root.cancelled) return;
   root.traverse((obj) => {
     if (obj.isMesh) {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -155,7 +232,7 @@ function disposeObjectMaterials(root) {
         if (m && typeof m.dispose === 'function') m.dispose();
       }
     }
-    if (obj.userData?.isTurnHandle && obj.geometry) {
+    if ((obj.userData?.isTurnHandle || obj.geometry?.userData?._ownedGeometry) && obj.geometry) {
       obj.geometry.dispose();
     }
   });
@@ -215,6 +292,7 @@ function enumerateSpotCandidates(setSpec) {
     : Object.values(setSpec?.spots || {});
   for (const sp of list) {
     if (!sp || !sp.id) continue;
+    const baseSeatY = typeof sp.seatY === 'number' && Number.isFinite(sp.seatY) ? sp.seatY : null;
     if (Array.isArray(sp.sides) && sp.sides.length) {
       for (const side of sp.sides) {
         const sub = sp[side] || sp.sides?.[side];
@@ -226,6 +304,7 @@ function enumerateSpotCandidates(setSpec) {
           y: Number(pos[1]),
           z: Number(pos[2]),
           yaw: Number(sub?.yaw ?? sp.yaw ?? 0),
+          seatY: typeof sub?.seatY === 'number' && Number.isFinite(sub.seatY) ? sub.seatY : baseSeatY,
         });
       }
     } else {
@@ -237,6 +316,7 @@ function enumerateSpotCandidates(setSpec) {
         y: Number(pos[1]),
         z: Number(pos[2]),
         yaw: Number(sp.yaw || 0),
+        seatY: baseSeatY,
       });
     }
   }
@@ -247,6 +327,20 @@ function findSnapSpot(x, z, setSpec) {
   let best = null;
   let bestDist = SNAP_DISTANCE_M;
   for (const cand of enumerateSpotCandidates(setSpec)) {
+    const d = Math.hypot(x - cand.x, z - cand.z);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function findNearestSeatSpot(x, z, setSpec) {
+  let best = null;
+  let bestDist = SNAP_DISTANCE_M;
+  for (const cand of enumerateSpotCandidates(setSpec)) {
+    if (typeof cand.seatY !== 'number') continue;
     const d = Math.hypot(x - cand.x, z - cand.z);
     if (d <= bestDist) {
       bestDist = d;
@@ -570,18 +664,16 @@ export async function mountEditor(store, container, initialScene, options = {}) 
 
   async function applySceneInternal(sceneInput) {
     if (disposed) return;
-    let sceneJson;
-    try {
-      sceneJson = structuredClone(sceneInput || {});
-    } catch {
-      sceneJson = {};
-    }
+    await store.ensureLoaded();
+    if (disposed) return;
 
     substitutions = [];
     warnings = [];
+    const propCatalogIds = new Map();
+    const sceneJson = normalizeScene(sceneInput, warnings, propCatalogIds);
 
     const setCfg = sceneJson.set || {};
-    const resolvedSetSpec = resolveCatalogEntry(
+    let resolvedSetSpec = resolveCatalogEntry(
       store.setsById,
       store.sets,
       setCfg.id || 'set.bedroom_small',
@@ -599,16 +691,40 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         disposeObjectMaterials(setGroup);
         setGroup = null;
       }
-      const built = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
+      let built = null;
+      try {
+        built = await buildSet(setSpec, (k, f) => store.loadModel(k, f));
+      } catch (err) {
+        warnings.push(`Failed set "${setSpec.id}": ${err.message}`);
+        const fallbackSet = store.sets[0];
+        if (fallbackSet && fallbackSet.id !== setSpec.id) {
+          substitutions.push({ requested: setSpec.id, used: fallbackSet.id, reason: 'set load failed; using fallback' });
+          try {
+            built = await buildSet(fallbackSet, (k, f) => store.loadModel(k, f));
+            setSpec = fallbackSet;
+          } catch (err2) {
+            warnings.push(`Failed fallback set "${fallbackSet.id}": ${err2.message}`);
+          }
+        }
+      }
+      if (built?.cancelled) return;
       if (disposed) {
-        disposeObjectMaterials(built.setGroup);
+        if (built?.setGroup) disposeObjectMaterials(built.setGroup);
         return;
       }
-      setGroup = built.setGroup;
-      walls = built.walls;
-      lamps = built.lamps;
+      if (built && built.setGroup) {
+        setGroup = built.setGroup;
+        walls = built.walls;
+        lamps = built.lamps;
+      } else {
+        setGroup = new THREE.Group();
+        setGroup.name = setSpec.id || 'set';
+        setGroup.userData.pickInfo = { kind: 'set', id: setSpec.id || 'set' };
+        walls = new Map();
+        lamps = [];
+      }
       threeScene.add(setGroup);
-      setCacheKey = nextSetKey;
+      setCacheKey = setSpec.id;
       lightKeyBase = null;
     }
     occluderDragSlow = false;
@@ -620,6 +736,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     for (let idx = 0; idx < rawProps.length; idx++) {
       const propItem = rawProps[idx];
       if (!propItem || !propItem.id) continue;
+      const catalogPropId = resolvePropCatalogId(propItem.id, store.propsById, propCatalogIds);
       const cacheKey = `${idx}:${propItem.id}`;
       let cached = propCache.get(cacheKey);
       let propObj;
@@ -632,8 +749,14 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         propCache.delete(cacheKey);
         propObj.visible = true;
       } else {
-        propSpec = resolveCatalogEntry(store.propsById, store.props, propItem.id, substitutions, 'prop');
-        propObj = await store.loadModel('props', propSpec.file);
+        try {
+          propSpec = resolveCatalogEntry(store.propsById, store.props, catalogPropId, substitutions, 'prop');
+          propObj = await store.loadModel('props', propSpec.file);
+        } catch (err) {
+          warnings.push(`Failed prop "${propItem.id}": ${err.message}`);
+          continue;
+        }
+        if (propObj?.cancelled) return;
         if (disposed) {
           disposeObjectMaterials(propObj);
           return;
@@ -712,16 +835,24 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         entry.baseYaw = spotYaw;
         entry.seatY = seatY;
       } else {
-        const selection = resolveCastSelection(member.look || {}, store, substitutions, warnings);
-        const poseEntry = resolveCatalogEntry(
-          store.posesById,
-          store.poses,
-          member.pose || 'pose.stand_neutral',
-          substitutions,
-          'pose'
-        );
-        const poseDef = await store.getPoseData(poseEntry);
-        const charRoot = await composeCastMember(selection, (k, f) => store.loadModel(k, f));
+        let selection, poseEntry, poseDef, charRoot;
+        try {
+          selection = resolveCastSelection(member.look || {}, store, substitutions, warnings);
+          poseEntry = resolveCatalogEntry(
+            store.posesById,
+            store.poses,
+            member.pose || 'pose.stand_neutral',
+            substitutions,
+            'pose'
+          );
+          poseDef = await store.getPoseData(poseEntry);
+          if (poseDef?.cancelled) return;
+          charRoot = await composeCastMember(selection, (k, f) => store.loadModel(k, f));
+        } catch (err) {
+          warnings.push(`Failed cast "${member.id}": ${err.message}`);
+          continue;
+        }
+        if (charRoot?.cancelled) return;
         if (disposed) {
           disposeObjectMaterials(charRoot);
           return;
@@ -770,6 +901,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
               { filter: (p) => p.holdable && p.holdable !== 'none' }
             );
             const heldObj = await store.loadModel('props', propSpec.file);
+            if (heldObj?.cancelled) return;
             if (disposed) {
               disposeObjectMaterials(heldObj);
               return;
@@ -798,7 +930,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         const selectionOutlines = attachSelectionOutlines(charRoot, accentColor, 0.012);
         threeScene.add(charRoot);
 
-        const estEye = selection.body.height_m ? selection.body.height_m * 0.92 : 1.5;
+        const estEye = selection.body?.height_m ? selection.body.height_m * 0.92 : 1.5;
         entry = {
           id: member.id,
           sig,
@@ -868,30 +1000,9 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     castEntries = nextCastList;
     castMap = nextCastMap;
 
-    // Settle layout on mount / setScene (only unpinned items).
-    const preCastPos = new Map(castEntries.map((c) => [c.id, c.position.clone()]));
-    const prePropPos = new Map(propEntries.map((p) => [p.idx, p.position.clone()]));
+    // Settle layout on mount / setScene (only unpinned items). Never write back settled positions.
     const settled = settleLayout({ castList: castEntries, propEntries, setGroup, setSpec });
     lastSettled = settled;
-    if (settled.length > 0) {
-      for (const entry of castEntries) {
-        const prev = preCastPos.get(entry.id);
-        if (prev && prev.distanceTo(entry.position) > 1e-4) {
-          entry.spec.at = {
-            position: [round3(entry.position.x), round3(entry.position.y), round3(entry.position.z)],
-          };
-        }
-      }
-      for (const pEntry of propEntries) {
-        const prev = prePropPos.get(pEntry.idx);
-        if (prev && prev.distanceTo(pEntry.position) > 1e-4) {
-          pEntry.spec.at = {
-            position: [round3(pEntry.position.x), round3(pEntry.position.y), round3(pEntry.position.z)],
-          };
-          pEntry.atSpot = null;
-        }
-      }
-    }
 
     // Refresh inter-cast facing after settling, then compute initial camera for `toward: "camera"`.
     for (const entry of castEntries) {
@@ -903,10 +1014,16 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       }
     }
 
-    const camSpec = sceneJson.camera && Object.keys(sceneJson.camera).length
-      ? sceneJson.camera
-      : resolveCameraSpec(sceneJson, store.sets, sceneJson.shot_type, sceneJson.focus);
-    const hasExplicitPos = Array.isArray(camSpec?.from?.position);
+    const rawCam = sceneJson.camera;
+    const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
+    const camSpec = hasCamPlacement
+      ? rawCam
+      : {
+          ...resolveCameraSpec(sceneJson, store.sets, rawCam?.shot || sceneJson.shot_type, sceneJson.focus),
+          ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
+          ...(rawCam?.pinned ? { pinned: true } : {}),
+        };
+    const hasExplicitPos = Array.isArray(camSpec?.from?.position) || Boolean(camSpec?.pinned);
     const initCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
       width: viewWidth,
       height: viewHeight,
@@ -996,7 +1113,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     camera.updateProjectionMatrix();
     camera.position.copy(finalCam.position);
     cameraTarget.copy(finalCam.target);
-    cameraLensMm = typeof camSpec.lens_mm === 'number'
+    cameraLensMm = (camSpec.pinned && typeof camSpec.lens_mm === 'number')
       ? clamp(camSpec.lens_mm, 18, 85)
       : clamp(fovDegToLensMm(finalCam.fov), 18, 85);
     camera.lookAt(cameraTarget);
@@ -1037,10 +1154,6 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     updateSelectionOutlines();
     renderer.shadowMap.needsUpdate = true;
     renderNow();
-
-    if (settled.length > 0) {
-      onChange(structuredClone(currentScene), { kind: 'settle', id: null });
-    }
   }
 
   function getSelectedItem() {
@@ -1074,6 +1187,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       const obj = hit.object;
       if (!obj || obj.userData?.isOutline || obj.userData?.isTurnHandle) continue;
       if (!isHierarchyVisible(obj)) continue;
+      if (isTransparentOrGlassMesh(obj)) continue;
       let cur = obj;
       while (cur) {
         if (cur.userData?.pickInfo) {
@@ -1089,8 +1203,10 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     return null;
   }
 
-  function commitMove(item, x, y, z, snapSpot) {
-    if (snapSpot) {
+  function commitMove(item, x, y, z, snapSpot, customAt = null) {
+    if (customAt) {
+      item.spec.at = customAt;
+    } else if (snapSpot) {
       item.spec.at = snapSpot.side
         ? { spot: snapSpot.spot, side: snapSpot.side }
         : { spot: snapSpot.spot };
@@ -1155,6 +1271,14 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   const floorPlane = new THREE.Plane(WORLD_UP, 0);
   const planeHit = new THREE.Vector3();
 
+  function trySetPointerCapture(pointerId) {
+    try {
+      canvas.setPointerCapture?.(pointerId);
+    } catch {
+      // ignore if pointer is no longer active
+    }
+  }
+
   function onPointerDown(e) {
     if (disposed || e.button !== 0) return;
     canvas.focus();
@@ -1169,9 +1293,10 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         startY: e.clientY,
         lastX: e.clientX,
         lastY: e.clientY,
+        startCamPos: camera.position.clone(),
         moved: false,
       };
-      canvas.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.pointerId);
       return;
     }
 
@@ -1195,7 +1320,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
               startY: e.clientY,
               moved: false,
             };
-            canvas.setPointerCapture?.(e.pointerId);
+            trySetPointerCapture(e.pointerId);
             return;
           }
         }
@@ -1227,12 +1352,15 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         planeY,
         offsetX: item.entry.position.x - planeHit.x,
         offsetZ: item.entry.position.z - planeHit.z,
+        startPos: item.entry.position.clone(),
+        startBaseYaw: item.entry.baseYaw,
+        startSeatY: item.entry.seatY,
         startX: e.clientX,
         startY: e.clientY,
         moved: false,
         snapSpot: null,
       };
-      canvas.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.pointerId);
     }
   }
 
@@ -1372,13 +1500,78 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     }
   }
 
+  function onPointerCancel(e) {
+    if (disposed || !dragState) return;
+    const state = dragState;
+    dragState = null;
+    try {
+      canvas.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore if not captured
+    }
+    if (!state.moved) return;
+
+    if (state.mode === 'move') {
+      const item = state.item;
+      item.entry.position.copy(state.startPos);
+      item.entry.baseYaw = state.startBaseYaw;
+      if (item.kind === 'cast') {
+        item.entry.seatY = state.startSeatY;
+        refreshTowardFacing();
+        const { usedBinocIK } = applyPose(item.entry.charRoot, item.entry.poseDef, {
+          seatY: item.entry.seatY,
+          basePosition: item.entry.position,
+          lookPitchDeg: 0,
+          poseId: item.entry.poseEntry.id,
+        });
+        for (const hp of item.entry.heldProps || []) {
+          attachPropToHand(hp.propObj, hp.propSpec, item.entry.bones, hp.handKey, {
+            charRoot: item.entry.charRoot,
+            usedBinocIK,
+          });
+        }
+        for (const c of castEntries) {
+          updateCastTransforms(c);
+        }
+      } else {
+        item.root.position.copy(item.entry.position);
+        item.root.updateMatrixWorld(true);
+      }
+      recomputeOccluders({ duringDrag: false });
+      updateRingVisual();
+      renderer.shadowMap.needsUpdate = true;
+      renderNow();
+    } else if (state.mode === 'turn') {
+      const item = state.item;
+      item.entry.yaw = state.startYaw;
+      item.root.rotation.y = state.startYaw * DEG2RAD;
+      if (item.kind === 'cast') {
+        updateCastTransforms(item.entry);
+      }
+      updateRingVisual();
+      renderer.shadowMap.needsUpdate = true;
+      renderNow();
+    } else if (state.mode === 'orbit') {
+      camera.position.copy(state.startCamPos);
+      camera.lookAt(cameraTarget);
+      camera.updateMatrixWorld(true);
+      refreshTowardFacing();
+      for (const c of castEntries) {
+        updateCastTransforms(c);
+      }
+      recomputeOccluders({ duringDrag: false });
+      applyEditorLighting(currentScene?.set || {});
+      renderNow();
+    }
+  }
+
   function onWheel(e) {
     if (disposed || tool !== 'camera') return;
     e.preventDefault();
 
     if (e.altKey) {
       cameraLensMm = clamp(cameraLensMm - e.deltaY * 0.08, 18, 85);
-      camera.fov = clamp(lensMmToFovDeg(cameraLensMm), 16, 82);
+      camera.fov = resolveCameraFovDeg(round1(cameraLensMm), currentScene?.camera?.shot, { pinned: true });
       camera.updateProjectionMatrix();
       recomputeOccluders({ duringDrag: true });
     } else {
@@ -1448,8 +1641,29 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       if (e.key === 'ArrowLeft') step.addScaledVector(camRight, -NUDGE_STEP_M);
 
       item.entry.position.add(step);
-      item.root.position.copy(item.entry.position);
+      let customAt = null;
       if (item.kind === 'cast') {
+        const seatSpot = findNearestSeatSpot(item.entry.position.x, item.entry.position.z, setSpec);
+        if (seatSpot) {
+          item.entry.seatY = seatSpot.seatY;
+          item.entry.position.y = seatSpot.y;
+          item.entry.baseYaw = seatSpot.yaw;
+          const worldDelta = new THREE.Vector3(
+            item.entry.position.x - seatSpot.x,
+            0,
+            item.entry.position.z - seatSpot.z
+          );
+          worldDelta.applyAxisAngle(WORLD_UP, -seatSpot.yaw * DEG2RAD);
+          customAt = {
+            spot: seatSpot.spot,
+            ...(seatSpot.side ? { side: seatSpot.side } : {}),
+            offset: [round3(worldDelta.x), 0, round3(worldDelta.z)],
+          };
+        } else {
+          item.entry.seatY = null;
+          item.entry.position.y = 0;
+        }
+        item.root.position.copy(item.entry.position);
         refreshTowardFacing();
         const { usedBinocIK } = applyPose(item.entry.charRoot, item.entry.poseDef, {
           seatY: item.entry.seatY,
@@ -1467,12 +1681,13 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           updateCastTransforms(c);
         }
       } else {
+        item.root.position.copy(item.entry.position);
         item.root.updateMatrixWorld(true);
       }
       recomputeOccluders({ duringDrag: false });
       updateRingVisual();
       requestRender();
-      commitMove(item, item.entry.position.x, item.entry.position.y, item.entry.position.z, null);
+      commitMove(item, item.entry.position.x, item.entry.position.y, item.entry.position.z, null, customAt);
       return;
     }
 
@@ -1480,12 +1695,61 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       e.preventDefault();
       const deletedId = item.id;
       if (item.kind === 'cast') {
-        currentScene.cast = (currentScene.cast || []).filter((m) => m?.id !== deletedId);
+        const prevCamJson = JSON.stringify(currentScene.camera || null);
+        currentScene = removeCastMember(currentScene, deletedId);
         threeScene.remove(item.root);
         disposeObjectMaterials(item.root);
         castCache.delete(deletedId);
         castEntries = castEntries.filter((c) => c.id !== deletedId);
         castMap.delete(deletedId);
+        for (const entry of castEntries) {
+          const updatedSpec = (currentScene.cast || []).find((m) => m?.id === entry.id);
+          if (updatedSpec) {
+            entry.spec = updatedSpec;
+          }
+        }
+        if (JSON.stringify(currentScene.camera || null) !== prevCamJson) {
+          const rawCam = currentScene.camera;
+          const hasCamPlacement = rawCam && (rawCam.from || rawCam.look_at !== undefined);
+          const camSpec = hasCamPlacement
+            ? rawCam
+            : {
+                ...resolveCameraSpec(currentScene, store.sets, rawCam?.shot || currentScene.shot_type, currentScene.focus),
+                ...(typeof rawCam?.lens_mm === 'number' ? { lens_mm: rawCam.lens_mm } : {}),
+                ...(rawCam?.pinned ? { pinned: true } : {}),
+              };
+          const hasExplicitPos = Array.isArray(camSpec?.from?.position) || Boolean(camSpec?.pinned);
+          const nextCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
+            width: viewWidth,
+            height: viewHeight,
+            applyFramingFixes: !hasExplicitPos,
+          });
+          camera.fov = nextCam.fov;
+          camera.updateProjectionMatrix();
+          camera.position.copy(nextCam.position);
+          cameraTarget.copy(nextCam.target);
+          cameraLensMm = (camSpec.pinned && typeof camSpec.lens_mm === 'number')
+            ? clamp(camSpec.lens_mm, 18, 85)
+            : clamp(fovDegToLensMm(nextCam.fov), 18, 85);
+          camera.lookAt(cameraTarget);
+          camera.updateMatrixWorld(true);
+        }
+        refreshTowardFacing();
+        for (const entry of castEntries) {
+          const { usedBinocIK } = applyPose(entry.charRoot, entry.poseDef, {
+            seatY: entry.seatY,
+            basePosition: entry.position,
+            lookPitchDeg: 0,
+            poseId: entry.poseEntry.id,
+          });
+          for (const hp of entry.heldProps || []) {
+            attachPropToHand(hp.propObj, hp.propSpec, entry.bones, hp.handKey, {
+              charRoot: entry.charRoot,
+              usedBinocIK,
+            });
+          }
+          updateCastTransforms(entry);
+        }
       } else {
         const pIdx = item.entry.propIndex;
         currentScene.props = (currentScene.props || []).filter((_, i) => i !== pIdx);
@@ -1512,6 +1776,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerCancel);
+  canvas.addEventListener('lostpointercapture', onPointerCancel);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('keydown', onKeyDown);
 
@@ -1558,7 +1824,9 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       for (const wallGroup of walls.values()) {
         if (!wallGroup.visible) continue;
         wallGroup.traverse((obj) => {
-          if (obj.isMesh && !obj.userData.isOutline) visibleWallMeshes.push(obj);
+          if (obj.isMesh && !obj.userData.isOutline && !isTransparentOrGlassMesh(obj)) {
+            visibleWallMeshes.push(obj);
+          }
         });
       }
 
@@ -1598,6 +1866,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
                 const o = h.object;
                 if (!o || o.userData?.isOutline || o.userData?.isTurnHandle) continue;
                 if (!isHierarchyVisible(o)) continue;
+                if (isTransparentOrGlassMesh(o)) continue;
                 let cur = o;
                 let hitSelf = false;
                 let hitPick = null;
@@ -1676,6 +1945,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           center: toScreen(mid),
           base: toScreen(entry.position),
           yaw: entry.yaw,
+          seatY: entry.seatY,
           position: entry.position.toArray(),
         };
       }
@@ -1709,6 +1979,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           position: camera.position.toArray(),
           target: cameraTarget.toArray(),
           lens_mm: cameraLensMm,
+          fovDeg: Math.round(camera.fov * 100) / 100,
+        },
+        memory: {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
         },
       };
     },
@@ -1718,6 +1993,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     dispose() {
       if (disposed) return;
       disposed = true;
+      dragState = null;
       if (activeEditor === api) activeEditor = null;
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
@@ -1731,6 +2007,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerCancel);
+      canvas.removeEventListener('lostpointercapture', onPointerCancel);
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('keydown', onKeyDown);
 
