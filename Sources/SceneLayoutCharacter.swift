@@ -71,7 +71,7 @@ extension SceneLayout {
                 .joined(separator: ", ")
             let localAction = actorActions[index].lowercased()
             let silent = prior != nil && characters.count > 1 && !namesInAction[index] &&
-                localAction.isEmpty && !hasMotion &&
+                localAction.isEmpty && namesInAction.contains(true) &&
                 !SceneLayoutRules.matches(#"\b(?:he|she|they|his|her|their|everyone|both|woman|man|driver|passenger)\b"#, lowerAction)
             let sitsUp = SceneLayoutRules.matches(SceneLayoutBlocking.sitsUp, localAction)
             let rises = SceneLayoutRules.matches(SceneLayoutBlocking.rises, localAction)
@@ -102,7 +102,16 @@ extension SceneLayout {
                 let grips = SceneLayoutRules.propCandidates(in: handAction, catalog: props)
                 return grips.count == 1 ? grips[0].id : nil
             }
-            let holdOptions = explicitHold.map { [$0] } ??
+            let gearCue = SceneLayoutRules.namePattern(character.name, among: names) + #"\s*\(([^()]*)\)"#
+            let gear = lowerAction.range(of: gearCue, options: .regularExpression).flatMap { range -> String? in
+                guard let details = lowerAction[range].split(separator: "(", maxSplits: 1).last else { return nil }
+                let items = SceneLayoutRules.propCandidates(in: String(details), catalog: props)
+                guard items.count == 1, mentions.count == 1 else { return nil }
+                let prop = props.first { $0.id == items[0].id }
+                return prop?.layoutTags.contains(where: { ["weapon", "sword", "dagger", "shield"].contains($0) }) == true
+                    ? prop?.id : nil
+            }
+            let holdOptions = (explicitHold ?? gear).map { [$0] } ??
                 (silent || uninvolved ? [previousProps.first ?? "none"] : Array(candidateProps.prefix(8)) + ["none"])
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?",
                                   holdOptions)
@@ -142,7 +151,7 @@ extension SceneLayout {
                 let pattern = SceneLayoutBlocking.watchesDeparture + SceneLayoutRules.namePattern(names[peer], among: names)
                 return SceneLayoutRules.matches(pattern, localAction)
             }
-            let gazeCue = #"\b(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing)|gazes?|stares?|turns?) (?:back |out )?(?:at|to|toward)\s+"#
+            let gazeCue = #"\b(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing)|gazes?|stares?|turns?|scowls?|glares?|frowns?|glowers?|smiles?) (?:back |out )?(?:at|to|toward)\s+"#
             let explicitGaze = others.compactMap { peer -> (peer: Int, index: String.Index)? in
                 let pattern = gazeCue + SceneLayoutRules.namePattern(names[peer], among: names)
                 return localAction.range(of: pattern, options: [.regularExpression, .backwards])

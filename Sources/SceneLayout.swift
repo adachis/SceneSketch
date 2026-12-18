@@ -183,10 +183,15 @@ struct SceneLayout: Sendable {
                 First shot: \(String(firstAction.prefix(900)))
                 """
                 // Put catalog matches first and leave the final choice to the model.
-                let ranked = SceneLayoutRules.rank(candidates.options.map { ($0.id, $0.tags ?? []) },
+                let natural = candidates.options.filter { set in
+                    set.interior == false && (set.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
+                }
+                let options = period == .fantasy && candidates.options.allSatisfy { $0.interior == false } && !natural.isEmpty
+                    ? natural : candidates.options
+                let ranked = SceneLayoutRules.rank(options.map { ($0.id, $0.tags ?? []) },
                                                    action: locationName + " " + (location?.description ?? heading),
                                                    limit: candidates.options.count)
-                let bySize = candidates.options.sorted { left, right in
+                let bySize = options.sorted { left, right in
                     let leftArea = (left.size?.first ?? 0) * (left.size?.last ?? 0)
                     let rightArea = (right.size?.first ?? 0) * (right.size?.last ?? 0)
                     return leftArea == rightArea ? left.id < right.id : leftArea > rightArea
