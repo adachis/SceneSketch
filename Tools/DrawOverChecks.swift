@@ -92,8 +92,15 @@ enum DrawOverChecks {
                     throw InvalidArguments(message: "The prompt changed for \(name). Use a new output directory for a different variant.")
                 }
                 try prompt.text.write(to: promptURL, atomically: true, encoding: .utf8)
-                if name == files[0].lastPathComponent.dropLast(".scene.json".count) {
-                    try SceneDrawOver.pencilImage(reference).write(to: output.appendingPathComponent("pencil.png"))
+                let firstPanel = name == files[0].lastPathComponent.dropLast(".scene.json".count)
+                if firstPanel || renderOnly {
+                    let pencil = try SceneDrawOver.pencilImage(reference)
+                    if renderOnly {
+                        try pencil.write(to: folder.appendingPathComponent("pencil.png"), options: .atomic)
+                    }
+                    if firstPanel {
+                        try pencil.write(to: output.appendingPathComponent("pencil.png"), options: .atomic)
+                    }
                 }
                 panels.append(Panel(folder: folder, reference: reference, prompt: prompt))
             }
