@@ -98,7 +98,7 @@ enum DescriptionLayoutChecks {
             try await Task.sleep(for: .milliseconds(150))
             var canvas: (NSImage, NSRect)?
             if includeScene {
-                try await waitFor("the screenshot canvas", timeout: 12) {
+                try await waitFor("the screenshot canvas", timeout: 35) {
                     guard let editor = SceneEditorHost.activeHost(for: id) else { return false }
                     return (try? await editor.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
                 }

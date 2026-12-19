@@ -52,7 +52,10 @@ enum SceneLayoutBlocking {
             }
         } else { return [mark] }
         return offsets.map { offset in
-            .object(fields.merging(["offset": .array(offset.map(JSONValue.double))]) { _, value in value })
+            var placement = fields
+            placement["offset"] = .array(offset.map(JSONValue.double))
+            if spot == "porch_steps" { placement["support_y"] = .double(0.12) }
+            return .object(placement)
         }
     }
 
@@ -88,7 +91,8 @@ enum SceneLayoutBlocking {
         }
         if let (_, candidates) = matches.min(by: { $0.0.lowerBound < $1.0.lowerBound }) {
             let ranked = SceneLayoutRules.rank(candidates.map { ($0.id, []) }, action: text, limit: candidates.count)
-            return ranked.first ?? candidates.first?.id
+            let roomDoor = candidates.first { $0.kind == "door" && $0.id.contains("door") }
+            return ranked.first ?? roomDoor?.id ?? candidates.first?.id
         }
         if movement && SceneLayoutRules.matches(#"\b(?:trail|path)\b"#, text) {
             let route = spots.filter { $0.id.hasPrefix("trail_") && !$0.id.hasSuffix("_start") }

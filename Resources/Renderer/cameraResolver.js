@@ -685,7 +685,8 @@ export function resolveAtPlacement(at, setSpec, warnings = null) {
   return {
     position: worldPos,
     yaw: baseYaw,
-    seatY: typeof spot.seatY === 'number' && Number.isFinite(spot.seatY) ? spot.seatY : null,
+    seatY: Number.isFinite(at.support_y) ? at.support_y
+      : typeof spot.seatY === 'number' && Number.isFinite(spot.seatY) ? spot.seatY : null,
   };
 }
 

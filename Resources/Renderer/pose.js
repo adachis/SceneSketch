@@ -453,7 +453,29 @@ export function applyPose(
     root.position.y += targetSeatY - thighUnderside;
     const bSeat = getPosedBounds(root);
     if (Number.isFinite(bSeat.min.y) && bSeat.min.y < baseFloorY) {
-      root.position.y += baseFloorY - bSeat.min.y;
+      if (targetSeatY - baseFloorY >= 0.20) {
+        root.position.y += baseFloorY - bSeat.min.y;
+      } else {
+        // Keep the hips on a low tread while the feet extend out over the floor.
+        for (const side of ['l', 'r']) {
+          const calf = bones.get(`calf_${side}`);
+          const foot = bones.get(`foot_${side}`);
+          if (!calf || !foot) continue;
+          const ankle = wp(foot.name);
+          const knee = wp(calf.name);
+          const shin = ankle.clone().sub(knee);
+          const length = shin.length();
+          const clearance = Math.max(0.045, ankle.y - bSeat.min.y);
+          if (length <= 1e-6 || ankle.y >= baseFloorY + clearance) continue;
+          const rise = THREE.MathUtils.clamp(baseFloorY + clearance - knee.y, -length, length);
+          const aim = worldFwd.clone().setY(0).normalize().multiplyScalar(Math.sqrt(length * length - rise * rise));
+          aim.y = rise;
+          const turn = new THREE.Quaternion().setFromUnitVectors(shin.normalize(), aim.normalize());
+          const footDirection = wq(foot.name);
+          setBoneWorldQuat(root, calf, turn.multiply(wq(calf.name)));
+          setBoneWorldQuat(root, foot, footDirection);
+        }
+      }
     }
   } else {
     const targetSurfaceY = (contact.torso === 'floor' && typeof seatY === 'number') ? seatY : baseFloorY;

@@ -157,14 +157,14 @@ enum SceneLayoutRules {
             let name = patterns[index]
             let viewpoints = [
                 name + #"['’]s (?:point of view|pov)\b"#,
-                #"\bthrough the eyes of\s+"# + name,
-                #"\bthrough\s+"# + name + #"['’]s eyes\b"#,
+                #"\b(?:from|through) the eyes of\s+(?:the\s+)?"# + name,
+                #"\b(?:from|through)\s+(?:the\s+)?"# + name + #"['’]s eyes\b"#,
                 #"\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name,
             ]
             if viewpoints.contains(where: { matches($0, text) }) {
                 return .init(size: .pov, anchor: index, target: nil, explicit: true)
             }
-            if matches(#"\b(?:over|behind|past)\s+"# + name + #"['’]s shoulder\b"#, text) {
+            if matches(#"\b(?:over|behind|past)\s+(?:the\s+)?"# + name + #"['’]s shoulder\b"#, text) {
                 return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
             }
         }

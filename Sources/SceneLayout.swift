@@ -537,8 +537,8 @@ struct SceneLayout: Sendable {
                     spotSlot.preferences[mark, default: 0] += 1.5
                 }
                 if SceneLayoutRules.matches(#"\b(?:at|in|by|inside) (?:the |a |an )?(?:doorway|door)\b"#, lowerAction),
-                   let door = spots.first(where: { $0.kind == "door" || $0.kind == "doorway" }) {
-                    spotSlot.preferences[door.id, default: 0] += 4
+                   let door = SceneLayoutBlocking.focusSpot(in: "doorway", spots: spots) {
+                    spotSlot.preferences[door, default: 0] += 7
                 }
                 if seated, let mark = availableSeats.first?.id, mark != "table_1" {
                     spotSlot.preferences[mark, default: 0] += 1
@@ -555,11 +555,12 @@ struct SceneLayout: Sendable {
         }
 
         let lowered = action.lowercased()
+        let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
         let exteriorWindshield = set.id == "set.car_interior" &&
+            cue?.size != .pov &&
             SceneLayoutRules.matches(#"\b(?:through|outside) (?:the |a )?(?:front )?(?:windshield|windscreen)\b"#, lowered)
         let followView = SceneLayoutRules.matches(#"\b(?:away from us|away from (?:the )?camera|back to (?:us|the camera))\b"#, lowered)
         let cameraOutside = SceneLayoutRules.matches(#"\b(?:(?:from|viewed from) outside|outside (?:the house|the car).{0,100}looking inside)\b"#, lowered)
-        let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
         let namedEyes = cue?.size == .pov ? cue?.anchor : nil
         let pronounViewer: Int? = {
@@ -819,8 +820,9 @@ struct SceneLayout: Sendable {
             if descriptionDriven, let support = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
                let yaw = support.yaw {
                 if physicalPose.layoutPosture == .lying && ["bed", "seat"].contains(support.kind ?? "") {
-                    facing = ["yaw": .double(yaw - 90)]
-                } else if physicalPose.layoutPosture == .sitting && set.id == "set.car_interior" {
+                    let axis = support.kind == "bed" ? yaw : yaw - 90
+                    facing = ["yaw": .double(axis)]
+                } else if physicalPose.layoutPosture == .sitting && !support.id.hasPrefix("stool") {
                     facing = ["yaw": .double(yaw)]
                 }
             }

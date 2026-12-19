@@ -89,6 +89,8 @@ function normalizeAt(rawAt) {
     const off = toVec3(rawOff, MAX_COORD);
     if (off) out.offset = off;
   }
+  const support = ownProp(rawAt, 'support_y');
+  if (typeof support === 'number' && Number.isFinite(support) && out.spot) out.support_y = support;
   return out;
 }
 

@@ -50,6 +50,7 @@ enum DescriptionCast {
         let name = #"(\p{Lu}[\p{L}-]*(?:[ \t]+\p{Lu}[\p{L}-]*){0,2})"#
         let patterns = [
             #"(?i:\b(?:over|behind|past)\s+)"# + name + #"(?i:['’]s\s+shoulder\b)"#,
+            #"(?i:\b(?:from|through)\s+)"# + name + #"(?i:['’]s\s+eyes\b)"#,
             name + #"(?i:['’]s\s+(?:pov|point of view)\b)"#,
             #"(?i:\bthrough\s+(?:the\s+eyes\s+of\s+)?|\b(?:pov|point of view)\s*(?:of|from|:)\s*)"# + name
                 + #"(?i:(?:['’]s\s+eyes\b|(?=[,:—.-]|$)))"#,
