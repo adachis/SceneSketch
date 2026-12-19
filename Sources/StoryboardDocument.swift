@@ -254,6 +254,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     }
     var scene3DOrigin: Scene3DOrigin?
     var hasExplicitShotSize: Bool?
+    var preservesPanel: Bool?
 
     var layoutShotSize: CameraShot? {
         (hasExplicitShotSize ?? (shot != .wide)) ? shot : nil
@@ -273,12 +274,13 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     var versions: [RenderVersion] { (history + (currentVersion.map { [$0] } ?? [])).sorted { $0.createdAt > $1.createdAt } }
     mutating func storeRender(image: Data, prompt: String, seed: UInt64, source: StoryboardFrame, referenceIDs: [UUID], renderKind: RenderKind? = nil, renderedSceneFingerprint: Data? = nil) {
         if let currentVersion { history.append(currentVersion) }
+        preservesPanel = nil
         self.image = image; renderedPrompt = prompt; self.seed = seed; imageRevision = UUID(); renderedAt = Date()
         renderedDescription = source.description; renderedShot = source.shot; renderedReferenceIDs = referenceIDs; renderedKind = renderKind; approved = false
         self.renderedSceneFingerprint = renderKind != nil ? renderedSceneFingerprint : nil
     }
     var canAccept3DPreview: Bool {
-        image == nil || renderedKind == .scene3D || renderedKind == .pencil
+        preservesPanel != true && (image == nil || renderedKind == .scene3D || renderedKind == .pencil)
     }
     mutating func updatePreviewImage(_ image: Data, fingerprint: Data, kind: RenderKind = .scene3D) {
         guard canAccept3DPreview else { return }
@@ -289,6 +291,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
     mutating func selectVersion(_ id: UUID) {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return }
         let selected = history.remove(at: index)
+        preservesPanel = nil
         if let currentVersion { history.append(currentVersion) }
         image = selected.image; renderedPrompt = selected.prompt; seed = selected.seed; imageRevision = selected.id
         renderedAt = selected.createdAt; renderedDescription = selected.description; renderedShot = selected.shot
@@ -302,7 +305,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         return copy
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, renderedSceneFingerprint, scene3D, scene3DOrigin, hasExplicitShotSize }
+    enum CodingKeys: String, CodingKey { case id, title, description, shot, seed, image, renderedPrompt, imageRevision, sceneID, referenceIDs, selectedReferenceIDs, sourceText, details, approved, history, renderedAt, renderedDescription, renderedShot, renderedReferenceIDs, renderedKind, renderedSceneFingerprint, scene3D, scene3DOrigin, hasExplicitShotSize, preservesPanel }
     init(title: String = L("Untitled frame"), description: String = "", shot: CameraShot = .wide, image: Data? = nil, sceneID: UUID? = nil) {
         self.title = title; self.description = description; self.shot = shot; self.image = image; self.sceneID = sceneID
     }
@@ -332,6 +335,7 @@ struct StoryboardFrame: Identifiable, Codable, Equatable, Sendable {
         scene3D = try c.decodeIfPresent(JSONValue.self, forKey: .scene3D).map(Scene3DHelper.canonicalizeCastIDs)
         scene3DOrigin = try c.decodeIfPresent(Scene3DOrigin.self, forKey: .scene3DOrigin) ?? (scene3D == nil ? nil : .userEdited)
         hasExplicitShotSize = try c.decodeIfPresent(Bool.self, forKey: .hasExplicitShotSize)
+        preservesPanel = try c.decodeIfPresent(Bool.self, forKey: .preservesPanel)
         guard Set(history.map(\.id)).count == history.count, !history.contains(where: { $0.id == imageRevision }) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }
@@ -347,6 +351,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     var frames = [StoryboardFrame()]
     var characterLooks: [UUID: JSONValue] = [:]
     var automaticCharacterLookIDs: Set<UUID> = []
+    let openingLayouts = OpeningSceneLayouts()
 
     init() { frames[0].sceneID = scenes[0].id }
     init(configuration: ReadConfiguration) throws {
@@ -377,7 +382,9 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
               Set(references.map(\.id)).count == references.count,
               sceneIDs.count == scenes.count else { throw CocoaError(.fileReadCorruptFile) }
     }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: try encodedData()) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: try openingLayouts.applying(to: self).encodedData())
+    }
     func encodedData() throws -> Data {
         let rawLooks: [String: JSONValue]? = characterLooks.isEmpty
             ? nil
@@ -416,7 +423,9 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
         return .object(root)
     }
     func isImageStale(for frame: StoryboardFrame) -> Bool {
-        guard frame.image != nil, frame.renderedKind != nil else { return false }
+        guard frame.image != nil else { return false }
+        if frame.preservesPanel == true, let rendered = frame.renderedDescription, rendered != frame.description { return true }
+        guard frame.renderedKind != nil else { return false }
         guard let saved = frame.renderedSceneFingerprint, let scene = resolvedScene3D(for: frame) else { return true }
         return saved != scene.sceneFingerprint
     }
@@ -426,6 +435,7 @@ struct StoryboardDocument: FileDocument, Equatable, Sendable {
     }
 
     func panelImage(for frame: StoryboardFrame, preview: Data?) -> Data? {
+        if frame.preservesPanel == true { return frame.image ?? preview }
         let current = currentImage(for: frame)
         if frame.renderedKind == .scene3D { return preview ?? current }
         return current ?? preview

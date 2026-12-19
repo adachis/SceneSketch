@@ -134,6 +134,7 @@ enum ModelPaths {
     private(set) var catalog = ModelCatalog(version: 1, files: [])
     private(set) var installed = Set<ModelGroup>()
     private(set) var catalog3DInstalled = false
+    private(set) var layoutModelLabel: String?
     private(set) var isWorking = false
     private(set) var progress = 0.0
     private(set) var status = ""
@@ -154,6 +155,7 @@ enum ModelPaths {
             let root = try ModelPaths.root(); folder = root.path
             installed = Set(ModelGroup.allCases.filter { catalog.isReady($0, at: root) }).subtracting(repairNeeded)
             catalog3DInstalled = CatalogPaths.isInstalled()
+            layoutModelLabel = ShotEnricher.resolveModel(at: root)?.label
         } catch { message = ModelError.message(error) }
     }
     func bytes(_ groups: Set<ModelGroup>) -> Int64 { catalog.files(for: groups).reduce(0) { $0 + $1.bytes } }

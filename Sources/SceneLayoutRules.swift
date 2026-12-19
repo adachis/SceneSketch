@@ -1,6 +1,16 @@
 import Foundation
 
 enum SceneLayoutRules {
+    static func sceneHeading(_ scene: StoryScene?) -> String {
+        guard let scene else { return "" }
+        let title = scene.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let automaticTitle = title.rangeOfCharacter(from: .decimalDigits).map { String(title[..<$0.lowerBound]) }
+        if let automaticTitle, title.hasPrefix(automaticTitle),
+           title.dropFirst(automaticTitle.count).allSatisfy(\.isNumber),
+           automaticTitle == String(L("Scene %@", "0").dropLast()) { return "" }
+        return title
+    }
+
     static func look(for character: StoryEntity, period: ProductionPeriod) -> JSONValue {
         var look = Scene3DHelper.seedLook(for: character, frameText: "").objectValue ?? [:]
         let text = character.description.lowercased()

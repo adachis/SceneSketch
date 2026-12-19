@@ -68,9 +68,12 @@ struct LayoutQuestionGroup: Sendable {
 protocol SceneLayoutChoosing: Sendable {
     func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String]
     func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]]
+    func people(in description: String) async throws -> [DescriptionPerson]
 }
 
 extension SceneLayoutChoosing {
+    func people(in description: String) async throws -> [DescriptionPerson] { [] }
+
     func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]] {
         var values: [[String]] = []
         for group in groups {
@@ -84,6 +87,12 @@ extension SceneLayoutChoosing {
 
 enum SceneLayoutError: Error {
     case unavailableCatalog, invalidChoices, invalidScene
+
+    static func message(_ error: Error) -> String {
+        if let modelError = error as? ModelError { return modelError.localizedDescription }
+        if case SceneLayoutError.unavailableCatalog = error { return L("The 3D catalog couldn’t be opened.") }
+        return L("The shot couldn’t be laid out.  Try Lay out again.")
+    }
 }
 
 struct LayoutInferenceMetrics: Codable, Sendable {
@@ -148,12 +157,14 @@ struct SceneLayoutResult: Sendable {
     var shots: [UUID: Shot] = [:]
     var looks: [UUID: JSONValue] = [:]
     var unavailablePinnedSets: Set<String> = []
+    var failures: [UUID: String] = [:]
 }
 
 struct SceneLayout: Sendable {
     let catalog: Scene3DCatalog
     let model: any SceneLayoutChoosing
     var scratchpad = false
+    var descriptionDriven = false
 
     func run(
         _ document: StoryboardDocument,
@@ -179,7 +190,7 @@ struct SceneLayout: Sendable {
         castByFrame: [UUID: Set<UUID>], progress: @Sendable (Int, Int) async -> Void
     ) async throws -> SceneLayoutResult {
         guard !catalog.sets.isEmpty, !catalog.poses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
-        let frames = document.frames.filter { ids.contains($0.id) && ($0.scene3D == nil || $0.scene3DOrigin == .automatic || $0.id == replaceEdited) }
+        let frames = document.frames.filter { ids.contains($0.id) && (descriptionDriven || $0.scene3D == nil || $0.scene3DOrigin == .automatic || $0.id == replaceEdited) }
         let period = document.production.period ?? .modern
         let scenes = Dictionary(document.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let entities = Dictionary(document.entities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -192,7 +203,7 @@ struct SceneLayout: Sendable {
         }
         var sets: [UUID: CatalogSetInfo] = [:]
         let pinnedFrames = document.frames.filter { Scene3DHelper.hasPins($0.scene3D) }
-        for frame in pinnedFrames + protected {
+        for frame in descriptionDriven ? [] : pinnedFrames + protected {
             let sceneID = frame.sceneID ?? frame.id
             if sets[sceneID] == nil, let setID = frame.scene3D?["set"]?["id"]?.stringValue {
                 sets[sceneID] = catalog.set(for: setID)
@@ -216,6 +227,7 @@ struct SceneLayout: Sendable {
             previous[group] = .object(continuity)
         }
         var result = SceneLayoutResult()
+        var completed = 0
         for frame in document.frames {
             try Task.checkCancellation()
             let group = frame.sceneID ?? frame.id
@@ -228,96 +240,118 @@ struct SceneLayout: Sendable {
                 continue
             }
 
-            let requiredSet = Scene3DHelper.hasPins(frame.scene3D) ? frame.scene3D?["set"]?["id"]?.stringValue : nil
+            completed += 1
+            await progress(completed, frames.count)
+            let keepsSet = descriptionDriven ? Scene3DHelper.requiresPinnedSet(frame.scene3D) : Scene3DHelper.hasPins(frame.scene3D)
+            let requiredSet = keepsSet ? frame.scene3D?["set"]?["id"]?.stringValue : nil
             if let requiredSet, catalog.set(for: requiredSet) == nil {
                 result.unavailablePinnedSets.insert(requiredSet)
                 continue
             }
-            await progress(result.shots.count + 1, frames.count)
             let start = ContinuousClock.now
             let metrics = LayoutInferenceMetrics.Counter()
-            try await LayoutInferenceMetrics.$current.withValue(metrics) {
-                let storyScene = frame.sceneID.flatMap { scenes[$0] }
-                let location = storyScene?.locationID.flatMap { entities[$0] }
-                let heading = storyScene?.title ?? ""
-                let action = ShotEnrichmentPolicy.actionText(for: frame, entities: document.entities)
-                let locationName = location?.name ?? ""
-                let description = location?.description ?? ""
-                let outsideLookingIn = SceneLayoutRules.matches(#"\boutside\b[^.!?]{0,120}\b(?:look\w*|view\w*)\s+(?:inside|in)\b"#,
-                                                                 description.lowercased())
-                let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog,
-                                                                includesInteriorView: outsideLookingIn)
-                let set: CatalogSetInfo
-                if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
-                else if let prior = sets[group] { set = prior }
-                else if let exact = candidates.exact { set = exact }
-                else {
-                    let firstAction = ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
-                    let task = """
-                    Choose a physical stand-in for the screenplay location.  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
-                    Period: \(period.rawValue)
-                    Heading: \(heading)
-                    Location: \(locationName)
-                    Description: \(description)
-                    First shot: \(String(firstAction.prefix(900)))
-                    """ + (outsideLookingIn ? "\nConsider an interior set that shows the action through its exterior opening." : "")
-                    // Put catalog matches first and leave the final choice to the model.
-                    let options = candidates.options
-                    let ranked = SceneLayoutRules.rank(options.map { ($0.id, $0.tags ?? []) },
-                                                       action: locationName + " " + (location?.description ?? heading),
-                                                       limit: candidates.options.count)
-                    let bySize = options.sorted { left, right in
-                        let leftArea = (left.size?.first ?? 0) * (left.size?.last ?? 0)
-                        let rightArea = (right.size?.first ?? 0) * (right.size?.last ?? 0)
-                        return leftArea == rightArea ? left.id < right.id : leftArea > rightArea
-                    }
-                    let natural = options.filter { candidate in
-                        period == .fantasy && candidate.interior == false &&
-                            (candidate.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
-                    }
-                    var slot = LayoutSlot("set", ranked + natural.map(\.id) + bySize.map(\.id))
-                    slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
-                        let marks = (set.spots ?? []).prefix(7).map {
-                            Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
+            do {
+                try await LayoutInferenceMetrics.$current.withValue(metrics) {
+                    let storyScene = frame.sceneID.flatMap { scenes[$0] }
+                    let location = storyScene?.locationID.flatMap { entities[$0] }
+                    let heading = descriptionDriven ? SceneLayoutRules.sceneHeading(storyScene) : (storyScene?.title ?? "")
+                    let action = ShotEnrichmentPolicy.actionText(for: frame, entities: document.entities)
+                    let locationName = location?.name ?? ""
+                    let description = location?.description ?? ""
+                    let outsideLookingIn = SceneLayoutRules.matches(#"\boutside\b[^.!?]{0,120}\b(?:look\w*|view\w*)\s+(?:inside|in)\b"#,
+                                                                     description.lowercased())
+                    let candidates = SceneLayoutRules.setCandidates(heading: heading, location: locationName, catalog: catalog,
+                                                                    includesInteriorView: outsideLookingIn)
+                    let hasLocation = !heading.isEmpty || !locationName.isEmpty
+                    let set: CatalogSetInfo
+                    if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
+                    else if (!descriptionDriven || hasLocation), let prior = sets[group] { set = prior }
+                    else if let exact = candidates.exact { set = exact }
+                    else {
+                        let firstAction = descriptionDriven && !hasLocation ? action
+                            : ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
+                        let task = """
+                        \(descriptionDriven && !hasLocation ? "Choose the set where the people or main action are physically located. A place they look at from another room is not the set." : "Choose a physical stand-in for the screenplay location.")  Match the space's main use before matching a single prop or fixture.  Reserve specialized sets for the activities they are built around.  A domestic kitchen is for preparing meals.  For an unavailable indoor workplace or gathering area, consider a spacious room with a clear floor and usable furniture.  For outdoor settings, use the production period to avoid conspicuously anachronistic roads, vehicles, or fixtures.
+                        Period: \(period.rawValue)
+                        Heading: \(heading)
+                        Location: \(locationName)
+                        Description: \(description)
+                        First shot: \(String(firstAction.prefix(900)))
+                        """ + (outsideLookingIn ? "\nConsider an interior set that shows the action through its exterior opening." : "")
+                        // Put catalog matches first and leave the final choice to the model.
+                        let options = candidates.options
+                        let ranked = SceneLayoutRules.rank(options.map { ($0.id, $0.tags ?? []) },
+                                                           action: descriptionDriven && !hasLocation ? action : locationName + " " + (location?.description ?? heading),
+                                                           limit: candidates.options.count)
+                        let bySize = options.sorted { left, right in
+                            let leftArea = (left.size?.first ?? 0) * (left.size?.last ?? 0)
+                            let rightArea = (right.size?.first ?? 0) * (right.size?.last ?? 0)
+                            return leftArea == rightArea ? left.id < right.id : leftArea > rightArea
                         }
-                        return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
-                    })
-                    let selected = try await choices(context: task, slots: [slot], scratchpad: false)[0]
-                    guard let chosen = candidates.options.first(where: { $0.id == selected }) else {
-                        throw SceneLayoutError.invalidChoices
+                        let natural = options.filter { candidate in
+                            period == .fantasy && candidate.interior == false &&
+                                (candidate.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
+                        }
+                        var slot = LayoutSlot("set", ranked + natural.map(\.id) + bySize.map(\.id))
+                        slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
+                            let marks = (set.spots ?? []).prefix(7).map {
+                                Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
+                            }
+                            return (set.id, "\(set.name) (\(marks.joined(separator: ", ")))")
+                        })
+                        let selected = try await choices(context: task, slots: [slot], scratchpad: false)[0]
+                        guard let chosen = candidates.options.first(where: { $0.id == selected }) else {
+                            throw SceneLayoutError.invalidChoices
+                        }
+                        set = chosen
                     }
-                    set = chosen
-                }
-                sets[group] = set
-                let requestedLocation = locationName.isEmpty ? heading : locationName
-                let setSubstitution: JSONValue? = candidates.exact == nil && !requestedLocation.isEmpty
-                    ? .object(["requested": .string(requestedLocation), "used": .string(set.id),
-                               "reason": .string("Location unavailable in the catalog")])
-                    : nil
+                    sets[group] = set
+                    let requestedLocation = locationName.isEmpty ? heading : locationName
+                    let setSubstitution: JSONValue? = candidates.exact == nil && !requestedLocation.isEmpty
+                        ? .object(["requested": .string(requestedLocation), "used": .string(set.id),
+                                   "reason": .string("Location unavailable in the catalog")])
+                        : nil
 
-                let linked = Set(EntityTokens.mentioned(frame.description, entities: document.entities).map(\.id))
-                let named = Set(ShotEnrichmentPolicy.charactersInText(action, entities: document.entities).map(\.normalizedName))
-                let explicitCast = castByFrame[frame.id]
-                let characters = document.entities.filter { entity in
-                    entity.kind == .character && (explicitCast?.contains(entity.id)
-                        ?? (linked.contains(entity.id) || named.contains(entity.name.normalizedName)))
-                }
-                for character in characters where result.looks[character.id] == nil {
-                    let canRefresh = document.automaticCharacterLookIDs.contains(character.id) && !protectedCast.contains(character.id)
-                    if canRefresh || document.characterLooks[character.id] == nil {
-                        result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
+                    let linked = Set(EntityTokens.mentioned(frame.description, entities: document.entities).map(\.id))
+                    let named = Set(ShotEnrichmentPolicy.charactersInText(action, entities: document.entities).map(\.normalizedName))
+                    let explicitCast = castByFrame[frame.id]
+                    var characters = document.entities.filter { entity in
+                        entity.kind == .character && (explicitCast?.contains(entity.id)
+                            ?? (linked.contains(entity.id) || named.contains(entity.name.normalizedName)))
                     }
+                    if descriptionDriven && explicitCast == nil && !action.isEmpty {
+                        let detected = try await model.people(in: action)
+                        let library = document.entities.filter { $0.kind == .character }
+                        for person in detected {
+                            if let entity = library.first(where: { $0.name.normalizedName == person.mention.normalizedName }),
+                               !characters.contains(where: { $0.id == entity.id }) {
+                                characters.append(entity)
+                            }
+                        }
+                        characters = DescriptionCast.characters(in: action, detected: detected, known: characters, group: group)
+                    }
+                    for character in characters where result.looks[character.id] == nil {
+                        let canRefresh = document.automaticCharacterLookIDs.contains(character.id) && !protectedCast.contains(character.id)
+                        if canRefresh || document.characterLooks[character.id] == nil {
+                            result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
+                        }
+                    }
+                    let shot = try await layoutShot(
+                        frame: frame, set: set, characters: characters, action: action, period: period,
+                        previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
+                        setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated },
+                        unlisted: Set(characters.map(\.id)).subtracting(entities.keys)
+                    )
+                    try Task.checkCancellation()
+                    let time = start.duration(to: .now).components
+                    let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
+                    result.shots[frame.id] = .init(scene: shot.0, size: shot.1, seconds: seconds, inference: metrics.snapshot)
+                    if previous[group]?["set"]?["id"] != .string(set.id) { previous[group] = nil }
+                    remember(shot.0, in: group)
                 }
-                let shot = try await layoutShot(
-                    frame: frame, set: set, characters: characters, action: action, period: period,
-                    previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil, setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated }
-                )
-                try Task.checkCancellation()
-                let time = start.duration(to: .now).components
-                let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
-                result.shots[frame.id] = .init(scene: shot.0, size: shot.1, seconds: seconds, inference: metrics.snapshot)
-                if previous[group]?["set"]?["id"] != .string(set.id) { previous[group] = nil }
-                remember(shot.0, in: group)
+            } catch {
+                if !descriptionDriven || error is CancellationError { throw error }
+                result.failures[frame.id] = SceneLayoutError.message(error)
             }
         }
         return result
@@ -332,7 +366,8 @@ struct SceneLayout: Sendable {
 
     private func layoutShot(
         frame: StoryboardFrame, set: CatalogSetInfo, characters: [StoryEntity],
-        action: String, period: ProductionPeriod, previous: JSONValue?, setSubstitution: JSONValue?, looks: [UUID: JSONValue]
+        action: String, period: ProductionPeriod, previous: JSONValue?, setSubstitution: JSONValue?,
+        looks: [UUID: JSONValue], unlisted: Set<UUID>
     ) async throws -> (JSONValue, CameraShot) {
         let spots = set.spots ?? []
         let spotIDs = spots.map(\.id)
@@ -640,6 +675,7 @@ struct SceneLayout: Sendable {
                 "layout_lock": .bool(true),
             ]
             if let look = looks[character.id] { member["look"] = look }
+            if unlisted.contains(character.id) { member["name"] = .string(character.name) }
             if let movement { member["moving_toward"] = .string(movement) }
             if departure, !locked.contains(key) { member["leaving_from"] = .string(peer ?? "set") }
             else if let peer, !departure { member[String(relation[0])] = .string(peer) }
@@ -749,6 +785,7 @@ struct SceneLayout: Sendable {
             "format": .string("scenesketch.scene/1"), "set": .object(["id": .string(set.id)]),
             "cast": .array(cast), "props": .array(props), "camera": .object(camera),
         ]
+        if descriptionDriven, existing?["set"]?["pinned"] == .bool(true) { root["set"] = existing?["set"] }
         root["focus"] = cameraFocus
         if !substitutions.isEmpty { root["substitutions"] = .array(substitutions) }
         if existing?["camera"]?["pinned"] == .bool(true) {

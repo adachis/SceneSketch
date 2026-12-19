@@ -74,12 +74,17 @@ struct Scene3DInspector: View {
 
     private var setSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker(L("Set"), selection: Binding(
-                get: { currentSetID },
-                set: { updateSet($0) }
-            )) {
-                ForEach(catalog.sets) { set in
-                    Text(set.name).tag(set.id)
+            HStack(spacing: 8) {
+                Picker(L("Set"), selection: Binding(
+                    get: { currentSetID },
+                    set: { updateSet($0) }
+                )) {
+                    ForEach(catalog.sets) { set in
+                        Text(set.name).tag(set.id)
+                    }
+                }
+                if sceneObject["set"]?["pinned"] == .bool(true) {
+                    unpinButton(L("Unpin set")) { unpin("set") }
                 }
             }
         }
@@ -117,7 +122,7 @@ struct Scene3DInspector: View {
 
     private func castRow(index: Int, id: String, member: [String: JSONValue]) -> some View {
         let isSelected = selectedItemID == id
-        let name = Scene3DHelper.displayName(forCastID: id, entities: document.entities)
+        let name = Scene3DHelper.displayName(for: member, entities: document.entities)
         let currentPose = member["pose"]?.stringValue ?? "pose.stand_neutral"
         let currentHeld = heldPropID(in: member)
 
@@ -134,6 +139,9 @@ struct Scene3DInspector: View {
                 }
                 .buttonStyle(.plain)
 
+                if member["pinned"] == .bool(true) {
+                    unpinButton(L("Unpin %@", name)) { unpin("cast", at: index) }
+                }
                 Button {
                     removeCastMember(id: id)
                 } label: {
@@ -223,17 +231,18 @@ struct Scene3DInspector: View {
             var nextDoc = document
             var nextLook = look
             mutate(&nextLook)
-            if let uuid {
+            if let uuid, document.entities.contains(where: { $0.id == uuid }) {
                 nextDoc.characterLooks[uuid] = .object(nextLook)
                 nextDoc.automaticCharacterLookIDs.remove(uuid)
-                nextDoc.frames[frameIndex].scene3DOrigin = .userEdited
-            } else if var root = nextDoc.frames[frameIndex].scene3D?.objectValue,
-                      var castArr = root["cast"]?.arrayValue,
-                      let idx = castArr.firstIndex(where: { $0.objectValue?["id"]?.stringValue == id }),
-                      var memberObj = castArr[idx].objectValue {
-                memberObj["look"] = .object(nextLook)
-                castArr[idx] = .object(memberObj)
-                root["cast"] = .array(castArr)
+            }
+            if var root = nextDoc.frames[frameIndex].scene3D?.objectValue,
+               var cast = root["cast"]?.arrayValue,
+               let index = cast.firstIndex(where: { $0["id"]?.stringValue == id }),
+               var member = cast[index].objectValue {
+                member["look"] = .object(nextLook)
+                member["pinned"] = .bool(true)
+                cast[index] = .object(member)
+                root["cast"] = .array(cast)
                 nextDoc.frames[frameIndex].scene3D = .object(root)
             }
             document = nextDoc
@@ -402,6 +411,9 @@ struct Scene3DInspector: View {
                                 }
                                 .buttonStyle(.plain)
 
+                                if prop["pinned"] == .bool(true) {
+                                    unpinButton(L("Unpin %@", label)) { unpin("props", at: idx) }
+                                }
                                 Button {
                                     removeProp(at: idx, id: propID)
                                 } label: {
@@ -478,7 +490,12 @@ struct Scene3DInspector: View {
         let displayedLens = draftLens ?? min(85, max(18, storedLens))
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text(L("Camera")).font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                Text(L("Camera")).font(.subheadline.weight(.semibold))
+                if cameraObject["pinned"] == .bool(true) {
+                    unpinButton(L("Unpin camera")) { unpin("camera") }
+                }
+            }
 
             Picker(L("Shot size"), selection: Binding(
                 get: { camShot },
@@ -519,8 +536,10 @@ struct Scene3DInspector: View {
                     get: { currentSubject },
                     set: { updateCameraFrom(side: currentSide, subjectID: $0, height: currentHeight) }
                 )) {
-                    ForEach(castMembers.compactMap { $0["id"]?.stringValue }, id: \.self) { id in
-                        Text(Scene3DHelper.displayName(forCastID: id, entities: document.entities)).tag(id)
+                    ForEach(Array(castMembers.enumerated()), id: \.offset) { _, member in
+                        if let id = member["id"]?.stringValue {
+                            Text(Scene3DHelper.displayName(for: member, entities: document.entities)).tag(id)
+                        }
                     }
                 }
             }
@@ -580,6 +599,26 @@ struct Scene3DInspector: View {
 
     // MARK: - Scene Mutations (each assigns `document` once for one undo step)
 
+    private func unpinButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "pin.fill") }
+            .buttonStyle(.borderless)
+            .help(label)
+            .accessibilityLabel(label)
+    }
+
+    private func unpin(_ key: String, at index: Int? = nil) {
+        updateScene { root in
+            if let index, var items = root[key]?.arrayValue, items.indices.contains(index), var item = items[index].objectValue {
+                item.removeValue(forKey: "pinned")
+                items[index] = .object(item)
+                root[key] = .array(items)
+            } else if index == nil, var item = root[key]?.objectValue {
+                item.removeValue(forKey: "pinned")
+                root[key] = .object(item)
+            }
+        }
+    }
+
     private func updateScene(_ mutate: (inout [String: JSONValue]) -> Void) {
         var nextDoc = document
         var root = nextDoc.frames[frameIndex].scene3D?.objectValue ?? [:]
@@ -596,6 +635,7 @@ struct Scene3DInspector: View {
         updateScene { root in
             var setObj = root["set"]?.objectValue ?? [:]
             setObj["id"] = .string(setID)
+            setObj["pinned"] = .bool(true)
             root["set"] = .object(setObj)
 
             if let castArr = root["cast"]?.arrayValue {
@@ -635,6 +675,7 @@ struct Scene3DInspector: View {
             "at": atVal,
             "facing": .object(["toward": .string("camera")]),
             "pose": .string("pose.stand_neutral"),
+            "pinned": .bool(true),
         ]))
         root["cast"] = .array(castArr)
         nextDoc.frames[frameIndex].scene3D = .object(root)
@@ -660,6 +701,7 @@ struct Scene3DInspector: View {
             var castArr = root["cast"]?.arrayValue ?? []
             guard castArr.indices.contains(index), var obj = castArr[index].objectValue else { return }
             obj["pose"] = .string(poseID)
+            obj["pinned"] = .bool(true)
             castArr[index] = .object(obj)
             root["cast"] = .array(castArr)
         }
@@ -674,6 +716,7 @@ struct Scene3DInspector: View {
         updateScene { root in
             var castArr = root["cast"]?.arrayValue ?? []
             guard castArr.indices.contains(index), var obj = castArr[index].objectValue else { return }
+            obj["pinned"] = .bool(true)
             if propID.isEmpty {
                 obj.removeValue(forKey: "hold")
             } else {
@@ -700,6 +743,7 @@ struct Scene3DInspector: View {
             propsArr.append(.object([
                 "id": .string(propID),
                 "at": atVal,
+                "pinned": .bool(true),
             ]))
             root["props"] = .array(propsArr)
         }
@@ -786,15 +830,23 @@ struct Scene3DInspector: View {
         nextDoc.frames[frameIndex].shot = shot
         nextDoc.frames[frameIndex].hasExplicitShotSize = true
         let root = nextDoc.frames[frameIndex].scene3D?.objectValue ?? [:]
-        let updatedRoot = Self.applyingCameraShot(shot, to: root, castMembers: castMembers)
-        nextDoc.frames[frameIndex].scene3D = .object(updatedRoot)
+        var updated = Self.applyingCameraShot(shot, to: root, castMembers: castMembers)
+        updated["camera"] = pinCamera(in: updated)
+        nextDoc.frames[frameIndex].scene3D = .object(updated)
         document = nextDoc
     }
 
     private func updateCameraFrom(side: String, subjectID: String, height: String) {
         updateScene { root in
             root = Self.applyingCameraFrom(side: side, subjectID: subjectID, height: height, to: root)
+            root["camera"] = pinCamera(in: root)
         }
+    }
+
+    private func pinCamera(in root: [String: JSONValue]) -> JSONValue {
+        var camera = root["camera"]?.objectValue ?? [:]
+        camera["pinned"] = .bool(true)
+        return .object(camera)
     }
 
     static func applyingCameraLens(_ lensMM: Double, to root: [String: JSONValue],

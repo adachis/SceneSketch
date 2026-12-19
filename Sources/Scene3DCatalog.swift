@@ -610,8 +610,22 @@ enum Scene3DHelper {
         }
     }
 
+    static func requiresPinnedSet(_ scene: JSONValue?) -> Bool {
+        scene?["set"]?["pinned"] == .bool(true)
+            || scene?["camera"]?["outside_opening"] != nil && scene?["camera"]?["pinned"] == .bool(true)
+            || ["cast", "props"].contains { list in
+                pinnedMembers(in: scene, list: list).contains {
+                    $0["at"]?["spot"] != nil || $0["facing"]?["toward"]?.stringValue?.hasPrefix("spot:") == true
+                }
+            }
+    }
+
+    static func displayName(for member: [String: JSONValue], entities: [StoryEntity]) -> String {
+        member["name"]?.stringValue ?? displayName(forCastID: member["id"]?.stringValue ?? "", entities: entities)
+    }
+
     static func hasPins(_ scene: JSONValue?) -> Bool {
-        scene?["camera"]?["pinned"] == .bool(true) ||
+        scene?["set"]?["pinned"] == .bool(true) || scene?["camera"]?["pinned"] == .bool(true) ||
             ["cast", "props"].contains { !pinnedMembers(in: scene, list: $0).isEmpty }
     }
 

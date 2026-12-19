@@ -29,6 +29,13 @@ struct StoryboardCheck {
             if mode == "catalog-file-check" { try await ReleaseCandidateChecks.catalog(zip: input, output: output) }
             else { try await ReleaseCandidateChecks.board(script: input, output: output) }
             return
+        } else if mode == "description-layout-check" {
+            do { try await DescriptionLayoutChecks.run(mode: args[1], output: URL(fileURLWithPath: args[2], isDirectory: true)) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "layout3d-descriptions" {
+            try await SceneLayoutChecks.descriptionOnly(args: Array(args.dropFirst()))
+            return
         } else if mode == "layout3d-cases" {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return

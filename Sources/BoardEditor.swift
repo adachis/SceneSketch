@@ -14,18 +14,21 @@ struct BoardEditor: View {
         _previews = State(initialValue: previewScheduler ?? Scene3DPreviewScheduler(renderService: renderService))
     }
     private var trackedDocument: Binding<StoryboardDocument> {
-        Binding(get: { storedDocument }, set: { value in
+        Binding(get: { document }, set: { value in
             importDescription.documentChanged(value)
             storedDocument = value
         })
     }
 
     private var document: StoryboardDocument {
-        get { storedDocument }
+        get {
+            _ = openingLayoutRevision
+            return storedDocument.openingLayouts.applying(to: storedDocument)
+        }
         nonmutating set { DocumentEditing.apply(newValue, to: trackedDocument, undoManager: undoManager) }
     }
     private var documentBinding: Binding<StoryboardDocument> {
-        Binding(get: { storedDocument }, set: { DocumentEditing.apply($0, to: trackedDocument, undoManager: undoManager) })
+        Binding(get: { document }, set: { DocumentEditing.apply($0, to: trackedDocument, undoManager: undoManager) })
     }
     @Environment(\.undoManager) private var undoManager
     @Environment(\.colorScheme) private var colorScheme
@@ -55,6 +58,13 @@ struct BoardEditor: View {
     @State private var layoutTask: Task<Void, Never>?
     @State private var layoutProgress: ImportDescription.Progress?
     @State private var pendingLayout = Set<UUID>()
+    @State private var activeLayout = Set<UUID>()
+    @State private var layoutErrors: [UUID: String] = [:]
+    @State private var descriptionEdits: [UUID: Task<Void, Never>] = [:]
+    @State private var importLayoutWait = Set<UUID>()
+    @State private var openingLayoutIDs = Set<UUID>()
+    @State private var openingLayoutRevision = 0
+    @State private var pendingImageFallback = Set<UUID>()
     @State private var pendingDrawOvers = Set<UUID>()
     @State private var showExport = false
     @State private var printTask: Task<Void, Never>?
@@ -113,7 +123,7 @@ struct BoardEditor: View {
                     Button(models.catalog3DInstalled ? L("Lay out 3D scenes") : L("Download 3D catalog…")) { requestLayout(ids: Set(document.frames.map(\.id))) }
                         .disabled(layoutTask != nil || document.frames.isEmpty)
                     Button(L("Lay out again")) {
-                        if let selectedID { requestLayout(ids: [selectedID], replaceEdited: selectedID) }
+                        if let selectedID { requestLayout(ids: [selectedID]) }
                     }.disabled(layoutTask != nil || selectedID == nil)
                     Button(L("Attach 3D scene…")) { importingScene3D = true }.disabled(selectedIndex == nil)
                     Button(L("Remove 3D scene"), role: .destructive, action: removeScene3D).disabled(selectedIndex.flatMap { document.frames[$0].scene3D } == nil)
@@ -126,28 +136,51 @@ struct BoardEditor: View {
         }
         .onAppear {
             if selectedIDs.isEmpty { selectedID = document.frames.first?.id }; sceneID = document.scenes.first?.id
-            if !hasOfferedModelSetup && !models.requiredReady { hasOfferedModelSetup = true; showSetup = true }
+            let missing = document.frames.filter { $0.scene3D == nil && !$0.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            openingLayoutIDs = Set(missing.map(\.id))
+            requestLayout(ids: openingLayoutIDs, automatic: true)
+            if !hasOfferedModelSetup && !models.requiredReady && !models.catalog3DInstalled { hasOfferedModelSetup = true; showSetup = true }
         }
         .onDisappear {
             importDescription.cancel()
             layoutTask?.cancel()
             pendingLayout.removeAll()
+            pendingImageFallback.removeAll()
+            descriptionEdits.values.forEach { $0.cancel() }
+            descriptionEdits.removeAll()
             previews.cancelAll()
             printTask?.cancel()
             recoveryTask?.cancel()
         }
         .onChange(of: selectedID, initial: true) { schedulePreviews() }
-        .onChange(of: models.catalog3DInstalled) { schedulePreviews() }
-        .onChange(of: models.isWorking) { if !models.isWorking { schedulePreviews() } }
+        .onChange(of: models.catalog3DInstalled) { _, available in
+            if available {
+                pendingImageFallback.removeAll()
+                pendingLayout.formUnion(document.frames.filter { $0.scene3D == nil }.map(\.id))
+                startLayout()
+            }
+            schedulePreviews()
+        }
+        .onChange(of: models.layoutModelLabel) { startLayout() }
+        .onChange(of: models.drawingReady) { startImageFallback() }
+        .onChange(of: models.isWorking) {
+            if !models.isWorking {
+                startLayout()
+                startImageFallback()
+                schedulePreviews()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in models.refresh() }
         .focusedSceneValue(\.boardCommands, BoardCommandContext(available: availableCommands, perform: perform))
-        .onChange(of: storedDocument) { _, snapshot in
-            previews.retainFrames(Set(snapshot.frames.filter { $0.scene3D != nil }.map(\.id)))
+        .onChange(of: storedDocument) { previous, snapshot in
+            observeDescriptions(from: previous, to: snapshot)
+            previews.retainFrames(Set(document.frames.filter { $0.scene3D != nil }.map(\.id)))
             schedulePreviews()
             importDescription.documentChanged(snapshot)
             let valid = Set(snapshot.frames.filter { filter.includes($0) }.map(\.id))
             let previousSelection = selectedIDs
             selectedIDs.formIntersection(valid)
-            if !previousSelection.isEmpty && selectedIDs.isEmpty {
+            if (!previousSelection.isEmpty || previous.frames.isEmpty) && selectedIDs.isEmpty {
                 selectedID = snapshot.frames.first(where: { filter.includes($0) })?.id
             }
             recoveryTask?.cancel()
@@ -179,14 +212,15 @@ struct BoardEditor: View {
         }) { value in
             ImportReview(draft: value) { approved, describe in
                 let (updated, imported) = approved.incorporating(into: document)
+                if describe { importLayoutWait.formUnion(imported.frames.map(\.id)) }
                 document = updated; selectedID = document.frames.last?.id; sceneID = document.scenes.last?.id
                 if describe {
                     importDescription.enqueue(imported, document: trackedDocument, undoManager: undoManager, service: renderService) { ids in
-                        if models.catalog3DInstalled { requestLayout(ids: ids, automatic: true) }
+                        importLayoutWait.subtract(ids)
+                        requestLayout(ids: ids, automatic: true)
                     }
                 } else {
                     Task { await renderService.releaseUnusedEnrichment() }
-                    if models.catalog3DInstalled { requestLayout(ids: Set(imported.frames.map(\.id)), automatic: true) }
                 }
                 status = L("Imported scenes: %@. Shots: %@.", String(approved.scenes.count), String(approved.frames.count))
             }
@@ -232,7 +266,7 @@ struct BoardEditor: View {
                                     if frame.approved { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).accessibilityLabel(L("Approved")) }
                                 }.padding(.vertical, 4).tag(frame.id)
                                     .contextMenu {
-                                        Button(models.catalog3DInstalled ? L("Lay out again") : L("Download 3D catalog…")) { requestLayout(ids: [frame.id], replaceEdited: frame.id) }
+                                        Button(models.catalog3DInstalled ? L("Lay out again") : L("Download 3D catalog…")) { requestLayout(ids: [frame.id]) }
                                             .disabled(busy || layoutTask != nil)
                                     }
                             }
@@ -256,15 +290,22 @@ struct BoardEditor: View {
             if selectedIDs.count > 1 {
                 selectionDetails
             } else if let index = selectedIndex {
+                let id = document.frames[index].id
                 FrameEditor(
                     document: documentBinding,
                     frameID: document.frames[index].id,
                     busy: busy,
                     status: status,
                     showHistory: $showHistory,
-                    generate: { generate(ids: [document.frames[index].id], drawOver: true) },
+                    generate: { generate(ids: [id], drawOver: true) },
                     drawOverAvailable: models.drawingReady && SceneDrawOver.canDraw,
-                    previewImage: cachedPreview(for: document.frames[index])
+                    previewImage: cachedPreview(for: document.frames[index]),
+                    layoutInProgress: activeLayout.contains(document.frames[index].id) ||
+                        pendingLayout.contains(document.frames[index].id) && models.layoutModelLabel != nil && models.catalog3DInstalled,
+                    layoutError: layoutErrors[document.frames[index].id],
+                    needsLayoutModel: models.catalog3DInstalled && models.layoutModelLabel == nil && pendingLayout.contains(document.frames[index].id),
+                    downloadLayoutModel: { models.install([.enrichment]) },
+                    onDescriptionCommit: { commitDescription(id) }
                 )
                 .id(document.frames[index].id)
             } else if let sceneIndex = document.scenes.firstIndex(where: { $0.id == currentSceneID }) {
@@ -275,30 +316,31 @@ struct BoardEditor: View {
 
     private func cachedPreview(for frame: StoryboardFrame) -> Data? {
         guard frame.renderedKind == .scene3D || storedDocument.currentImage(for: frame) == nil,
-              let scene = storedDocument.resolvedScene3D(for: frame),
+              let scene = document.resolvedScene3D(for: frame),
               let key = Scene3DPreviewKey(frameID: frame.id, scene: scene) else { return nil }
         return previews.image(for: key)
     }
 
     private func schedulePreviews() {
         guard models.catalog3DInstalled, !models.isWorking else { return }
-        for frame in storedDocument.frames
+        for frame in document.frames
         where cachedPreview(for: frame) == nil &&
             (frame.renderedKind == .scene3D || storedDocument.isImageStale(for: frame) ||
                 ((frame.id == selectedID || frame.scene3DOrigin == .automatic) && frame.image == nil)) {
-            guard let scene = storedDocument.resolvedScene3D(for: frame) else { continue }
-            let legacyRender = frame.renderedKind == .scene3D ? storedDocument.currentImage(for: frame) : nil
+            guard let scene = document.resolvedScene3D(for: frame) else { continue }
+            let legacyRender = frame.renderedKind == .scene3D ? document.currentImage(for: frame) : nil
             previews.schedule(frameID: frame.id, resolvedScene: scene, legacyRender: legacyRender, onImage: acceptPreview)
         }
     }
 
     private func acceptPreview(key: Scene3DPreviewKey, image: Data) {
-        var next = storedDocument
+        var next = document
         guard let index = next.frames.firstIndex(where: { $0.id == key.frameID }),
               let scene = next.resolvedScene3D(for: next.frames[index]),
               Scene3DPreviewKey(frameID: key.frameID, scene: scene) == key else { return }
         previews.store(image, for: key)
-        guard next.frames[index].canAccept3DPreview, next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
+        guard !openingLayoutIDs.contains(key.frameID), !next.frames[index].approved,
+              next.frames[index].canAccept3DPreview, next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
 
         // DocumentEditing captured the scene and approval change in one undo step.
         next.frames[index].updatePreviewImage(image, fingerprint: key.fingerprint, kind: .pencil)
@@ -511,50 +553,103 @@ struct BoardEditor: View {
         status = L("3D scene removed.")
     }
 
-    private func requestLayout(ids: Set<UUID>, replaceEdited: UUID? = nil, automatic: Bool = false) {
-        guard !ids.isEmpty else { return }
-        guard models.catalog3DInstalled else {
-            if !automatic { showSetup = true }
-            return
+    private func observeDescriptions(from previous: StoryboardDocument, to next: StoryboardDocument) {
+        let old = Dictionary(uniqueKeysWithValues: previous.frames.map { ($0.id, $0) })
+        let live = Set(next.frames.map(\.id))
+        for id in Set(descriptionEdits.keys).subtracting(live) {
+            descriptionEdits.removeValue(forKey: id)?.cancel()
         }
-        guard ShotEnricher.isModelAvailable else {
-            if !automatic { showSetup = true }
-            return
+        pendingLayout.formIntersection(live)
+        pendingImageFallback.formIntersection(live)
+        openingLayoutIDs.formIntersection(live)
+        layoutErrors = layoutErrors.filter { live.contains($0.key) }
+        let added = live.subtracting(old.keys).subtracting(activeLayout).subtracting(importLayoutWait)
+        requestLayout(ids: added, automatic: true)
+        for frame in next.frames where !importLayoutWait.contains(frame.id) {
+            guard let before = old[frame.id] else { continue }
+            guard before.description != frame.description else { continue }
+            openingLayoutIDs.remove(frame.id)
+            pendingLayout.remove(frame.id)
+            pendingImageFallback.remove(frame.id)
+            layoutErrors.removeValue(forKey: frame.id)
+            descriptionEdits.removeValue(forKey: frame.id)?.cancel()
+            let id = frame.id
+            descriptionEdits[id] = Task {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                commitDescription(id)
+            }
         }
-        if layoutTask != nil {
-            if automatic { pendingLayout.formUnion(ids) }
-            return
+    }
+
+    private func commitDescription(_ id: UUID) {
+        guard let edit = descriptionEdits.removeValue(forKey: id) else { return }
+        edit.cancel()
+        requestLayout(ids: [id], automatic: true)
+    }
+
+    private func requestLayout(ids: Set<UUID>, automatic: Bool = false) {
+        let described = Set(document.frames.filter {
+            ids.contains($0.id) && (!automatic || !$0.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }.map(\.id))
+        guard !described.isEmpty else { return }
+        if !models.catalog3DInstalled && !automatic { showSetup = true; return }
+        pendingLayout.formUnion(described)
+        if !models.catalog3DInstalled {
+            pendingImageFallback.formUnion(described.subtracting(openingLayoutIDs))
+            startImageFallback()
         }
+        startLayout()
+    }
+
+    private func startLayout() {
+        guard layoutTask == nil, !models.isWorking, models.catalog3DInstalled, models.layoutModelLabel != nil else { return }
         let snapshot = document
-        let count = snapshot.frames.filter {
-            ids.contains($0.id) && ($0.scene3D == nil || $0.scene3DOrigin == .automatic || $0.id == replaceEdited)
-        }.count
-        guard count > 0 else { return }
-        layoutProgress = .init(current: 1, total: count, paused: true)
+        let ids = pendingLayout.subtracting(importLayoutWait)
+        guard !ids.isEmpty else { return }
+        pendingLayout.subtract(ids)
+        let opening = openingLayoutIDs.intersection(ids)
+        activeLayout = ids
+        layoutProgress = .init(current: 1, total: ids.count, paused: true)
+        for id in ids { layoutErrors.removeValue(forKey: id) }
         layoutTask = Task {
             defer {
+                activeLayout.removeAll()
                 layoutProgress = nil
                 layoutTask = nil
-                let pending = pendingLayout
-                pendingLayout.removeAll()
-                if !Task.isCancelled { requestLayout(ids: pending, automatic: true) }
+                if !Task.isCancelled { startLayout() }
             }
             do {
-                let layout = try await renderService.layoutScenes(in: snapshot, ids: ids, replaceEdited: replaceEdited) { current, total in
+                let layout = try await renderService.layoutScenes(in: snapshot, ids: ids, descriptionDriven: true) { current, total in
                     layoutProgress = .init(current: current, total: total, paused: false)
                 }
                 try Task.checkCancellation()
+                let applicable = Set(document.frames.compactMap { frame -> UUID? in
+                    guard let old = snapshot.frames.first(where: { $0.id == frame.id }),
+                          ids.contains(frame.id), frame.description == old.description else { return nil }
+                    if frame.scene3D != old.scene3D || frame.scene3DOrigin != old.scene3DOrigin ||
+                        frame.layoutShotSize != old.layoutShotSize {
+                        if descriptionEdits[frame.id] == nil { pendingLayout.insert(frame.id) }
+                        return nil
+                    }
+                    return frame.id
+                })
                 let applied = DocumentEditing.applyLayout(
-                    layout, from: snapshot, to: trackedDocument, undoManager: undoManager, replaceEdited: replaceEdited
+                    layout, from: snapshot, to: trackedDocument, undoManager: undoManager,
+                    descriptionDriven: true, opening: opening
                 )
-                if !layout.unavailablePinnedSets.isEmpty {
-                    errorMessage = L("Scenes with pins were kept because their sets aren’t installed.") + " " +
-                        layout.unavailablePinnedSets.sorted().joined(separator: ", ")
+                if applied && !opening.isEmpty { openingLayoutRevision += 1 }
+                for id in applicable {
+                    if let failure = layout.failures[id] { layoutErrors[id] = failure }
+                    else if layout.shots[id] == nil {
+                        layoutErrors[id] = L("The pinned set isn’t installed.")
+                    }
                 }
+                schedulePreviews()
                 if applied && automaticDrawOver && models.drawingReady && SceneDrawOver.canDraw {
                     pendingDrawOvers.formUnion(document.frames.filter { frame in
-                        guard let shot = layout.shots[frame.id], frame.scene3DOrigin == .automatic,
-                              frame.scene3D == shot.scene else { return false }
+                        guard applicable.contains(frame.id), !opening.contains(frame.id),
+                              !frame.approved, frame.preservesPanel != true,
+                              let shot = layout.shots[frame.id], frame.scene3D == Scene3DHelper.canonicalizeCastIDs(shot.scene) else { return false }
                         return frame.renderedKind != .drawOver || document.isImageStale(for: frame)
                     }.map(\.id))
                     startPendingDrawOvers()
@@ -562,19 +657,29 @@ struct BoardEditor: View {
             } catch is CancellationError {
                 return
             } catch {
-                errorMessage = L("The 3D scenes couldn’t be laid out.")
+                for frame in document.frames where ids.contains(frame.id) &&
+                    frame.description == snapshot.frames.first(where: { $0.id == frame.id })?.description {
+                    layoutErrors[frame.id] = SceneLayoutError.message(error)
+                }
             }
         }
+    }
+
+    private func startImageFallback() {
+        guard !models.catalog3DInstalled, !models.isWorking, models.drawingReady, !busy else { return }
+        let ids = document.frames.filter { pendingImageFallback.contains($0.id) && !$0.approved && $0.preservesPanel != true }.map(\.id)
+        pendingImageFallback.removeAll()
+        if !ids.isEmpty { generate(ids: ids, drawOver: false, automatic: true) }
     }
 
     private func startPendingDrawOvers() {
         guard !busy, !pendingDrawOvers.isEmpty else { return }
         let ids = document.frames.filter { pendingDrawOvers.contains($0.id) }.map(\.id)
         pendingDrawOvers.removeAll()
-        if automaticDrawOver && !models.isWorking { generate(ids: ids, drawOver: true) }
+        if automaticDrawOver && !models.isWorking { generate(ids: ids, drawOver: true, automatic: true) }
     }
 
-    private func generate(ids: [UUID], drawOver: Bool? = nil) {
+    private func generate(ids: [UUID], drawOver: Bool? = nil, automatic: Bool = false) {
         guard !busy else { return }
         models.refresh()
         guard !models.isWorking else { showSetup = true; return }
@@ -600,12 +705,16 @@ struct BoardEditor: View {
                 if stopRequested { break }
                 guard let index = document.frames.firstIndex(where: { $0.id == id }), canRender(document.frames[index]) else { continue }
                 var frame = document.frames[index]
+                if automatic && (frame.approved || frame.preservesPanel == true) { continue }
                 if frame.image != nil { frame.seed = UInt64.random(in: 1...UInt64(UInt32.max)) }
                 let request = frame; let snapshot = document
                 do {
                     status = L("Shot %@ of %@: preparing…", String(offset+1), String(readyIDs.count))
                     let result = try await renderService.render(frame: request, document: snapshot, drawOver: drawOver ?? automaticDrawOver) { update in Task { @MainActor in status = L("Shot %@ of %@: %@", String(offset+1), String(readyIDs.count), update) } }
                     if let i = document.frames.firstIndex(where: { $0.id == id }) {
+                        let live = document.frames[i]
+                        if automatic && (live.approved || live.preservesPanel == true || live.description != request.description ||
+                            document.resolvedScene3D(for: live) != snapshot.resolvedScene3D(for: request)) { continue }
                         document.frames[i].storeRender(image: result.image, prompt: result.prompt, seed: result.seed, source: request, referenceIDs: result.referenceIDs, renderKind: result.renderKind, renderedSceneFingerprint: result.renderedSceneFingerprint); completed += 1
                     }
                 } catch { errorMessage = RenderService.userMessage(for: error); failed = true; break }
@@ -617,6 +726,7 @@ struct BoardEditor: View {
             if stopRequested { pendingDrawOvers.removeAll() }
             if needsSetup && !stopRequested { showSetup = true }
             startPendingDrawOvers()
+            startImageFallback()
         }
     }
     private func importScript(_ url: URL) {

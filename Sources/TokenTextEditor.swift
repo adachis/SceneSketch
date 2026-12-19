@@ -5,6 +5,7 @@ struct TokenTextEditor: NSViewRepresentable {
     @Binding var text: String
     let entities: [StoryEntity]
     @Binding var insertion: UUID?
+    var onCommit: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -59,6 +60,9 @@ struct TokenTextEditor: NSViewRepresentable {
             let cursor = min(view.selectedRange().location, rendered.length)
             view.textStorage?.setAttributedString(rendered); view.setSelectedRange(NSRange(location: cursor, length: 0))
             lastText = text; names = entities.map(\.name)
+        }
+        func textDidEndEditing(_ notification: Notification) {
+            parent.onCommit()
         }
         func textDidChange(_ notification: Notification) {
             guard !updating, let storage = editor?.textStorage else { return }

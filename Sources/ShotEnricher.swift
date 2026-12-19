@@ -119,6 +119,28 @@ enum ShotEnricher {
             return try await SceneLayoutModel.chooseForCast(with: container, scene: scene, groups: groups)
         }
 
+        func people(in description: String) async throws -> [DescriptionPerson] {
+            guard let container else { throw CancellationError() }
+            let instructions = """
+            List each person physically present in the described shot. Return a JSON array only, with one entry per distinct person or group.
+            Use {"mention":"exact words from the shot","count":1,"appearance":"only age, gender, and visible traits stated in the shot"}.
+            Use just the name for a named person. For unnamed people, copy their role or noun phrase. Resolve repeated mentions and pronouns to the same person. A lone acting pronoun can identify an unnamed person.
+            Include people shown in the shot, even if they are still or only part of their body is visible. Exclude people only named as owners, offscreen voices, and people only discussed. Use an empty appearance string when there are no details and [] if nobody is shown.
+            """
+            let chat = ChatSession(
+                container, instructions: instructions,
+                generateParameters: .init(maxTokens: 384, temperature: 0),
+                additionalContext: ["enable_thinking": false]
+            )
+            let response = try await chat.respond(to: String(description.prefix(2400)) + "\n/no_think")
+            try Task.checkCancellation()
+            guard let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
+                  let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)) else {
+                throw SceneLayoutError.invalidChoices
+            }
+            return people
+        }
+
         func enrichShot(
             contextPack: String,
             entities: [StoryEntity]

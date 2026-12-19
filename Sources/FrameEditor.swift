@@ -158,6 +158,11 @@ struct FrameEditor: View {
     var drawOverAvailable = false
     var catalogInstalledOverride: Bool? = nil
     var previewImage: Data? = nil
+    var layoutInProgress = false
+    var layoutError: String? = nil
+    var needsLayoutModel = false
+    var downloadLayoutModel: () -> Void = {}
+    var onDescriptionCommit: () -> Void = {}
 
     @State private var insertion: UUID?
     @State private var showReferences = false
@@ -225,7 +230,7 @@ struct FrameEditor: View {
                             Button(L("History…")) { showHistory = true }
                                 .disabled(document.frames[index].image == nil)
                         }
-                        if document.isImageStale(for: frame), frame.renderedKind == .drawOver {
+                        if document.isImageStale(for: frame), frame.renderedKind == .drawOver || frame.preservesPanel == true {
                             Text(L("Drawing is out of date")).font(.callout).foregroundStyle(.secondary)
                         }
                         if hasScene3D && catalogReady {
@@ -261,9 +266,24 @@ struct FrameEditor: View {
                             }
                             .disabled(document.entities.isEmpty)
                         }
-                        TokenTextEditor(text: $document.frames[index].description, entities: document.entities, insertion: $insertion)
+                        TokenTextEditor(text: $document.frames[index].description, entities: document.entities,
+                                        insertion: $insertion, onCommit: onDescriptionCommit)
                             .frame(minHeight: 140)
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                        if layoutInProgress {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(L("Laying out 3D scene…")).font(.callout)
+                            }
+                        } else if needsLayoutModel {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("Install a layout model to create 3D scenes.")).font(.callout)
+                                Button(L("Download layout model"), action: downloadLayoutModel)
+                                    .disabled(!models.canManage)
+                            }
+                        } else if let layoutError {
+                            Text(layoutError).font(.callout).foregroundStyle(.secondary)
+                        }
                         Button { showReferences.toggle() } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
@@ -489,17 +509,21 @@ struct FrameEditor: View {
     private func applyWebViewChange(_ updatedScene: JSONValue) {
         guard let index else { return }
         var cleaned = updatedScene
-        if var root = updatedScene.objectValue, let castArr = root["cast"]?.arrayValue {
-            root["cast"] = .array(castArr.map { item in
-                guard var obj = item.objectValue,
-                      let idStr = obj["id"]?.stringValue,
-                      let uuid = UUID(uuidString: idStr),
-                      document.characterLooks[uuid] != nil else {
-                    return item
-                }
-                obj.removeValue(forKey: "look")
-                return .object(obj)
-            })
+        if var root = updatedScene.objectValue {
+            let old = document.frames[index].scene3D
+            if old?["set"]?["pinned"] == .bool(true), var set = root["set"]?.objectValue {
+                set["pinned"] = .bool(true)
+                root["set"] = .object(set)
+            }
+            if let castArr = root["cast"]?.arrayValue {
+                let people = old?["cast"]?.arrayValue ?? []
+                root["cast"] = .array(castArr.map { item in
+                    guard var obj = item.objectValue, let id = obj["id"]?.stringValue else { return item }
+                    obj["name"] = people.first { $0["id"]?.stringValue?.lowercased() == id.lowercased() }?["name"]
+                    if let uuid = UUID(uuidString: id), document.characterLooks[uuid] != nil { obj.removeValue(forKey: "look") }
+                    return .object(obj)
+                })
+            }
             cleaned = .object(root)
         }
         var nextDoc = document

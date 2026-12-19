@@ -117,6 +117,43 @@ enum SceneLayoutChecks {
         return Fixture(document: document, shotIDs: shotIDs, castIDs: castIDs, castByFrame: castByFrame)
     }
 
+    private struct DescriptionSuite: Decodable {
+        struct Shot: Decodable { let id: String; let text: String }
+        let shots: [Shot]
+    }
+
+    static func descriptionOnly(args: [String]) async throws {
+        let input = URL(fileURLWithPath: try option("--suite", in: args))
+        let output = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)
+        let suite = try JSONDecoder().decode(DescriptionSuite.self, from: Data(contentsOf: input))
+        let session = try await ShotEnricher.Session.load(modelRoot: ModelPaths.root(), forceFallback: args.contains("--fallback"))
+        do {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            let engine = SceneLayout(catalog: Scene3DCatalogStore.shared.current(), model: session, descriptionDriven: true)
+            print("Layout model: \(session.choice.label)")
+            for shot in suite.shots {
+                guard !shot.id.isEmpty, shot.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                var board = StoryboardDocument()
+                board.frames[0].description = shot.text
+                let id = board.frames[0].id
+                let result = try await engine.run(board, ids: [id])
+                if let layout = result.shots[id] {
+                    try layout.scene.encodedData(sortedKeys: true, prettyPrinted: true)
+                        .write(to: output.appendingPathComponent(shot.id + ".scene.json"), options: .atomic)
+                    print(String(format: "%@ %.3f s", shot.id, layout.seconds))
+                } else {
+                    print("FAIL: \(shot.id) \(result.failures[id] ?? "No scene")")
+                }
+            }
+        } catch {
+            await session.unload()
+            throw error
+        }
+        await session.unload()
+    }
+
     static func run(args: [String]) async throws {
         let url = URL(fileURLWithPath: try option("--suite", in: args))
         let output = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)

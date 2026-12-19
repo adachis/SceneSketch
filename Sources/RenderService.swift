@@ -298,7 +298,8 @@ actor RenderService {
                 let formatted = "<|im_start|>user\n" + prompt.replacingOccurrences(of: "[IMG]", with: "") + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
                 guard tokenizer.encode(text: formatted, addSpecialTokens: false).count <= 512 else { throw StoryContextError.descriptionTooLong }
             }
-            guard let adapter = adapterURL ?? Bundle.main.url(forResource: "StoryboardStyle", withExtension: "safetensors") else {
+            let adapter = adapterURL ?? Localization.resourceRoot.appendingPathComponent("StoryboardStyle.safetensors")
+            guard FileManager.default.fileExists(atPath: adapter.path) else {
                 throw RenderError.missingAdapter
             }
             _ = try pipeline.loadLoRA(.init(filePath: adapter.path, scale: StyleAdapter.scale))
@@ -455,7 +456,7 @@ actor RenderService {
 
     func layoutScenes(
         in document: StoryboardDocument, ids: Set<UUID>, replaceEdited: UUID? = nil,
-        forceFallback: Bool = false, scratchpad: Bool = false,
+        forceFallback: Bool = false, scratchpad: Bool = false, descriptionDriven: Bool = false,
         progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> SceneLayoutResult {
         try await withModelSlot(afterRenderBatch: true) {
@@ -469,7 +470,7 @@ actor RenderService {
                 }
                 let outcome: Result<SceneLayoutResult, Error>
                 do {
-                    let engine = SceneLayout(catalog: catalog, model: chooser, scratchpad: scratchpad)
+                    let engine = SceneLayout(catalog: catalog, model: chooser, scratchpad: scratchpad, descriptionDriven: descriptionDriven)
                     outcome = .success(try await engine.run(document, ids: ids, replaceEdited: replaceEdited) { current, total in
                         await progress(current, total)
                     })
