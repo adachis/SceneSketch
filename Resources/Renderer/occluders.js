@@ -398,8 +398,9 @@ function recoverActionVisibility({
   const primary = castList.find((entry) => entry.id === primaryId) || castList[0];
   const anchor = castList.find((entry) => camSpec.from?.behind === entry.id && entry.spec?.facing?.through);
   const readable = camSpec.readable_cast === true;
-  const headShot = readable && ['close-up', 'extreme close-up'].includes(shot)
-    && primary.headWorld && primary.hipsWorld && !String(camSpec.look_at).endsWith('.hands');
+  const faceFraming = shot === 'close-up' ||
+    (shot === 'extreme close-up' && !String(camSpec.look_at).endsWith('.hands'));
+  const headShot = readable && faceFraming && primary.headWorld && primary.hipsWorld;
   const requiredCast = headShot ? [primary] : castList;
   if (headShot) {
     initial.target = primary.headWorld.clone().lerp(primary.hipsWorld, 0.15);
