@@ -45,6 +45,17 @@ struct StoryboardCheck {
         } else if mode == "layout3d-descriptions" {
             try await SceneLayoutChecks.descriptionOnly(args: Array(args.dropFirst()))
             return
+        } else if mode == "sentence-panels" || mode == "sentence-render" {
+            guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            do {
+                try await SentencePanelChecks.run(input: URL(fileURLWithPath: args[1]),
+                                                  output: URL(fileURLWithPath: args[2], isDirectory: true),
+                                                  layout: mode == "sentence-panels")
+            } catch {
+                print("FAIL: \(error.localizedDescription)")
+                exit(1)
+            }
+            return
         } else if mode == "layout3d-cases" {
             try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
             return

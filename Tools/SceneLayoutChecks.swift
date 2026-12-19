@@ -117,7 +117,7 @@ enum SceneLayoutChecks {
         return Fixture(document: document, shotIDs: shotIDs, castIDs: castIDs, castByFrame: castByFrame)
     }
 
-    private struct DescriptionSuite: Decodable {
+    struct DescriptionSuite: Decodable {
         struct Shot: Decodable { let id: String; let text: String }
         let shots: [Shot]
     }
@@ -126,12 +126,23 @@ enum SceneLayoutChecks {
         let input = URL(fileURLWithPath: try option("--suite", in: args))
         let output = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)
         let suite = try JSONDecoder().decode(DescriptionSuite.self, from: Data(contentsOf: input))
-        let session = try await ShotEnricher.Session.load(modelRoot: ModelPaths.root(), forceFallback: args.contains("--fallback"))
+        try await layoutDescriptions(suite.shots, output: output, fallback: args.contains("--fallback"))
+    }
+
+    static func layoutDescriptions(_ shots: [DescriptionSuite.Shot], output: URL, fallback: Bool = false,
+                                   requirePreferredModel: Bool = false, sceneSuffix: String = ".scene.json") async throws {
+        let root = try ModelPaths.root()
+        if requirePreferredModel {
+            guard case .qwen35_9B = ShotEnricher.resolveModel(at: root) else {
+                throw ModelError.notInstalled(.enrichment)
+            }
+        }
+        let session = try await ShotEnricher.Session.load(modelRoot: root, forceFallback: fallback)
         do {
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let engine = SceneLayout(catalog: Scene3DCatalogStore.shared.current(), model: session, descriptionDriven: true)
             print("Layout model: \(session.choice.label)")
-            for shot in suite.shots {
+            for shot in shots {
                 guard !shot.id.isEmpty, shot.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
                     throw CocoaError(.coderInvalidValue)
                 }
@@ -141,7 +152,7 @@ enum SceneLayoutChecks {
                 let result = try await engine.run(board, ids: [id])
                 if let layout = result.shots[id] {
                     try layout.scene.encodedData(sortedKeys: true, prettyPrinted: true)
-                        .write(to: output.appendingPathComponent(shot.id + ".scene.json"), options: .atomic)
+                        .write(to: output.appendingPathComponent(shot.id + sceneSuffix), options: .atomic)
                     print(String(format: "%@ %.3f s", shot.id, layout.seconds))
                 } else {
                     print("FAIL: \(shot.id) \(result.failures[id] ?? "No scene")")
