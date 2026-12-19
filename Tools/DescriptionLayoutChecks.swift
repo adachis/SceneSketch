@@ -31,8 +31,19 @@ enum DescriptionLayoutChecks {
         let model = ModelManager.shared.layoutModelLabel
         print("Description layout mode: \(mode), model: \(model ?? "none"), catalog: \(CatalogPaths.isInstalled())")
         var initial = StoryboardDocument()
-        initial.frames[0].title = "Shot 1"
-        initial.frames[0].seed = 5700
+        var legacyFile: URL?
+        var legacyBytes: Data?
+        if mode == "legacy" {
+            guard let fixture = ProcessInfo.processInfo.environment["SCENESKETCH_LEGACY_FIXTURE"] else { throw Failure("No legacy fixture.") }
+            let file = URL(fileURLWithPath: fixture)
+            let bytes = try Data(contentsOf: file)
+            initial = try StoryboardDocument(data: bytes)
+            legacyFile = file
+            legacyBytes = bytes
+        } else {
+            initial.frames[0].title = "Shot 1"
+            initial.frames[0].seed = 5700
+        }
         let id = initial.frames[0].id
         let board = Scene3DChecks.OpenBoard(initial)
         let scheduler = Scene3DPreviewScheduler(renderService: service)
@@ -49,8 +60,18 @@ enum DescriptionLayoutChecks {
         host.frame = NSRect(x: 0, y: 0, width: 1360, height: 950)
         defer { window.contentView = nil; window.close() }
 
-        if mode == "legacy" {
-            try await legacy(output: output, theme: theme)
+        if let legacyFile, let legacyBytes {
+            try await waitFor("background layout of older board", timeout: 120) {
+                board.document.openingLayouts.applying(to: board.document).frames[0].scene3D != nil
+            }
+            let migrated = board.document.openingLayouts.applying(to: board.document)
+            guard board.writes == 0, migrated.frames.map(\.image) == initial.frames.map(\.image),
+                  migrated.frames.map(\.approved) == initial.frames.map(\.approved),
+                  try Data(contentsOf: legacyFile) == legacyBytes else {
+                throw Failure("Opening the board changed its file, approval, or images.")
+            }
+            try screenshot(host, to: output.appendingPathComponent("legacy-\(theme).png"))
+            print("PASS: older board opened and laid out without changing its file or images.")
             return
         }
         do {
@@ -169,30 +190,6 @@ enum DescriptionLayoutChecks {
             throw Failure("Re-layout moved or changed the pinned person.")
         }
         print("PASS: description, pencil, set change, drag pin, and re-layout.")
-    }
-
-    private static func legacy(output: URL, theme: String) async throws {
-        guard let fixture = ProcessInfo.processInfo.environment["SCENESKETCH_LEGACY_FIXTURE"] else { throw Failure("No legacy fixture.") }
-        let file = URL(fileURLWithPath: fixture)
-        let original = try Data(contentsOf: file)
-        let loaded = try StoryboardDocument(data: original)
-        let images = loaded.frames.map(\.image)
-        let older = Scene3DChecks.OpenBoard(loaded)
-        let olderHost = NSHostingView(rootView: BoardEditor(document: older.binding))
-        let window = NSWindow(contentRect: NSRect(x: -16000, y: -16000, width: 1360, height: 950),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = olderHost
-        window.orderBack(nil)
-        defer { window.contentView = nil; window.close() }
-        try await waitFor("background layout of older board") {
-            older.document.openingLayouts.applying(to: older.document).frames.contains { $0.scene3D != nil }
-        }
-        let migrated = older.document.openingLayouts.applying(to: older.document)
-        guard older.writes == 0, migrated.frames.map(\.image) == images,
-              try Data(contentsOf: file) == original else { throw Failure("Opening the board changed its file or images.") }
-        try screenshot(olderHost, to: output.appendingPathComponent("legacy-\(theme).png"))
-        print("PASS: older board opened and laid out without changing its file or images.")
     }
 
     private static func descriptionEditor(in view: NSView) -> NSTextView? {

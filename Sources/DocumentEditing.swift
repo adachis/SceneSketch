@@ -90,15 +90,19 @@ enum DocumentEditing {
             }
         }
         let before = binding.wrappedValue
+        var backfilled: [(original: StoryboardFrame, updated: StoryboardFrame)] = []
         for index in next.frames.indices where opening.contains(next.frames[index].id) {
             let old = before.frames[index]
             if old != next.frames[index] {
-                before.openingLayouts.store(before: old, after: next.frames[index])
+                backfilled.append((old, next.frames[index]))
                 next.frames[index] = old
             }
         }
         apply(next, to: binding, undoManager: undoManager,
               name: replaceEdited == nil ? L("Lay out 3D scenes") : L("Lay out again"))
+        for entry in backfilled {
+            before.openingLayouts.store(before: entry.original, after: entry.updated)
+        }
         return true
     }
 
