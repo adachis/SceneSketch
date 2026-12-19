@@ -556,9 +556,13 @@ struct SceneLayout: Sendable {
 
         let lowered = action.lowercased()
         let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
+        let windshield = #"(?:the |a )?(?:front )?(?:windshield|windscreen)\b"#
+        let lookingOutWindshield = SceneLayoutRules.matches(
+            #"\b(?:look\w*|gaz\w*|peer\w*|stare\w*)\s+(?:[\p{L}-]+\s+){0,5}through\s+"# + windshield, lowered
+        )
         let exteriorWindshield = set.id == "set.car_interior" &&
-            cue?.size != .pov &&
-            SceneLayoutRules.matches(#"\b(?:through|outside) (?:the |a )?(?:front )?(?:windshield|windscreen)\b"#, lowered)
+            cue?.size != .pov && !lookingOutWindshield &&
+            SceneLayoutRules.matches(#"\b(?:through|outside)\s+"# + windshield, lowered)
         let followView = SceneLayoutRules.matches(#"\b(?:away from us|away from (?:the )?camera|back to (?:us|the camera))\b"#, lowered)
         let cameraOutside = SceneLayoutRules.matches(#"\b(?:(?:from|viewed from) outside|outside (?:the house|the car).{0,100}looking inside)\b"#, lowered)
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
@@ -971,6 +975,14 @@ struct SceneLayout: Sendable {
            let facing = fields["facing"]?["toward"]?.stringValue,
            ["camera", "away_from_camera"].contains(facing) {
             fields["facing"] = .object(["toward": target])
+            cast[anchor] = .object(fields)
+        }
+        if descriptionDriven, requestedSize == .pov, let anchor = chosenAnchor, subject.hasPrefix("spot:"),
+           var fields = cast[anchor].objectValue, fields["pinned"] != .bool(true) {
+            var aim = fields["facing"]?.objectValue ?? [:]
+            aim["yaw"] = nil
+            aim["toward"] = .string(subject)
+            fields["facing"] = .object(aim)
             cast[anchor] = .object(fields)
         }
         var camera = camera(size: requestedSize, subject: subject, side: side, cast: cast, id: id)

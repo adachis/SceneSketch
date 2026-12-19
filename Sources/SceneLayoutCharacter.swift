@@ -284,7 +284,12 @@ extension SceneLayout {
                     SceneLayoutRules.requiredProp($0, catalog: props, preferred: mentions.map(\.id) + rankedProps)
                 }
             }
-            let attached = descriptionDriven && pose.requiredProp != "any" && implied != nil ? implied : chosen ?? implied
+            let usedInstrument = implied.flatMap { prop in
+                descriptionDriven && SceneLayoutRules.propCandidates(
+                    in: actorActions[index], catalog: props, asInstruments: true
+                ).contains(where: { $0.id == prop.id }) ? prop : nil
+            }
+            let attached = usedInstrument ?? chosen ?? implied
             guard let movement = LayoutMovement(rawValue: selected[0]) else { throw SceneLayoutError.invalidChoices }
             decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3], movement: movement))
         }
