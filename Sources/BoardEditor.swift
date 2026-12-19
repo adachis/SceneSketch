@@ -66,6 +66,7 @@ struct BoardEditor: View {
     @State private var openingLayoutRevision = 0
     @State private var pendingImageFallback = Set<UUID>()
     @State private var pendingDrawOvers = Set<UUID>()
+    @State private var layoutPanels = Set<UUID>()
     @State private var showExport = false
     @State private var printTask: Task<Void, Never>?
     @State private var printWarning: String?
@@ -341,10 +342,13 @@ struct BoardEditor: View {
               Scene3DPreviewKey(frameID: key.frameID, scene: scene) == key else { return }
         previews.store(image, for: key)
         guard !openingLayoutIDs.contains(key.frameID), !next.frames[index].approved,
-              next.frames[index].canAccept3DPreview, next.frames[index].image != nil, next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
+              next.frames[index].canAccept3DPreview,
+              next.frames[index].image != nil || layoutPanels.contains(key.frameID),
+              next.frames[index].renderedSceneFingerprint != key.fingerprint else { return }
 
         // DocumentEditing captured the scene and approval change in one undo step.
         next.frames[index].updatePreviewImage(image, fingerprint: key.fingerprint, kind: .pencil)
+        layoutPanels.remove(key.frameID)
         storedDocument = next
     }
 
@@ -567,6 +571,7 @@ struct BoardEditor: View {
         }
         pendingLayout.formIntersection(live)
         pendingImageFallback.formIntersection(live)
+        layoutPanels.formIntersection(live)
         openingLayoutIDs.formIntersection(live)
         layoutErrors = layoutErrors.filter { live.contains($0.key) }
         let added = live.subtracting(old.keys).subtracting(activeLayout).subtracting(importLayoutWait)
@@ -649,6 +654,9 @@ struct BoardEditor: View {
                     else if layout.shots[id] == nil {
                         layoutErrors[id] = L("The pinned set isn’t installed.")
                     }
+                }
+                if applied {
+                    layoutPanels.formUnion(applicable.intersection(layout.shots.keys).subtracting(opening))
                 }
                 schedulePreviews()
                 if applied && automaticDrawOver && models.drawingReady && SceneDrawOver.canDraw {

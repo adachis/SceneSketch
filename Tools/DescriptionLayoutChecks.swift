@@ -118,10 +118,17 @@ enum DescriptionLayoutChecks {
         }
         try capture("bedroom")
         guard mode == "preferred" else { return }
+        guard let approvedPanel = board.document.frames[0].image,
+              board.document.frames[0].renderedKind == .pencil else { throw Failure("The pencil panel cannot be approved.") }
+        board.binding.wrappedValue.frames[0].approved = true
 
         let kitchen = text.replacingOccurrences(of: "bedroom", with: "kitchen")
         try type(kitchen)
         try await waitFor("kitchen re-layout") { board.document.frames[0].scene3D?["set"]?["id"] == .string("set.kitchen") }
+        let edited = board.document.frames[0]
+        guard edited.image == approvedPanel, board.document.isImageStale(for: edited) else {
+            throw Failure("Re-layout replaced the approved panel or did not mark it out of date.")
+        }
         try await waitFor("live editor") {
             guard let editor = SceneEditorHost.activeHost(for: id) else { return false }
             return (try? await editor.evaluateJS("return Boolean(window.__ss2Editor?.getDebugState().castPoints);")) as? Bool == true
