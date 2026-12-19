@@ -44,6 +44,28 @@ enum ReleaseCandidateChecks {
         print("PASS: local catalog verification, installation, and checksum rejection with the existing catalog preserved.")
     }
 
+    static func rendererDecisions(input: URL, output: URL) async throws {
+        let files = try FileManager.default.contentsOfDirectory(at: input, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".scene.json") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        let renderer = try SceneRenderer(hostMode: .noWindow)
+        do {
+            for file in files {
+                let rendered = try await renderer.render(Data(contentsOf: file), size: CGSize(width: 1024, height: 576))
+                guard let diagnostics = rendered.diagnosticsJSON else { throw CheckFailure("No renderer diagnostics.") }
+                let name = file.lastPathComponent.replacingOccurrences(of: ".scene.json", with: ".json")
+                try diagnostics.write(to: output.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+        } catch {
+            await renderer.unloadAndTeardown()
+            throw error
+        }
+        await renderer.unloadAndTeardown()
+        print("PASS: WebKit recorded \(files.count) renderer decisions.")
+    }
+
     static func catalogHTTP(server: URL) async throws {
         guard let original = try ModelCatalog.bundled().catalog3D else { throw CheckFailure("No catalog metadata.") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("scenesketch-catalog-http-" + UUID().uuidString)

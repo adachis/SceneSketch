@@ -22,6 +22,12 @@ struct StoryboardCheck {
         } else if mode == "drawover-screenshots" {
             try await DrawOverChecks.screenshots(Array(args.dropFirst()))
             return
+        } else if mode == "renderer-decisions" {
+            try await ReleaseCandidateChecks.rendererDecisions(
+                input: URL(fileURLWithPath: args[1], isDirectory: true),
+                output: URL(fileURLWithPath: args[2], isDirectory: true)
+            )
+            return
         } else if mode == "catalog-http-check" {
             try await ReleaseCandidateChecks.catalogHTTP(server: URL(string: args[1])!)
             return
