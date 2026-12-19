@@ -163,6 +163,13 @@ enum DescriptionLayoutChecks {
         guard let approvedPanel = board.document.frames[0].image,
               board.document.frames[0].renderedKind == .pencil else { throw Failure("The pencil panel cannot be approved.") }
         board.binding.wrappedValue.frames[0].approved = true
+        let bedroomEdit = text.replacingOccurrences(of: "at night", with: "at dawn")
+        try type(bedroomEdit)
+        try await waitFor("approved shot layout start") { RuntimeActivity.shared.isModelJobActive }
+        try await waitFor("approved shot layout finish") { !RuntimeActivity.shared.isModelJobActive }
+        let approvedEdit = board.document.frames[0]
+        let retainedApproval = approvedEdit.approved && approvedEdit.image == approvedPanel &&
+            board.document.isImageStale(for: approvedEdit)
 
         try await waitFor("live editor") {
             guard let editor = SceneEditorHost.activeHost(for: id) else { return false }
@@ -185,7 +192,7 @@ enum DescriptionLayoutChecks {
         try await waitFor("drag pin") { board.document.frames[0].scene3D?["cast"]?.arrayValue?.first?["pinned"] == .bool(true) }
         let pinned = board.document.frames[0].scene3D?["cast"]?.arrayValue?.first
         guard pinned?["at"]?["position"] != nil else { throw Failure("The drag did not set explicit placement.") }
-        let kitchen = text.replacingOccurrences(of: "bedroom", with: "kitchen")
+        let kitchen = bedroomEdit.replacingOccurrences(of: "bedroom", with: "kitchen")
         try type(kitchen)
         try await waitFor("pinned layout start") { RuntimeActivity.shared.isModelJobActive }
         try await waitFor("pinned layout finish") { !RuntimeActivity.shared.isModelJobActive }
@@ -201,15 +208,14 @@ enum DescriptionLayoutChecks {
         guard edited.scene3D?["set"]?["id"] == .string("set.kitchen") else {
             throw Failure("The model did not select the kitchen after the edit.")
         }
-        guard edited.image == approvedPanel, board.document.isImageStale(for: edited) else {
-            throw Failure("Re-layout replaced the approved panel or did not mark it out of date.")
-        }
         let edits = try await SceneEditorHost.activeHost(for: id)?.evaluateJS("""
             const cast = window.__ss2Editor.diagnostics().cast;
             return cast.length > 0 && cast.every(person => person.inFrustum && !person.occluded);
             """)
         guard edits as? Bool == true else { throw Failure("The pinned cast was not visible in the kitchen camera.") }
-        print("PASS: pencil, drag pin, kitchen re-layout, approved image retention, and visible cast.")
+        print("PASS: pencil, drag pin, kitchen re-layout, and visible cast.")
+        guard retainedApproval else { throw Failure("Re-layout changed the approved panel, approval, or stale status.") }
+        print("PASS: description edit preserved the approved panel and marked it out of date.")
         if !matchesDescription { throw Failure("The bedroom scene did not match the description.") }
     }
 

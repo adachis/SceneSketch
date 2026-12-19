@@ -553,7 +553,7 @@ enum Scene3DHelper {
         var messages: [String] = []
         for item in castSpecs {
             guard let obj = item.objectValue, let id = obj["id"]?.stringValue else { continue }
-            let name = displayName(forCastID: id, entities: entities)
+            let name = displayName(for: obj, entities: entities)
             if let diag = castDiagByID[id] {
                 if !diag.inFrustum {
                     messages.append(L("%@ is out of frame.", name))
@@ -561,7 +561,8 @@ enum Scene3DHelper {
                 if diag.occluded || (diag.occlusionFraction ?? 0) > 0.6 {
                     messages.append(L("%@ is mostly hidden.", name))
                 }
-                if cameraFromFront == id, let facing = diag.facingCamera, facing < 0 {
+                if cameraFromFront == id, diagnostics.camera?.side ?? "front" == "front",
+                   let facing = diag.facingCamera, facing < 0 {
                     messages.append(L("%@ is facing away from the camera.", name))
                 }
             }
