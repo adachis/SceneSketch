@@ -6,11 +6,13 @@ enum MergeChecks {
     @MainActor static func selection() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let defaults = UserDefaults.standard
-        let previousSetup = defaults.object(forKey: "hasOfferedModelSetup")
-        defaults.set(true, forKey: "hasOfferedModelSetup")
+        let domain = UserDefaults.argumentDomain
+        let previous = defaults.volatileDomain(forName: domain)
+        defaults.removeVolatileDomain(forName: domain)
+        defaults.setVolatileDomain(previous.merging(["hasOfferedModelSetup": true]) { _, value in value }, forName: domain)
         defer {
-            if let previousSetup { defaults.set(previousSetup, forKey: "hasOfferedModelSetup") }
-            else { defaults.removeObject(forKey: "hasOfferedModelSetup") }
+            defaults.removeVolatileDomain(forName: domain)
+            if !previous.isEmpty { defaults.setVolatileDomain(previous, forName: domain) }
         }
         var document = StoryboardDocument()
         document.frames = (1...3).map { StoryboardFrame(title: "Shot \($0)", description: "Action \($0).", sceneID: document.scenes[0].id) }
