@@ -282,6 +282,7 @@ enum SceneLayoutChecks {
     struct TestChooser: SceneLayoutChoosing {
         var invalid = false
         var requiredSetContext: [String] = []
+        var preferredSet = "set.living_room"
         func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
             try Task.checkCancellation()
             if slots.contains(where: { $0.name == "set" }),
@@ -292,7 +293,7 @@ enum SceneLayoutChecks {
                 let options = slot.options(after: answers)
                 let preferred: String?
                 if slot.name == "set" {
-                    preferred = "set.living_room"
+                    preferred = preferredSet
                 } else if slot.name.hasPrefix("How is Casey") {
                     preferred = context.contains("gets up") ? "standing" : "sitting"
                 } else if slot.name.hasPrefix("What is Casey") && slot.selector != nil {
@@ -339,6 +340,10 @@ enum SceneLayoutChecks {
         let namedProps = SceneLayoutRules.propCandidates(in: "She sets the binoculars down and grips the cord.", catalog: catalog.props)
         try expect(namedProps.map(\.id) == ["prop.binoculars", "prop.rope_bundle_b"],
                    "Candidate retrieval supplies both objects without assigning ownership")
+        let instruments = SceneLayoutRules.propCandidates(
+            in: "She sets the binoculars down and searches with her flashlight.", catalog: catalog.props, asInstruments: true
+        )
+        try expect(instruments.map(\.id) == ["prop.flashlight"], "Instrument nominations follow the action preposition")
         let smokeData = Data(#"{"id":"pose.smoke","needs_prop":"cigarette","posture":"standing"}"#.utf8)
         let smoking = try JSONDecoder().decode(CatalogPoseInfo.self, from: smokeData)
         try expect(smoking.requiredProp == "cigarette" &&
@@ -396,6 +401,28 @@ enum SceneLayoutChecks {
                    "A departing actor separates and turns outward while the observer keeps position and eyeline")
 
         guard let bedroom = catalog.set(for: "set.bedroom_small") else { throw SceneLayoutError.unavailableCatalog }
+        var dragged = StoryboardDocument()
+        dragged.entities = [mildred]
+        dragged.frames[0].description = "Mildred watches the neighbor's yard through binoculars from her bedroom window at night."
+        let pin = actor(mildred.id.uuidString.lowercased(), SIMD3(0.325, 0, -1.716), [
+            "facing": .object(["toward": .string("spot:yard_center"), "through": .bool(true)]),
+            "hold": .object(["both": .string("prop.binoculars")]), "pose": .string("pose.look_binoculars"), "pinned": .bool(true),
+        ])
+        dragged.frames[0].setAutomaticScene3D(.object([
+            "set": .object(["id": .string(bedroom.id)]),
+            "cast": .array([pin]),
+        ]), shotSize: .wide)
+        dragged.frames[0].description = dragged.frames[0].description.replacingOccurrences(of: "bedroom", with: "kitchen")
+        let draggedID = dragged.frames[0].id
+        let kitchen = try await SceneLayout(catalog: catalog, model: TestChooser(preferredSet: "set.kitchen"), descriptionDriven: true)
+            .run(dragged, ids: [draggedID], castByFrame: [draggedID: [mildred.id]])
+        let kitchenScene = kitchen.shots[draggedID]?.scene
+        let actorInKitchen = kitchenScene?["cast"]?.arrayValue?.first
+        try expect(kitchenScene?["set"]?["id"] == .string("set.kitchen") &&
+                   ["id", "at", "pose", "hold", "pinned"].allSatisfy { actorInKitchen?[$0] == pin[$0] } &&
+                   actorInKitchen?["facing"]?["yaw"]?.doubleValue != nil,
+                   "A bedroom drag pin keeps its position and facing direction when the model chooses the kitchen")
+
         let seatedActor = StoryEntity(kind: .character, name: "Casey", description: "")
         var continuity = StoryboardDocument()
         continuity.entities = [seatedActor]

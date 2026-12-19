@@ -134,13 +134,16 @@ enum DescriptionLayoutChecks {
         try await waitFor("bedroom layout") { board.document.frames[0].scene3D != nil }
         let bedroom = board.document.frames[0].scene3D!
         let cast = bedroom["cast"]?.arrayValue ?? []
+        let poseID = cast.first?["pose"]?.stringValue
+        let pose = Scene3DCatalogStore.shared.current().poses.first { $0.id == poseID }
         try bedroom.encodedData(sortedKeys: true, prettyPrinted: true)
             .write(to: output.appendingPathComponent("\(mode)-bedroom-\(theme).json"), options: .atomic)
         let matchesDescription = bedroom["set"]?["id"] == .string("set.bedroom_small") &&
             cast.count == 1 && cast[0]["name"] == .string("Mildred") &&
             cast[0]["at"]?["spot"]?.stringValue?.contains("window") == true &&
             cast[0]["hold"]?.objectValue?.values.contains(.string("prop.binoculars")) == true &&
-            cast[0]["facing"]?["through"] == .bool(true) && bedroom["camera"]?["from"]?["behind"] != nil
+            cast[0]["facing"]?["through"] == .bool(true) && bedroom["camera"]?["from"]?["behind"] != nil &&
+            pose?.layoutPosture == .standing && pose?.requiredProp == "binoculars"
         try await capture("bedroom", includeScene: true)
         try await waitFor("pencil panel") {
             guard let frame = board.document.frames.first, let scene = board.document.resolvedScene3D(for: frame),
@@ -190,8 +193,10 @@ enum DescriptionLayoutChecks {
         try edited.scene3D?.encodedData(sortedKeys: true, prettyPrinted: true)
             .write(to: output.appendingPathComponent("\(mode)-pinned-\(theme).json"), options: .atomic)
         try await capture("pinned", includeScene: true)
-        guard edited.scene3D?["cast"]?.arrayValue?.first == pinned else {
-            throw Failure("Re-layout moved or changed the pinned person.")
+        let replanted = edited.scene3D?["cast"]?.arrayValue?.first
+        let preserved = ["id", "at", "pose", "hold", "look", "pinned"]
+        guard preserved.allSatisfy({ replanted?[$0] == pinned?[$0] }) else {
+            throw Failure("Re-layout changed the pinned person's identity, position, pose, props, or look.")
         }
         guard edited.scene3D?["set"]?["id"] == .string("set.kitchen") else {
             throw Failure("The model did not select the kitchen after the edit.")

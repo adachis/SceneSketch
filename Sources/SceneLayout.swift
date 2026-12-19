@@ -385,7 +385,19 @@ struct SceneLayout: Sendable {
         let validProps = catalog.props.filter { SceneLayoutRules.periodAllows(tags: $0.layoutTags, period: period) }
         guard !validPoses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
         let existing = frame.scene3D.map { Scene3DHelper.canonicalizeCastIDs($0, lowercase: true) }
-        let pinnedCast = Scene3DHelper.pinnedMembers(in: existing, list: "cast")
+        let oldSet = existing?["set"]?["id"]?.stringValue.flatMap(catalog.set(for:))
+        let pinnedCast = Scene3DHelper.pinnedMembers(in: existing, list: "cast").map { member in
+            guard descriptionDriven, let oldSet, oldSet.id != set.id,
+                  var fields = member.objectValue,
+                  let origin = SceneLayoutBlocking.position(member["at"], in: oldSet.spots ?? []),
+                  let facing = member["facing"]?["toward"]?.stringValue, facing.hasPrefix("spot:") else { return member }
+            let mark = String(facing.dropFirst("spot:".count))
+            let target = SceneLayoutBlocking.position(.object(["spot": .string(mark)]), in: oldSet.spots ?? [])
+            let direction = target.flatMap { SceneLayoutBlocking.direction(from: origin, to: $0) }
+            // A free placement can move between sets. Keep its world-space heading.
+            fields["facing"] = direction.map(SceneLayoutBlocking.facing) ?? .object(["yaw": .double(0)])
+            return .object(fields)
+        }
         let pinnedProps = Scene3DHelper.pinnedMembers(in: existing, list: "props")
         let pinnedIDs = Set(pinnedCast.compactMap { $0["id"]?.stringValue })
         let pinnedByID = Dictionary(pinnedCast.compactMap { actor in actor["id"]?.stringValue.map { ($0, actor) } },

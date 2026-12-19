@@ -614,9 +614,7 @@ enum Scene3DHelper {
         scene?["set"]?["pinned"] == .bool(true)
             || scene?["camera"]?["outside_opening"] != nil && scene?["camera"]?["pinned"] == .bool(true)
             || ["cast", "props"].contains { list in
-                pinnedMembers(in: scene, list: list).contains {
-                    $0["at"]?["spot"] != nil || $0["facing"]?["toward"]?.stringValue?.hasPrefix("spot:") == true
-                }
+                pinnedMembers(in: scene, list: list).contains { $0["at"]?["spot"] != nil }
             }
     }
 
