@@ -1098,13 +1098,17 @@ enum Scene3DChecks {
 
         // 13. Opening a 1.2.1 document and viewing a 3D frame does not mark it dirty
         try await testOpenAndViewDoesNotDirtyDocument()
-        try await runSwiftRegression("view-preview")
-        try await runSwiftRegression("stale-preview")
-        try await runSwiftRegression("remove-cast")
-        try await runSwiftRegression("detached-event")
-        try await runSwiftRegression("catalog-mount")
-        try await runSwiftRegression("cancel-catalog")
-        try await runSwiftRegression("model-slot")
+        // Give each board and catalog regression independent app and WebKit state.
+        for name in ["view-preview", "stale-preview", "remove-cast", "detached-event", "catalog-mount", "cancel-catalog", "model-slot"] {
+            let check = Process()
+            check.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            check.arguments = ["stage2-swift-regression", name]
+            try check.run()
+            check.waitUntilExit()
+            guard check.terminationStatus == 0 else {
+                throw RegressionFailure("Editor regression failed: \(name)")
+            }
+        }
 
         // 14. Occluder hiding during drag & cast-supported object protection
         try await testEditorOccluderProtection()
