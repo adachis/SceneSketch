@@ -267,8 +267,6 @@ struct SceneLayout: Sendable {
                     if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
                     else if !descriptionDriven, let prior = sets[group] { set = prior }
                     else if let exact = candidates.exact { set = exact }
-                    else if descriptionDriven && !hasLocation,
-                            let room = SceneLayoutRules.namedRoom(in: action, options: candidates.options) { set = room }
                     else {
                         let firstAction = descriptionDriven && !hasLocation ? action
                             : ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
@@ -294,7 +292,9 @@ struct SceneLayout: Sendable {
                             period == .fantasy && candidate.interior == false &&
                                 (candidate.tags ?? []).contains(where: { ["wilderness", "woods", "meadow"].contains($0) })
                         }
-                        var slot = LayoutSlot("set", ranked + natural.map(\.id) + bySize.map(\.id))
+                        let namedRooms = descriptionDriven && !hasLocation
+                            ? SceneLayoutRules.namedRooms(in: action, options: options) : []
+                        var slot = LayoutSlot("set", namedRooms + ranked + natural.map(\.id) + bySize.map(\.id))
                         slot.labels = Dictionary(uniqueKeysWithValues: candidates.options.map { set in
                             let marks = (set.spots ?? []).prefix(7).map {
                                 Scene3DHelper.humanLabel($0.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression))
@@ -458,7 +458,16 @@ struct SceneLayout: Sendable {
                     && ($0.kind != "counter" || decision.pose.id == "pose.lean_counter")
             }
             let spotOptions: [String]
-            if canStay || pinnedIDs.contains(key) { spotOptions = ["keep"] }
+            if pinnedIDs.contains(key) { spotOptions = ["keep"] }
+            else if descriptionDriven {
+                let named = SceneLayoutRules.namedSpots(in: localAction, spots: spots)
+                let selectedTarget = decision.facing.split(separator: ":", maxSplits: 1)
+                let facedSpot = selectedTarget.count == 2 && spotIDs.contains(String(selectedTarget[1]))
+                    ? [String(selectedTarget[1])] : []
+                let preferred = [specificSpot].compactMap { $0 } + named + facedSpot
+                let suitable = seated ? availableSeats.map(\.id) : actionMarks.map(\.id)
+                spotOptions = (canStay ? ["keep"] : []) + preferred + suitable + spotIDs + ["center"]
+            } else if canStay { spotOptions = ["keep"] }
             else if let specificSpot { spotOptions = [specificSpot] }
             else if seated && !availableSeats.isEmpty {
                 let primarySeats = Array(availableSeats.prefix(min(2, availableSeats.count))).map(\.id)
@@ -522,20 +531,23 @@ struct SceneLayout: Sendable {
         let sizes = (frame.layoutShotSize ?? statedSize).map { [$0] } ?? (characters.isEmpty
             ? [.wide, .close, .medium, .extremeWide]
             : characters.count > 1 ? [.medium, .wide, .extremeWide]
-                : lookingOut.first == true && !windows.isEmpty && !outsideView
+                : !descriptionDriven && lookingOut.first == true && !windows.isEmpty && !outsideView
                     ? [.medium, .wide]
                     : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide])
         let sideOptions: [String]
-        if outsideView && !codes.isEmpty && sizes != [.pov] { sideOptions = ["front"] }
+        if !descriptionDriven && outsideView && !codes.isEmpty && sizes != [.pov] { sideOptions = ["front"] }
         else if sizes == [.shoulder], !codes.isEmpty {
             sideOptions = namedShoulder.map { ["over_shoulder:" + codes[$0]] } ?? codes.map { "over_shoulder:" + $0 }
         } else if sizes == [.pov], !codes.isEmpty {
             sideOptions = (namedEyes ?? pronounViewer).map { ["pov:" + codes[$0]] } ?? codes.map { "pov:" + $0 }
-        } else if characters.count == 1 && lookingOut.first == true && !windows.isEmpty {
+        } else if !descriptionDriven && characters.count == 1 && lookingOut.first == true && !windows.isEmpty {
             sideOptions = ["through_window"]
         } else {
             let observer = cue.flatMap { $0.explicit ? nil : "over_shoulder:" + codes[$0.anchor] }
-            sideOptions = ["front", "behind"] + (windows.isEmpty ? [] : ["through_window"])
+            let preferWindow = descriptionDriven && lookingOut.contains(true) && !windows.isEmpty
+            let outside = descriptionDriven && !windows.isEmpty ? ["outside_window"] : []
+            sideOptions = (outsideView ? outside : []) + (preferWindow ? ["through_window"] : [])
+                + ["front", "behind"] + (windows.isEmpty ? [] : ["through_window"]) + outside
                 + (frame.layoutShotSize == nil ? observer.map { [$0] } ?? [] : [])
         }
         slots += [
@@ -543,6 +555,14 @@ struct SceneLayout: Sendable {
             LayoutSlot("camera subject", codes + ["set"] + codes.map { $0 + ".hands" } + spotIDs.map { "spot:" + $0 }),
             LayoutSlot("camera side", sideOptions),
         ]
+        if descriptionDriven {
+            slots[slots.count - 1].labels = [
+                "front": "from in front of the main performer",
+                "behind": "from behind the main performer",
+                "through_window": "from inside, showing the performer looking out through the window",
+                "outside_window": "from outside, looking in through the window",
+            ]
+        }
         let spotContext = spots.map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
         let context = """
         Block the visible action.  Choose keep for an actor with a continuing pose and position.  Frame everybody involved in the action unless the screenplay names a tight insert or a viewpoint.  An over-the-shoulder shot foregrounds one specific observer.  An explicit POV is from the eyes of the viewer, who is off camera while the other actors and objects are visible.  A pronoun in the POV heading identifies the viewer.  Choose the performer or object visible to that viewer as the camera subject.  Use an interior view for indoor action.
@@ -774,10 +794,10 @@ struct SceneLayout: Sendable {
         }
         camera["frame_action"] = .bool(true)
         camera["geometry_clearance"] = .bool(true)
-        if outsideView, let window = windows.first {
+        if (descriptionDriven ? side == "outside_window" : outsideView), let window = windows.first {
             camera["outside_opening"] = .string(window)
         } else if set.id == "set.car_interior" {
-            if cameraOutside { camera["outside_opening"] = .string("driver_window") }
+            if !descriptionDriven && cameraOutside { camera["outside_opening"] = .string("driver_window") }
             else { camera["inside_vehicle"] = .bool(true) }
         }
         if let anchor = chosenAnchor, requestedSize == .pov,
@@ -821,7 +841,7 @@ struct SceneLayout: Sendable {
         let anchorCode = side.split(separator: ":").dropFirst().first.map(String.init)
         let windowID = cast.first { $0["facing"]?["through"] == .bool(true) }?["id"]?.stringValue
         let anchor = anchorCode.flatMap(id) ?? (side == "through_window" ? windowID : nil) ?? subjectID
-        let fromSide = side == "front" || (side == "through_window" && windowID == nil) ? "front" : "behind"
+        let fromSide = side == "front" || side == "outside_window" || (side == "through_window" && windowID == nil) ? "front" : "behind"
         if size == .pov || side.hasPrefix("pov:") {
             camera["side_intent"] = .string("pov")
         } else if side.hasPrefix("over_shoulder:") {

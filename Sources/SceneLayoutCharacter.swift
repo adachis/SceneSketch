@@ -23,7 +23,8 @@ extension SceneLayout {
         guard !characters.isEmpty else { return [] }
         let spots = set.spots ?? []
         let marks = SceneLayoutRules.rank(spots.map { ($0.id, [$0.kind ?? ""]) }, action: shotText, limit: 8)
-        let facingSpots = (marks + spots.filter { ["window", "door", "doorway"].contains($0.kind ?? "") }.map(\.id))
+        let facingSpots = (descriptionDriven ? spots.map(\.id)
+            : marks + spots.filter { ["window", "door", "doorway"].contains($0.kind ?? "") }.map(\.id))
             .compactMap { id in spots.first { $0.id == id } }
         let facingMarks = facingSpots.map { ($0.kind == "window" ? "window:" : "spot:") + $0.id }
         let unmarkedOpenings = (set.openings ?? []).filter { opening in
@@ -67,13 +68,8 @@ extension SceneLayout {
             let activity = localAction.isEmpty ? observedTravel : localAction
             let previousStance = previousPose?.layoutPosture.rawValue ?? "unknown"
             let previousMark = prior?["at"]?["spot"]?.stringValue ?? (prior == nil ? "unknown" : "same set")
-            let opticalWindow = descriptionDriven ? facingSpots.first { $0.kind == "window" && ($0.sides ?? []).contains("inside") } : nil
-            let viewingThroughBinoculars = SceneLayoutRules.matches(
-                #"\b(?:watch\w*|look\w*|peer\w*|gaz\w*|star\w*)[^.!?;]{0,105}\bthrough (?:a pair of |the |his |her |their )?binoculars\b"#,
-                activity
-            )
-            let watchesFromWindow = viewingThroughBinoculars && opticalWindow != nil &&
-                SceneLayoutRules.matches(#"\bwindow\b"#, activity)
+            let instruments = descriptionDriven
+                ? SceneLayoutRules.propCandidates(in: activity, catalog: props, asInstruments: true).map(\.id) : []
             let seatCue = SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
             let seatNote = seatCue || previousStance == "sitting"
@@ -92,7 +88,11 @@ extension SceneLayout {
                 return SceneLayoutRules.matches(#"\b(?:look\w*|peer\w*|gaz\w*|star\w*)[^.!?]{0,65}\b"# +
                     NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
             }.map { facingMarks[$0.offset] }
-            let facingHint = peerGaze ?? possibleAim
+            let namedMarks = descriptionDriven ? SceneLayoutRules.namedSpots(in: activity, spots: facingSpots) : []
+            let suggestedMarks = namedMarks.compactMap { id in
+                facingSpots.firstIndex { $0.id == id }.map { facingMarks[$0] }
+            }
+            let facingHint = peerGaze ?? possibleAim ?? suggestedMarks.first
             let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
@@ -101,10 +101,7 @@ extension SceneLayout {
             \(postureNote) \(gazeNote)
             """
 
-            let uprightWindow = watchesFromWindow && postures.contains(.standing) && !seatCue &&
-                !SceneLayoutRules.matches(#"\b(?:lie\w*|lying|kneel\w*|crouch\w*)\b"#, activity)
-            let postureOptions = if uprightWindow { [LayoutPosture.standing.rawValue] }
-                else { (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue) }
+            let postureOptions = (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
@@ -118,10 +115,7 @@ extension SceneLayout {
             let namedProps = Array(localProps.reversed()) + mentions.map(\.id)
             let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
-            let binoculars = props.first { $0.id == "prop.binoculars" && $0.isHoldable }
-            let heldOptions = if watchesFromWindow, let binoculars { [binoculars.id] }
-                else if silent { [previousProps.first ?? "none"] }
-                else { ["none"] + Array(candidates.prefix(8)) }
+            let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?", heldOptions)
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }.map { ($0.id, $0.displayName) })
             held.labels["none"] = "empty hands"
@@ -140,26 +134,28 @@ extension SceneLayout {
                 var seen = Set<String>()
                 let floorMentioned = SceneLayoutRules.matches(#"\b(?:floor|ground|grass|sand|dirt|cross-legged)\b"#, activity)
                 let hasSeat = spots.contains { ["seat", "bed"].contains($0.kind ?? "") }
-                if watchesFromWindow && stance == .standing,
-                   let opticalPose = compatible.first(where: { $0.id == "pose.look_binoculars" }) {
-                    optionsByPosture[stance.rawValue] = [opticalPose.id]
-                    continue
-                }
+                let instrumentPoses = compatible.filter { pose in
+                    guard let requirement = pose.requiredProp else { return false }
+                    return instruments.contains { $0 == requirement || $0.hasPrefix("prop." + requirement + "_") }
+                }.map(\.id)
                 let valid = Set(compatible.map(\.id).filter {
-                    $0 != "pose.sit_floor" || floorMentioned || !hasSeat || earlier == "pose.sit_floor"
+                    descriptionDriven || $0 != "pose.sit_floor" || floorMentioned || !hasSeat || earlier == "pose.sit_floor"
                 })
-                let options = ([fallback.id] + [earlier].compactMap { $0 } + ranked + usual + compatible.prefix(4).map(\.id))
+                let options = (instrumentPoses + [fallback.id] + [earlier].compactMap { $0 } + ranked + usual + compatible.prefix(4).map(\.id))
                     .filter { valid.contains($0) && seen.insert($0).inserted }
-                optionsByPosture[stance.rawValue] = (silent ? earlier.map { [$0] } : nil) ?? Array(options.prefix(10))
+                optionsByPosture[stance.rawValue] = (silent ? earlier.map { [$0] } : nil)
+                    ?? (descriptionDriven ? options : Array(options.prefix(10)))
             }
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
             pose.labels = poseLabels
             let others = codes.indices.filter { $0 != index }
-            var facingOptions = [facingHint].compactMap { $0 } + ["camera", "away_from_camera"] + others.map { codes[$0] } +
-                unmarkedOpenings.map { "opening:" + $0.id } + facingMarks
-            if watchesFromWindow, let opticalWindow {
-                facingOptions = ["window:" + opticalWindow.id]
-            } else if silent {
+            let namedOpenings = descriptionDriven ? SceneLayoutRules.rank(
+                unmarkedOpenings.map { ("opening:" + $0.id, [$0.kind ?? ""]) },
+                action: activity, limit: unmarkedOpenings.count
+            ) : []
+            var facingOptions = [facingHint].compactMap { $0 } + suggestedMarks + namedOpenings +
+                ["camera", "away_from_camera"] + others.map { codes[$0] } + unmarkedOpenings.map { "opening:" + $0.id } + facingMarks
+            if silent {
                 let target = prior?["facing"]?["toward"]?.stringValue ?? "camera"
                 let peer = others.first { characters[$0].id.uuidString.lowercased() == target.lowercased() }
                 let opening = target.hasPrefix("spot:") ? "window:" + target.dropFirst(5) : target

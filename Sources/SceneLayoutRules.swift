@@ -68,14 +68,20 @@ enum SceneLayoutRules {
         return (exact, options)
     }
 
-    static func namedRoom(in action: String, options: [CatalogSetInfo]) -> CatalogSetInfo? {
-        let matches = options.filter { set in
+    static func namedRooms(in action: String, options: [CatalogSetInfo]) -> [String] {
+        options.filter { set in
             guard set.interior == true, let room = set.tags?.first else { return false }
             let pattern = #"(?i)\b(?:from|inside|in|within)\s+(?:(?:the|a|an|his|her|their|my|our|your|[\p{L}]+['’]s)\s+)?"#
                 + NSRegularExpression.escapedPattern(for: room) + #"\b"#
             return SceneLayoutRules.matches(pattern, action)
+        }.map(\.id)
+    }
+
+    static func namedSpots(in action: String, spots: [CatalogSpotInfo]) -> [String] {
+        let candidates = spots.map { spot in
+            (spot.id, [spot.kind ?? ""])
         }
-        return matches.count == 1 ? matches.first : nil
+        return rank(candidates, action: action, limit: candidates.count)
     }
 
     static func periodAllows(tags: [String], period: ProductionPeriod) -> Bool {
@@ -180,7 +186,7 @@ enum SceneLayoutRules {
         let id: String
     }
 
-    static func propCandidates(in action: String, catalog: [CatalogPropInfo]) -> [PropMention] {
+    static func propCandidates(in action: String, catalog: [CatalogPropInfo], asInstruments: Bool = false) -> [PropMention] {
         let aliases: [(String, String)] = [
             (#"hand ax(?:e|es)|hatchets?"#, "prop.axe_a"),
             (#"axes|axe"#, "prop.axe_a"),
@@ -215,12 +221,24 @@ enum SceneLayoutRules {
             guard available.contains(mention.id),
                   let regex = try? NSRegularExpression(pattern: "\\b(?:" + pattern + ")\\b") else { return }
             let range = NSRange(lower.startIndex..., in: lower)
-            candidates += regex.matches(in: lower, range: range).map { ($0.range, mention) }
+            candidates += regex.matches(in: lower, range: range).compactMap { match in
+                if asInstruments {
+                    guard let matched = Range(match.range, in: lower) else { return nil }
+                    let lead = String(lower[..<matched.lowerBound].suffix(90))
+                    guard matches(#"\b(?:through|with|using)\s+(?:(?:the|a|an|some|his|her|their|its|my|our|your)\s+)?(?:(?:pair|set) of\s+)?(?:[\p{L}-]+\s+){0,2}$"#, lead) else {
+                        return nil
+                    }
+                }
+                return (match.range, mention)
+            }
         }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
         for prop in catalog where prop.isHoldable {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
             collect(NSRegularExpression.escapedPattern(for: name), .init(id: prop.id))
+            if asInstruments {
+                collect(NSRegularExpression.escapedPattern(for: prop.displayName.lowercased()), .init(id: prop.id))
+            }
             for alias in prop.aliases ?? [] { collect(NSRegularExpression.escapedPattern(for: alias.lowercased()), .init(id: prop.id)) }
         }
 
