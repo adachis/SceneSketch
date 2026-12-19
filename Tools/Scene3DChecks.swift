@@ -2743,9 +2743,8 @@ extension Scene3DChecks {
         let service = RenderService(before3DRender: { await gate.wait() })
         var document = StoryboardDocument()
         document.frames[0].scene3D = scene
-        let approvedImage = edit == nil ? Data() : try await RenderService.shared.render3DPreview(scene3D: scene)
+        let approvedImage = Data([1, 2, 3])
         if edit != nil {
-            await RenderService.shared.teardownSceneRenderer()
             document.frames[0].storeRender(image: approvedImage, prompt: "", seed: 1,
                                            source: document.frames[0], referenceIDs: [], renderKind: .pencil, renderedSceneFingerprint: scene.sceneFingerprint)
             document.frames[0].approved = true
@@ -2806,7 +2805,6 @@ extension Scene3DChecks {
             try expect(export.document.frames[0].image != nil && !pdf.data.isEmpty && board.document.frames[0].image == nil && board.writes == 0,
                        "PDF, print, and image export must render an image-less 3D shot without changing the board")
         }
-        if let host = SceneEditorHost.activeHost(for: id) { await host.teardown() }
         await service.teardownSceneRenderer()
     }
 
