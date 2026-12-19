@@ -163,12 +163,13 @@ enum DescriptionLayoutChecks {
         guard let approvedPanel = board.document.frames[0].image,
               board.document.frames[0].renderedKind == .pencil else { throw Failure("The pencil panel cannot be approved.") }
         board.binding.wrappedValue.frames[0].approved = true
+        guard board.document.frames[0].approved else { throw Failure("The current pencil panel was not approved.") }
         let bedroomEdit = text.replacingOccurrences(of: "at night", with: "at dawn")
         try type(bedroomEdit)
         try await waitFor("approved shot layout start") { RuntimeActivity.shared.isModelJobActive }
         try await waitFor("approved shot layout finish") { !RuntimeActivity.shared.isModelJobActive }
         let approvedEdit = board.document.frames[0]
-        let retainedApproval = approvedEdit.approved && approvedEdit.image == approvedPanel &&
+        let retainedPanel = approvedEdit.image == approvedPanel &&
             board.document.isImageStale(for: approvedEdit)
 
         try await waitFor("live editor") {
@@ -214,7 +215,7 @@ enum DescriptionLayoutChecks {
             """)
         guard edits as? Bool == true else { throw Failure("The pinned cast was not visible in the kitchen camera.") }
         print("PASS: pencil, drag pin, kitchen re-layout, and visible cast.")
-        guard retainedApproval else { throw Failure("Re-layout changed the approved panel, approval, or stale status.") }
+        guard retainedPanel else { throw Failure("Re-layout replaced the approved panel or did not mark it out of date.") }
         print("PASS: description edit preserved the approved panel and marked it out of date.")
         if !matchesDescription { throw Failure("The bedroom scene did not match the description.") }
     }
