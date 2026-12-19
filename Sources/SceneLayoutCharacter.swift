@@ -136,7 +136,9 @@ extension SceneLayout {
                 let hasSeat = spots.contains { ["seat", "bed"].contains($0.kind ?? "") }
                 let instrumentPoses = compatible.filter { pose in
                     guard let requirement = pose.requiredProp else { return false }
-                    return instruments.contains { $0 == requirement || $0.hasPrefix("prop." + requirement + "_") }
+                    return instruments.contains {
+                        $0 == requirement || $0 == "prop." + requirement || $0.hasPrefix("prop." + requirement + "_")
+                    }
                 }.map(\.id)
                 let valid = Set(compatible.map(\.id).filter {
                     descriptionDriven || $0 != "pose.sit_floor" || floorMentioned || !hasSeat || earlier == "pose.sit_floor"
