@@ -682,11 +682,11 @@ export function resolveAtPlacement(at, setSpec, warnings = null) {
     localOffset.applyAxisAngle(WORLD_UP, baseYaw * DEG2RAD);
     worldPos.add(localOffset);
   }
+  const seatY = setSpec?.id === 'set.hospital_corridor' && spot.id.startsWith('bench_') ? 0.24 : spot.seatY;
   return {
     position: worldPos,
     yaw: baseYaw,
-    seatY: Number.isFinite(at.support_y) ? at.support_y
-      : typeof spot.seatY === 'number' && Number.isFinite(spot.seatY) ? spot.seatY : null,
+    seatY: Number.isFinite(at.support_y) ? at.support_y : Number.isFinite(seatY) ? seatY : null,
   };
 }
 

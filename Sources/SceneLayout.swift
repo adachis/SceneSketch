@@ -485,9 +485,9 @@ struct SceneLayout: Sendable {
                 let preferred = [specificSpot].compactMap { $0 } + named + facedSpot
                 let suitable = seated ? availableSeats.map(\.id) : actionMarks.map(\.id)
                 let floor = SceneLayoutBlocking.floorRequested(localAction)
-                let allowed = Set(spots.filter { SceneLayoutBlocking.supports(decision.pose, at: $0, floor: floor) }.map(\.id))
-                let canUseCenter = SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor)
-                let keep = canStay && SceneLayoutBlocking.supports(decision.pose, at: previousSpot, floor: floor)
+                let allowed = Set(spots.filter { SceneLayoutBlocking.supports(decision.pose, at: $0, floor: floor, in: set) }.map(\.id))
+                let canUseCenter = SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor, in: set)
+                let keep = canStay && SceneLayoutBlocking.supports(decision.pose, at: previousSpot, floor: floor, in: set)
                 spotOptions = (keep ? ["keep"] : []) + (preferred + suitable + spotIDs).filter(allowed.contains)
                     + (canUseCenter ? ["center"] : [])
             } else if canStay { spotOptions = ["keep"] }
@@ -692,6 +692,12 @@ struct SceneLayout: Sendable {
         let pinnedPoints = reservations.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
         var reservedPoints = pinnedPoints
         var occupiedPlacements = reservations.compactMap { $0["at"] }
+        var supportUsers: [String: [LayoutPosture]] = [:]
+        for member in pinnedCast {
+            guard let mark = member["at"]?["spot"]?.stringValue,
+                  let pose = validPoses.first(where: { $0.id == member["pose"]?.stringValue }) else { continue }
+            supportUsers[SceneLayoutBlocking.supportKey(for: mark, in: set), default: []].append(pose.layoutPosture)
+        }
         let keepsPins = !reservations.isEmpty
         func isFree(_ placement: JSONValue) -> Bool {
             if descriptionDriven {
@@ -700,8 +706,18 @@ struct SceneLayout: Sendable {
             guard let point = SceneLayoutBlocking.position(placement, in: spots) else { return false }
             return reservedPoints.allSatisfy { hypot(point.x - $0.x, point.z - $0.z) >= 0.55 }
         }
-        func reserve(_ placement: JSONValue) {
+        func supportIsFree(_ placement: JSONValue, for posture: LayoutPosture) -> Bool {
+            guard let mark = placement["spot"]?.stringValue,
+                  let users = supportUsers[SceneLayoutBlocking.supportKey(for: mark, in: set)] else { return true }
+            if posture == .lying { return !users.contains(.lying) && !users.contains(.sitting) }
+            if posture == .sitting { return !users.contains(.lying) }
+            return true
+        }
+        func reserve(_ placement: JSONValue, posture: LayoutPosture? = nil) {
             if let spot = placement["spot"]?.stringValue { occupied.insert(spot) }
+            if let spot = placement["spot"]?.stringValue, let posture {
+                supportUsers[SceneLayoutBlocking.supportKey(for: spot, in: set), default: []].append(posture)
+            }
             occupiedPlacements.append(placement)
             if keepsPins || descriptionDriven, let point = SceneLayoutBlocking.position(placement, in: spots) { reservedPoints.append(point) }
         }
@@ -721,6 +737,9 @@ struct SceneLayout: Sendable {
         }
         let placementOrder = characters.indices.sorted { left, right in
             guard descriptionDriven else { return left < right }
+            let leftLying = decisions[left].posture == .lying
+            let rightLying = decisions[right].posture == .lying
+            if leftLying != rightLying { return leftLying }
             let leftSlot = slots[left * 3]
             let rightSlot = slots[right * 3]
             let leftScore = leftSlot.preferences[all[left * 3], default: 0]
@@ -746,7 +765,7 @@ struct SceneLayout: Sendable {
             let placement: JSONValue
             if values[0] == "keep", let priorAt = priorCast[key]?["at"],
                let priorPoint = SceneLayoutBlocking.position(priorAt, in: spots),
-               !descriptionDriven || isFree(priorAt),
+               !descriptionDriven || (isFree(priorAt) && supportIsFree(priorAt, for: physicalPose.layoutPosture)),
                pinnedPoints.allSatisfy({ hypot(priorPoint.x - $0.x, priorPoint.z - $0.z) >= 0.55 }) {
                 placement = priorAt
             }
@@ -761,12 +780,12 @@ struct SceneLayout: Sendable {
                 }
                 let choices = [values[0]] + actorSpots[index]
                 let candidates = choices.compactMap { token in spots.first { $0.id == token } }
-                    .flatMap { SceneLayoutBlocking.placements(at: mark($0), for: decision.pose) }
-                if let match = candidates.first(where: isFree) {
+                    .flatMap { SceneLayoutBlocking.placements(at: mark($0), for: decision.pose, in: set) }
+                if let match = candidates.first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) }) {
                     placement = match
                 } else {
                     let floor = SceneLayoutBlocking.floorRequested(actorActions[index])
-                    if !SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor),
+                    if !SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor, in: set),
                        let upright = validPoses.first(where: { $0.id == "pose.stand_neutral" }) {
                         physicalPose = upright
                     }
@@ -786,7 +805,7 @@ struct SceneLayout: Sendable {
                 placement = freePosition(index: index, spacing: 0.75)
                 locked.remove(key)
             }
-            reserve(placement)
+            reserve(placement, posture: physicalPose.layoutPosture)
 
             let movement = values[1] == "none" ? nil : values[1]
             let relation = values[2].split(separator: ":", maxSplits: 1)

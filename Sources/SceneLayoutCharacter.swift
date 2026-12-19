@@ -69,8 +69,8 @@ extension SceneLayout {
             let activity = localAction.isEmpty ? observedTravel : localAction
             let floor = SceneLayoutBlocking.floorRequested(activity)
             let possiblePoses = descriptionDriven ? poses.filter { pose in
-                SceneLayoutBlocking.supports(pose, at: nil, floor: floor)
-                    || spots.contains { SceneLayoutBlocking.supports(pose, at: $0, floor: floor) }
+                SceneLayoutBlocking.supports(pose, at: nil, floor: floor, in: set)
+                    || spots.contains { SceneLayoutBlocking.supports(pose, at: $0, floor: floor, in: set) }
             } : poses
             let byPosture = Dictionary(grouping: possiblePoses, by: \.layoutPosture)
             let postures = LayoutPosture.allCases.filter { byPosture[$0] != nil }

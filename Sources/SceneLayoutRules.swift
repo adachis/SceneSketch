@@ -71,9 +71,12 @@ enum SceneLayoutRules {
     static func namedRooms(in action: String, options: [CatalogSetInfo]) -> [String] {
         options.filter { set in
             guard set.interior == true, let room = set.tags?.first else { return false }
-            let pattern = #"(?i)\b(?:from|inside|in|within)\s+(?:(?:the|a|an|his|her|their|my|our|your|[\p{L}]+['’]s)\s+)?"#
-                + NSRegularExpression.escapedPattern(for: room) + #"\b"#
-            return SceneLayoutRules.matches(pattern, action)
+            let determiner = #"(?:(?:the|a|an|his|her|their|my|our|your|[\p{L}]+['’]s)\s+)?"#
+            let name = NSRegularExpression.escapedPattern(for: room) + #"\b"#
+            let location = #"(?i)\b(?:from|inside|in|within)\s+"# + determiner + name
+            let threshold = #"(?i)\b(?:at|by|beside|around|past|through)\s+"# + determiner + name
+                + #"\s+(?:windows?|doors?|doorways?|entrances?)\b"#
+            return matches(location, action) || matches(threshold, action)
         }.map(\.id)
     }
 
@@ -82,6 +85,7 @@ enum SceneLayoutRules {
         let needsBed = matches(#"\b(?:on|in|onto|beside|at the (?:foot|side|head) of|by)\s+(?:(?:the|a|an|his|her|their|hospital|patient['’]s)\s+){0,3}bed\b"#, text)
         let naturalExterior = matches(#"\b(?:at|on|along|from|by|down|through)\s+(?:[\p{L}-]+\s+){0,5}(?:dock|pier|beach|riverbank|lakeshore|shoreline|creek|clearing)\b"#, text)
         let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel)\b"#, text)
+        let waitingArea = matches(#"\bwaiting (?:room|area|lounge)\b"#, text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
             var score: Float = namedRooms.contains(set.id) ? 6 : 0
             if needsBed && (set.spots ?? []).contains(where: { $0.kind == "bed" }) { score += 4 }
@@ -89,6 +93,7 @@ enum SceneLayoutRules {
                 score += (set.tags ?? []).contains("wilderness") ? 5 : 2
             }
             if vehicleInterior, (set.spots ?? []).contains(where: { $0.id == "driver_seat" }) { score += 5 }
+            if waitingArea, set.interior == true, (set.spots ?? []).contains(where: { $0.id.hasPrefix("bench_") }) { score += 5 }
             return (set.id, score)
         })
     }

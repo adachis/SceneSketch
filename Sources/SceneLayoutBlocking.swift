@@ -11,7 +11,7 @@ enum SceneLayoutBlocking {
         SceneLayoutRules.matches(#"(?i)\b(?:on|onto|across|against)\s+(?:(?:the|a|an|bare|wet|cold)\s+){0,3}(?:floor|ground|grass|sand|dirt|pavement)\b|\bcross-legged\b"#, action)
     }
 
-    static func supports(_ pose: CatalogPoseInfo, at spot: CatalogSpotInfo?, floor: Bool) -> Bool {
+    static func supports(_ pose: CatalogPoseInfo, at spot: CatalogSpotInfo?, floor: Bool, in set: CatalogSetInfo) -> Bool {
         if pose.id == "pose.sit_floor" { return floor && supportsFloor(at: spot) }
         if pose.id == "pose.lean_window" { return spot?.kind == "window" }
         if pose.id == "pose.lean_counter" { return spot?.kind == "counter" }
@@ -26,7 +26,9 @@ enum SceneLayoutBlocking {
             return true
         case .lying:
             return (floor && supportsFloor(at: spot)) || spot.map { support in
-                support.kind == "bed" || (support.kind == "seat" && ["couch", "bench"].contains { support.id.hasPrefix($0) })
+                support.kind == "bed" || (support.kind == "seat" &&
+                    (support.affordances?.contains("lie") == true || support.id.hasPrefix("couch") ||
+                     set.id == "set.hospital_corridor" && support.id.hasPrefix("bench_")))
             } == true
         case .standing, .kneeling, .crouching:
             return supportsFloor(at: spot)
@@ -39,11 +41,18 @@ enum SceneLayoutBlocking {
     }
 
     // Offsets are in catalog-mark coordinates. These wide surfaces have more than one usable point.
-    static func placements(at mark: JSONValue, for pose: CatalogPoseInfo) -> [JSONValue] {
+    static func supportKey(for mark: String, in set: CatalogSetInfo) -> String {
+        set.id == "set.hospital_corridor" && mark.hasPrefix("bench_") ? "waiting_bench" : mark
+    }
+
+    static func placements(at mark: JSONValue, for pose: CatalogPoseInfo, in set: CatalogSetInfo) -> [JSONValue] {
         guard let spot = mark["spot"]?.stringValue, let fields = mark.objectValue else { return [mark] }
         let offsets: [[Double]]
         if pose.layoutPosture == .lying {
-            offsets = spot.hasPrefix("bed_") ? [[0, 0, 0.54]] : [[0, 0, 0]]
+            if spot.hasPrefix("bed_") { offsets = [[0, 0, 0.54]] }
+            else if supportKey(for: spot, in: set) == "waiting_bench" {
+                offsets = [[spot == "bench_1" ? -0.45 : 0.45, 0, 0]]
+            } else { offsets = [[0, 0, 0]] }
         } else if pose.layoutPosture == .sitting {
             switch spot {
             case "couch_1": offsets = [[0, 0, 0], [-0.56, 0, 0], [0.56, 0, 0]]

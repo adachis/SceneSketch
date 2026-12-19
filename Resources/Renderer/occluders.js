@@ -398,6 +398,16 @@ function recoverActionVisibility({
   const primary = castList.find((entry) => entry.id === primaryId) || castList[0];
   const anchor = castList.find((entry) => camSpec.from?.behind === entry.id && entry.spec?.facing?.through);
   const readable = camSpec.readable_cast === true;
+  const headShot = readable && ['close-up', 'extreme close-up'].includes(shot)
+    && primary.headWorld && primary.hipsWorld && !String(camSpec.look_at).endsWith('.hands');
+  const requiredCast = headShot ? [primary] : castList;
+  if (headShot) {
+    initial.target = primary.headWorld.clone().lerp(primary.hipsWorld, 0.15);
+    const span = Math.max(0.33, primary.headWorld.distanceTo(primary.hipsWorld) * 0.82);
+    const angle = 2 * Math.atan(span / (2 * initial.position.distanceTo(initial.target))) / DEG2RAD;
+    initial.fov = Math.min(initial.fov, Math.max(8, angle));
+    target = initial.target;
+  }
   const opening = setSpec?.openings?.find((item) => item.id === camSpec.outside_opening);
   const openingPoint = opening?.position && new THREE.Vector3(...opening.position);
   const outward = opening?.through_dir && new THREE.Vector3(...opening.through_dir).normalize();
@@ -427,7 +437,7 @@ function recoverActionVisibility({
   }
 
   function visible(coverage) {
-    return castList.filter((entry) => {
+    return requiredCast.filter((entry) => {
       const data = coverage.get(entry.id);
       if (readable && entry !== foreground) {
         return data && data.headVisible >= 0.85 && data.torsoVisible >= 0.65 && readableFrame(entry);
@@ -454,7 +464,7 @@ function recoverActionVisibility({
   let best = initial;
   let result = apply(initial);
   let seen = visible(result.subjectCoverage);
-  if (seen.length === castList.length) return result;
+  if (seen.length === requiredCast.length) return result;
   let bestScore = seen.length + (seen.includes(primary) ? 0.5 : 0);
   const isCar = setSpec?.id === 'set.car_interior';
   const pivot = tight ? target : groupAim;
@@ -499,7 +509,7 @@ function recoverActionVisibility({
           camera.updateMatrixWorld(true);
           if (obstacles && !isCameraClear(position, camera, obstacles)) continue;
           if (readable ? !readableFrame(primary) : !inActionFrame(primary, camera, false)) continue;
-          if (castList.filter((entry) => inActionFrame(entry, camera, tight && entry !== primary)).length < Math.floor(bestScore)) continue;
+          if (requiredCast.filter((entry) => inActionFrame(entry, camera, tight && entry !== primary)).length < Math.floor(bestScore)) continue;
           const candidateResult = apply(candidate);
           seen = visible(candidateResult.subjectCoverage);
           const score = seen.length + (seen.includes(primary) ? 0.5 : 0);
@@ -507,12 +517,12 @@ function recoverActionVisibility({
             best = candidate;
             bestScore = score;
           }
-          if (seen.length === castList.length) break search;
+          if (seen.length === requiredCast.length) break search;
         }
       }
     }
   }
-  if (bestScore < castList.length) {
+  if (bestScore < requiredCast.length) {
     // The requested side or tight subject may be impossible after a cast move.
     // Search around the actual cast without the original side constraint.
     const aim = groupAim.clone().lerp(primary.hipsWorld || primary.position, 0.22);
@@ -534,7 +544,7 @@ function recoverActionVisibility({
           camera.lookAt(aim);
           camera.updateMatrixWorld(true);
           if (obstacles && !isCameraClear(clamped, camera, obstacles)) continue;
-          if (!castList.every((entry) => inActionFrame(entry, camera, false))) continue;
+          if (!requiredCast.every((entry) => inActionFrame(entry, camera, false))) continue;
           const candidate = { position: clamped, target: aim, fov };
           seen = visible(apply(candidate).subjectCoverage);
           const score = seen.length + (seen.includes(primary) ? 0.5 : 0);
@@ -542,7 +552,7 @@ function recoverActionVisibility({
             best = candidate;
             bestScore = score;
           }
-          if (seen.length === castList.length) break fallback;
+          if (seen.length === requiredCast.length) break fallback;
         }
       }
     }

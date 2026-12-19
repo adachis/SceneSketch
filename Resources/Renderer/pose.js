@@ -453,7 +453,7 @@ export function applyPose(
     root.position.y += targetSeatY - thighUnderside;
     const bSeat = getPosedBounds(root);
     if (Number.isFinite(bSeat.min.y) && bSeat.min.y < baseFloorY) {
-      if (targetSeatY - baseFloorY >= 0.20) {
+      if (targetSeatY - baseFloorY >= 0.245) {
         root.position.y += baseFloorY - bSeat.min.y;
       } else {
         // Keep the hips on a low tread while the feet extend out over the floor.
