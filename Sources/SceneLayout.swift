@@ -265,7 +265,7 @@ struct SceneLayout: Sendable {
                     let hasLocation = !heading.isEmpty || !locationName.isEmpty
                     let set: CatalogSetInfo
                     if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
-                    else if (!descriptionDriven || hasLocation), let prior = sets[group] { set = prior }
+                    else if !descriptionDriven, let prior = sets[group] { set = prior }
                     else if let exact = candidates.exact { set = exact }
                     else if descriptionDriven && !hasLocation,
                             let room = SceneLayoutRules.namedRoom(in: action, options: candidates.options) { set = room }
