@@ -412,7 +412,14 @@ function recoverActionVisibility({
     if (entry.hipsWorld) {
       points.push(tight ? viewPoint(entry).clone().lerp(entry.hipsWorld, 0.36) : entry.hipsWorld);
     }
-    if (!tight && entry.bounds) points.push(entry.bounds.getCenter(new THREE.Vector3()));
+    if (!tight && entry.bounds) {
+      const body = entry.bounds.getCenter(new THREE.Vector3());
+      points.push(body);
+      if (/^pose\.(?:kneel_|crouch_|lie_|sit_floor$)/.test(entry.spec?.pose || '')) {
+        // A low gesture is only readable when the frame includes its support.
+        points.push(body.clone().lerp(new THREE.Vector3(body.x, entry.bounds.min.y, body.z), 0.92));
+      }
+    }
     return points.every((point) => {
       const view = point.clone().project(camera);
       return Math.abs(view.x) < 0.95 && Math.abs(view.y) < 0.95 && Math.abs(view.z) < 1;
