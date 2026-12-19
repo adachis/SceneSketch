@@ -110,6 +110,12 @@ enum DescriptionLayoutChecks {
                   let key = Scene3DPreviewKey(frameID: id, scene: scene) else { return false }
             return scheduler.image(for: key) != nil
         }
+        if let frame = board.document.frames.first,
+           let scene = board.document.resolvedScene3D(for: frame),
+           let key = Scene3DPreviewKey(frameID: id, scene: scene),
+           let panel = scheduler.image(for: key) {
+            try panel.write(to: output.appendingPathComponent("\(mode)-pencil-\(theme).png"), options: .atomic)
+        }
         try capture("bedroom")
         guard mode == "preferred" else { return }
 

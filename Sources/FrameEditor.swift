@@ -336,7 +336,7 @@ struct FrameEditor: View {
                             )
                             .padding(.top, 4)
                         }
-                        if !hasScene3D || !catalogReady {
+                        if (!hasScene3D || !catalogReady) && !layoutInProgress && !needsLayoutModel {
                             generationButton(frame: frame, sceneAvailable: false)
                         }
                     }
@@ -466,7 +466,11 @@ struct FrameEditor: View {
 
     @ViewBuilder
     private func setupStage(frame: StoryboardFrame) -> some View {
-        if document.currentImage(for: frame) != nil || previewImage != nil {
+        if layoutInProgress || needsLayoutModel {
+            FrameImage(data: document.panelImage(for: frame, preview: previewImage))
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if document.currentImage(for: frame) != nil || previewImage != nil {
             VStack(spacing: 12) {
                 FrameImage(data: document.panelImage(for: frame, preview: previewImage))
                 Button(L("Set up 3D scene")) {

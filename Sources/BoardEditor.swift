@@ -143,6 +143,7 @@ struct BoardEditor: View {
         }
         .onDisappear {
             importDescription.cancel()
+            importLayoutWait.removeAll()
             layoutTask?.cancel()
             pendingLayout.removeAll()
             pendingImageFallback.removeAll()
@@ -393,7 +394,12 @@ struct BoardEditor: View {
                              : L("Describing shot %@ of %@…", String(progress.current), String(progress.total)))
                             .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                         Spacer(minLength: 8)
-                        Button(L("Cancel description")) { importDescription.cancel() }
+                        Button(L("Cancel description")) {
+                            importDescription.cancel()
+                            let ids = importLayoutWait
+                            importLayoutWait.removeAll()
+                            requestLayout(ids: ids, automatic: true)
+                        }
                     }
                 } else if let failure = importDescription.failure {
                     Text(failure).font(.callout).foregroundStyle(.secondary)
