@@ -948,17 +948,29 @@ struct SceneLayout: Sendable {
                 subject = codes[other]
             }
         }
-        let originalPlacements = cast.map { $0["at"] }
-        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked)
+        let originalCast = cast
+        let supported = descriptionDriven ? Set(cast.compactMap { actor -> String? in
+            guard let id = actor["id"]?.stringValue,
+                  let pose = validPoses.first(where: { $0.id == actor["pose"]?.stringValue }),
+                  pose.layoutPosture == .sitting || pose.layoutPosture == .lying else { return nil }
+            return id
+        }) : []
+        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported))
         if descriptionDriven {
+            for index in cast.indices {
+                guard let id = cast[index]["id"]?.stringValue, supported.contains(id),
+                      var member = cast[index].objectValue else { continue }
+                member["facing"] = originalCast[index]["facing"]
+                cast[index] = .object(member)
+            }
             let points = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
             let overlaps = points.indices.contains { index in
                 points[..<index].contains { hypot(points[index].x - $0.x, points[index].z - $0.z) < 0.55 }
             }
             if overlaps {
-                for index in cast.indices where cast[index]["at"] != originalPlacements[index] {
+                for index in cast.indices where cast[index]["at"] != originalCast[index]["at"] {
                     guard var member = cast[index].objectValue else { continue }
-                    member["at"] = originalPlacements[index]
+                    member["at"] = originalCast[index]["at"]
                     cast[index] = .object(member)
                 }
             }
