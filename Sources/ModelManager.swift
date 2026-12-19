@@ -353,9 +353,13 @@ actor ModelInstaller {
         let partialVerified = partialSize == archive.bytes ? try ModelCatalog.digest(partial) == archive.sha256 : false
         if !partialVerified {
             progress(0, L("Downloading %@…", L("3D scenes")))
-            try await ModelFileTransfer(url: archive.url, expectedBytes: archive.bytes, partial: partial) { count in
-                progress(Double(count) / Double(max(1, archive.bytes)) * 0.9, L("Downloading %@…", L("3D scenes")))
-            }.run()
+            do {
+                try await ModelFileTransfer(url: archive.url, expectedBytes: archive.bytes, partial: partial) { count in
+                    progress(Double(count) / Double(max(1, archive.bytes)) * 0.9, L("Downloading %@…", L("3D scenes")))
+                }.run()
+            } catch ModelError.httpStatus(404) {
+                throw ModelError.catalogUnavailable
+            }
         }
         progress(0.92, L("Verifying %@…", L("3D scenes")))
         do {
@@ -486,7 +490,16 @@ private final class ModelFileTransfer: NSObject, URLSessionDataDelegate, @unchec
         }
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode) else { completionHandler(.cancel); finish(ModelError.network); return }
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(ModelError.network)
+            return
+        }
+        guard [200, 206].contains(http.statusCode) else {
+            completionHandler(.cancel)
+            finish(ModelError.httpStatus(http.statusCode))
+            return
+        }
         if http.statusCode == 206 && !(http.value(forHTTPHeaderField: "Content-Range") ?? "").hasPrefix("bytes \(count)-") { completionHandler(.cancel); finish(ModelError.network); return }
         do {
             if http.statusCode == 200 { count = 0; FileManager.default.createFile(atPath: partial.path, contents: nil) }
@@ -514,11 +527,13 @@ private final class ModelFileTransfer: NSObject, URLSessionDataDelegate, @unchec
 }
 
 enum ModelError: LocalizedError {
-    case catalog, network, integrity, busy, diskSpace(Int64), notInstalled(ModelGroup)
+    case catalog, catalogUnavailable, network, httpStatus(Int), integrity, busy, diskSpace(Int64), notInstalled(ModelGroup)
     var errorDescription: String? {
         switch self {
         case .catalog: L("The model catalog is missing or invalid.  Reinstall SceneSketch.")
+        case .catalogUnavailable: L("The 3D catalog isn’t available to download yet.")
         case .network: L("The download stopped before it finished.  Check your connection and resume.")
+        case .httpStatus(let code): L("The download server returned HTTP %@.  Try again later.", String(code))
         case .integrity: L("A model file failed verification.  Download it again.")
         case .busy: L("Wait for the current operation to finish.")
         case .diskSpace(let bytes): L("Free at least %@ on the model drive, then retry.", ByteCountFormatter.string(fromByteCount: bytes + 536_870_912, countStyle: .file))
@@ -528,6 +543,7 @@ enum ModelError: LocalizedError {
     static func message(_ error: Error) -> String {
         if let error = error as? ModelError { return error.localizedDescription }
         if error is CancellationError { return L("Download paused.  Resume when you’re ready.") }
+        if error is URLError { return ModelError.network.localizedDescription }
         return L("The model files couldn’t be prepared.  Check your connection and folder permissions, then retry.")
     }
 }
