@@ -66,8 +66,19 @@ enum DescriptionLayoutChecks {
             guard let editor = descriptionEditor(in: host) else { throw Failure("No native description editor.") }
             editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
         }
-        func capture(_ state: String) throws {
-            try screenshot(host, to: output.appendingPathComponent("\(mode)-\(state)-\(theme).png"))
+        func capture(_ state: String, includeScene: Bool = false) async throws {
+            try await Task.sleep(for: .milliseconds(150))
+            var canvas: (NSImage, NSRect)?
+            if includeScene {
+                try await waitFor("the screenshot canvas", timeout: 12) {
+                    guard let editor = SceneEditorHost.activeHost(for: id) else { return false }
+                    return (try? await editor.evaluateJS("return Boolean(window.__ss2Editor);")) as? Bool == true
+                }
+                if let editor = SceneEditorHost.activeHost(for: id), let image = NSImage(data: try await editor.snapshotPNG()) {
+                    canvas = (image, editor.webView.convert(editor.webView.bounds, to: host))
+                }
+            }
+            try screenshot(host, to: output.appendingPathComponent("\(mode)-\(state)-\(theme).png"), canvas: canvas)
         }
         try type(text)
         try await waitFor("typed description") { board.document.frames.first?.description == text }
@@ -76,7 +87,7 @@ enum DescriptionLayoutChecks {
             guard model == nil, CatalogPaths.isInstalled() else { throw Failure("Expected the catalog and no layout model.") }
             try await Task.sleep(for: .seconds(2))
             guard board.document.frames[0].scene3D == nil else { throw Failure("Unexpected scene without a layout model.") }
-            try capture("inspector")
+            try await capture("inspector")
             return
         }
         if mode == "no-catalog" {
@@ -85,13 +96,13 @@ enum DescriptionLayoutChecks {
             guard board.document.frames[0].scene3D == nil, board.document.frames[0].renderedKind == nil else {
                 throw Failure("The fallback did not produce a text-to-image panel.")
             }
-            try capture("panel")
+            try await capture("panel")
             return
         }
         if mode == "fallback" && model != "Qwen3-4B-MLX-4bit" { throw Failure("Expected the Drawing layout model.") }
         if mode == "preferred" && model != "Qwen3.5-9B-4bit" { throw Failure("Expected the primary layout model.") }
         try await waitFor("layout progress") { RuntimeActivity.shared.isModelJobActive }
-        try capture("progress")
+        try await capture("progress")
         try await waitFor("bedroom layout") { board.document.frames[0].scene3D != nil }
         let bedroom = board.document.frames[0].scene3D!
         let cast = bedroom["cast"]?.arrayValue ?? []
@@ -116,7 +127,7 @@ enum DescriptionLayoutChecks {
            let panel = scheduler.image(for: key) {
             try panel.write(to: output.appendingPathComponent("\(mode)-pencil-\(theme).png"), options: .atomic)
         }
-        try capture("bedroom")
+        try await capture("bedroom", includeScene: true)
         guard mode == "preferred" else { return }
         guard let approvedPanel = board.document.frames[0].image,
               board.document.frames[0].renderedKind == .pencil else { throw Failure("The pencil panel cannot be approved.") }
@@ -150,7 +161,7 @@ enum DescriptionLayoutChecks {
         try await waitFor("drag pin") { board.document.frames[0].scene3D?["cast"]?.arrayValue?.first?["pinned"] == .bool(true) }
         let pinned = board.document.frames[0].scene3D?["cast"]?.arrayValue?.first
         guard pinned?["at"]?["position"] != nil else { throw Failure("The drag did not set explicit placement.") }
-        try capture("pinned")
+        try await capture("pinned", includeScene: true)
         try type(kitchen.replacingOccurrences(of: "at night", with: "at dawn"))
         try await waitFor("pinned layout start") { RuntimeActivity.shared.isModelJobActive }
         try await waitFor("pinned layout finish") { !RuntimeActivity.shared.isModelJobActive }
@@ -190,10 +201,16 @@ enum DescriptionLayoutChecks {
         return view.subviews.lazy.compactMap { descriptionEditor(in: $0) }.first
     }
 
-    private static func screenshot(_ host: NSView, to url: URL) throws {
+    private static func screenshot(_ host: NSView, to url: URL, canvas: (NSImage, NSRect)? = nil) throws {
         host.layoutSubtreeIfNeeded()
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw Failure("No screenshot bitmap.") }
         host.cacheDisplay(in: host.bounds, to: bitmap)
+        if let (image, bounds) = canvas, let context = NSGraphicsContext(bitmapImageRep: bitmap) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            image.draw(in: bounds)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         guard let data = bitmap.representation(using: .png, properties: [:]) else { throw Failure("Could not encode screenshot.") }
         try data.write(to: url, options: .atomic)
     }
