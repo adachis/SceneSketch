@@ -4,10 +4,8 @@ enum SceneLayoutRules {
     static func sceneHeading(_ scene: StoryScene?) -> String {
         guard let scene else { return "" }
         let title = scene.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let automaticTitle = title.rangeOfCharacter(from: .decimalDigits).map { String(title[..<$0.lowerBound]) }
-        if let automaticTitle, title.hasPrefix(automaticTitle),
-           title.dropFirst(automaticTitle.count).allSatisfy(\.isNumber),
-           automaticTitle == String(L("Scene %@", "0").dropLast()) { return "" }
+        if let range = title.range(of: #"\p{Nd}+"#, options: .regularExpression),
+           title == L("Scene %@", String(title[range])) { return "" }
         return title
     }
 
@@ -68,6 +66,16 @@ enum SceneLayoutRules {
             return identifiers.contains(where: names.contains) || names.contains(canonical)
         }
         return (exact, options)
+    }
+
+    static func namedRoom(in action: String, options: [CatalogSetInfo]) -> CatalogSetInfo? {
+        let matches = options.filter { set in
+            guard set.interior == true, let room = set.tags?.first else { return false }
+            let pattern = #"(?i)\b(?:from|inside|in|within)\s+(?:(?:the|a|an|his|her|their|my|our|your|[\p{L}]+['’]s)\s+)?"#
+                + NSRegularExpression.escapedPattern(for: room) + #"\b"#
+            return SceneLayoutRules.matches(pattern, action)
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     static func periodAllows(tags: [String], period: ProductionPeriod) -> Bool {

@@ -267,6 +267,8 @@ struct SceneLayout: Sendable {
                     if let pinned = requiredSet.flatMap(catalog.set(for:)) { set = pinned }
                     else if (!descriptionDriven || hasLocation), let prior = sets[group] { set = prior }
                     else if let exact = candidates.exact { set = exact }
+                    else if descriptionDriven && !hasLocation,
+                            let room = SceneLayoutRules.namedRoom(in: action, options: candidates.options) { set = room }
                     else {
                         let firstAction = descriptionDriven && !hasLocation ? action
                             : ShotEnrichmentPolicy.actionText(for: firstFrames[group] ?? frame, entities: document.entities)
@@ -317,13 +319,15 @@ struct SceneLayout: Sendable {
                     let explicitCast = castByFrame[frame.id]
                     var characters = document.entities.filter { entity in
                         entity.kind == .character && (explicitCast?.contains(entity.id)
-                            ?? (linked.contains(entity.id) || named.contains(entity.name.normalizedName)))
+                            ?? (linked.contains(entity.id) || named.contains(entity.name.normalizedName)
+                                && (!descriptionDriven || DescriptionCast.presentMention(of: entity.name, in: action) != nil)))
                     }
                     if descriptionDriven && explicitCast == nil && !action.isEmpty {
                         let detected = try await model.people(in: action)
                         let library = document.entities.filter { $0.kind == .character }
                         for person in detected {
                             if let entity = library.first(where: { $0.name.normalizedName == person.mention.normalizedName }),
+                               DescriptionCast.presentMention(of: person.mention, in: action) != nil,
                                !characters.contains(where: { $0.id == entity.id }) {
                                 characters.append(entity)
                             }

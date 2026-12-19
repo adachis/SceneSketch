@@ -21,8 +21,7 @@ enum DescriptionCast {
                                                      with: "", options: .regularExpression)
             let key = name.normalizedName
             guard !key.isEmpty, mention.count <= 100,
-                  let mentionRange = action.range(of: SceneLayoutRules.namePattern(mention, among: []),
-                                                  options: [.regularExpression, .caseInsensitive]),
+                  let mentionRange = presentMention(of: mention, in: action),
                   !known.contains(where: { isAlias(key, for: $0.name.normalizedName) }),
                   seen.insert(key).inserted else { continue }
 
@@ -53,6 +52,18 @@ enum DescriptionCast {
             }
         }
         return characters
+    }
+
+    static func presentMention(of name: String, in action: String) -> Range<String.Index>? {
+        let pattern = SceneLayoutRules.namePattern(name, among: [])
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+        let matches = regex.matches(in: action, range: NSRange(action.startIndex..., in: action))
+        return matches.lazy.compactMap { Range($0.range, in: action) }.first { range in
+            let following = String(action[range.upperBound...].prefix(40))
+            // A possessive can identify an actor's body or viewpoint, but a neighbor's yard does not show the neighbor.
+            return !SceneLayoutRules.matches(#"(?i)^['’]s\b"#, following)
+                || SceneLayoutRules.matches(#"(?i)^['’]s\s+(?:eyes?|face|head|hands?|arms?|shoulders?|backs?|feet|legs?|body|silhouette|point of view)\b"#, following)
+        }
     }
 
     private static func isAlias(_ mention: String, for name: String) -> Bool {
