@@ -35,8 +35,6 @@ extension SceneLayout {
             .standing: "pose.stand_neutral", .sitting: "pose.sit_chair", .lying: "pose.lie_floor_back",
             .kneeling: "pose.kneel_one_knee", .crouching: "pose.crouch_hide",
         ]
-        let byPosture = Dictionary(grouping: poses, by: \.layoutPosture)
-        let postures = LayoutPosture.allCases.filter { byPosture[$0] != nil }
         let rankedProps = SceneLayoutRules.rank(props.filter(\.isHoldable).map { ($0.id, ($0.aliases ?? []) + ($0.tags ?? [])) },
                                                 action: shotText, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
@@ -46,6 +44,9 @@ extension SceneLayout {
         People: \(zip(codes, characters).map { "\($0): \($1.name)" }.joined(separator: ", "))
         Shot: \(shotText)
         """
+        let descriptionNote = descriptionDriven ? """
+        A person using a named instrument must visibly operate it with the appropriate pose, including its intended hand position.  Use a seated pose for sleeping in a seat and a lying pose for sleeping on a bed or couch.  A person looking through an opening should normally face it from close to the opening.  Prefer a readable gesture over a related idle pose.
+        """ : ""
         let lowerAction = action.lowercased()
         let names = characters.map(\.name)
         let namesInAction = names.map { SceneLayoutRules.matches(SceneLayoutRules.namePattern($0, among: names), lowerAction) }
@@ -66,6 +67,13 @@ extension SceneLayout {
                 #"\s+(?:leav\w*|go\w*|walk\w*|run\w*|depart\w*|exit\w*)\b[^.!?;]{0,80}"#, options: .regularExpression)
                 .map { String(lowerAction[$0]) } ?? ""
             let activity = localAction.isEmpty ? observedTravel : localAction
+            let floor = SceneLayoutBlocking.floorRequested(activity)
+            let possiblePoses = descriptionDriven ? poses.filter { pose in
+                SceneLayoutBlocking.supports(pose, at: nil, floor: floor)
+                    || spots.contains { SceneLayoutBlocking.supports(pose, at: $0, floor: floor) }
+            } : poses
+            let byPosture = Dictionary(grouping: possiblePoses, by: \.layoutPosture)
+            let postures = LayoutPosture.allCases.filter { byPosture[$0] != nil }
             let previousStance = previousPose?.layoutPosture.rawValue ?? "unknown"
             let previousMark = prior?["at"]?["spot"]?.stringValue ?? (prior == nil ? "unknown" : "same set")
             let instruments = descriptionDriven
@@ -85,7 +93,9 @@ extension SceneLayout {
             let possibleAim = facingSpots.enumerated().first { _, spot in
                 let mark = spot.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)
                     .replacingOccurrences(of: "_", with: " ")
-                return SceneLayoutRules.matches(#"\b(?:look\w*|peer\w*|gaz\w*|star\w*)[^.!?]{0,65}\b"# +
+                let verbs = descriptionDriven ? #"\b(?:look\w*|peer\w*|gaz\w*|star\w*|watch\w*)[^.!?]{0,115}\b"#
+                    : #"\b(?:look\w*|peer\w*|gaz\w*|star\w*)[^.!?]{0,65}\b"#
+                return SceneLayoutRules.matches(verbs +
                     NSRegularExpression.escapedPattern(for: mark) + #"\b"#, activity)
             }.map { facingMarks[$0.offset] }
             let namedMarks = descriptionDriven ? SceneLayoutRules.namedSpots(in: activity, spots: facingSpots) : []
@@ -101,8 +111,30 @@ extension SceneLayout {
             \(postureNote) \(gazeNote)
             """
 
-            let postureOptions = (silent ? previousPose.map { [$0.layoutPosture.rawValue] } : nil) ?? postures.map(\.rawValue)
+            let hasInstrumentPose = possiblePoses.contains { pose in
+                pose.requiredProp.map { requirement in
+                    instruments.contains { $0 == requirement || $0 == "prop." + requirement || $0.hasPrefix("prop." + requirement + "_") }
+                } == true
+            }
+            let sleep = descriptionDriven && SceneLayoutRules.matches(#"\b(?:asleep|sleep\w*|snooz\w*|doz\w*|nap\w*)\b"#, activity)
+            let seatSleep = sleep && SceneLayoutRules.matches(#"\b(?:seat|chair|stool)\b"#, activity)
+            let favored: LayoutPosture? = if hasInstrumentPose { .standing }
+                else if seatSleep { .sitting }
+                else if sleep && SceneLayoutRules.matches(#"\b(?:bed|couch|bench|sofa)\b"#, activity) { .lying }
+                else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:one|both) knees)\b"#, activity) { .kneeling }
+                else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:crouch\w*|squats?|squatting|ducks? down)\b"#, activity) { .crouching }
+                else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:lies|lay|lying|lie)\b"#, activity) { .lying }
+                else if descriptionDriven && seatCue && !upwardCue { .sitting }
+                else { nil }
+            let orderedPostures = postures.sorted {
+                if $0 == favored { return $1 != favored }
+                if $1 == favored { return false }
+                return postures.firstIndex(of: $0)! < postures.firstIndex(of: $1)!
+            }
+            let postureOptions = (silent && !descriptionDriven ? previousPose.map { [$0.layoutPosture.rawValue] } : nil)
+                ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
+            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep ? 6 : 3 }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
                 "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
@@ -117,9 +149,16 @@ extension SceneLayout {
                 .filter { seenProps.insert($0).inserted }
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?", heldOptions)
+            if descriptionDriven {
+                for instrument in instruments { held.preferences[instrument] = 6 }
+                if SceneLayoutRules.matches(#"\b(?:holds?|holding|carrying|clutches?|gripping|text\w*|pressed to)\b"#, activity) {
+                    for local in localProps { held.preferences[local, default: 0] += 2 }
+                }
+            }
             held.labels = Dictionary(uniqueKeysWithValues: props.filter { held.options.contains($0.id) }.map { ($0.id, $0.displayName) })
             held.labels["none"] = "empty hands"
             var optionsByPosture: [String: [String]] = [:]
+            var posePreferences: [String: Float] = [:]
             for stance in postures {
                 let compatible = byPosture[stance, default: []]
                 let ranked = SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
@@ -143,13 +182,20 @@ extension SceneLayout {
                 let valid = Set(compatible.map(\.id).filter {
                     descriptionDriven || $0 != "pose.sit_floor" || floorMentioned || !hasSeat || earlier == "pose.sit_floor"
                 })
-                let options = (instrumentPoses + [fallback.id] + [earlier].compactMap { $0 } + ranked + usual + compatible.prefix(4).map(\.id))
+                let restPose = sleep && stance == .sitting ? ["pose.sit_slumped"] : []
+                for id in instrumentPoses { posePreferences[id] = 8 }
+                for id in restPose { posePreferences[id] = 5 }
+                if descriptionDriven, let match = ranked.first { posePreferences[match, default: 0] += 1 }
+                let tail = descriptionDriven ? compatible.map(\.id) : compatible.prefix(4).map(\.id)
+                let options = (instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
+                               + [earlier].compactMap { $0 } + ranked + usual + tail)
                     .filter { valid.contains($0) && seen.insert($0).inserted }
-                optionsByPosture[stance.rawValue] = (silent ? earlier.map { [$0] } : nil)
+                optionsByPosture[stance.rawValue] = (silent && !descriptionDriven ? earlier.map { [$0] } : nil)
                     ?? (descriptionDriven ? options : Array(options.prefix(10)))
             }
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
             pose.labels = poseLabels
+            pose.preferences = posePreferences
             let others = codes.indices.filter { $0 != index }
             let namedOpenings = descriptionDriven ? SceneLayoutRules.rank(
                 unmarkedOpenings.map { ("opening:" + $0.id, [$0.kind ?? ""]) },
@@ -165,6 +211,12 @@ extension SceneLayout {
                 facingOptions = [facingOptions.contains(previous) ? previous : "camera"]
             }
             var facing = LayoutSlot("Whom or what does \(label) face?", facingOptions)
+            if descriptionDriven, let facingHint {
+                let namedView = facingHint.hasPrefix("window:") && SceneLayoutRules.matches(
+                    #"\b(?:look\w*|peer\w*|watch\w*|gaz\w*|star\w*)\b"#, activity
+                )
+                facing.preferences[facingHint] = namedView ? 6 : 2
+            }
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
             facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
@@ -214,7 +266,7 @@ extension SceneLayout {
             groups.append(LayoutQuestionGroup(context: priorContext + motionNote, slots: [movement, posture, held, facing, pose]))
         }
 
-        let selections = try await model.chooseForCast(scene: context, groups: groups)
+        let selections = try await model.chooseForCast(scene: context + "\n" + descriptionNote, groups: groups)
         guard selections.count == groups.count else { throw SceneLayoutError.invalidChoices }
         var decisions: [SceneLayoutCharacter] = []
         for index in groups.indices {
@@ -232,7 +284,7 @@ extension SceneLayout {
                     SceneLayoutRules.requiredProp($0, catalog: props, preferred: mentions.map(\.id) + rankedProps)
                 }
             }
-            let attached = chosen ?? implied
+            let attached = descriptionDriven && pose.requiredProp != "any" && implied != nil ? implied : chosen ?? implied
             guard let movement = LayoutMovement(rawValue: selected[0]) else { throw SceneLayoutError.invalidChoices }
             decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3], movement: movement))
         }

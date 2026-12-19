@@ -397,14 +397,34 @@ function recoverActionVisibility({
   const primaryId = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
   const primary = castList.find((entry) => entry.id === primaryId) || castList[0];
   const anchor = castList.find((entry) => camSpec.from?.behind === entry.id && entry.spec?.facing?.through);
+  const readable = camSpec.readable_cast === true;
+  const opening = setSpec?.openings?.find((item) => item.id === camSpec.outside_opening);
+  const openingPoint = opening?.position && new THREE.Vector3(...opening.position);
+  const outward = opening?.through_dir && new THREE.Vector3(...opening.through_dir).normalize();
   const groupAim = new THREE.Vector3();
   for (const person of castList) groupAim.add(person.headWorld || person.position);
   groupAim.divideScalar(castList.length);
   const viewPoint = (person) => person.headWorld || person.position;
 
+  function readableFrame(entry) {
+    if (entry === foreground) return inActionFrame(entry, camera, true);
+    const points = [viewPoint(entry)];
+    if (entry.hipsWorld) {
+      points.push(tight ? viewPoint(entry).clone().lerp(entry.hipsWorld, 0.36) : entry.hipsWorld);
+    }
+    if (!tight && entry.bounds) points.push(entry.bounds.getCenter(new THREE.Vector3()));
+    return points.every((point) => {
+      const view = point.clone().project(camera);
+      return Math.abs(view.x) < 0.95 && Math.abs(view.y) < 0.95 && Math.abs(view.z) < 1;
+    });
+  }
+
   function visible(coverage) {
     return castList.filter((entry) => {
       const data = coverage.get(entry.id);
+      if (readable && entry !== foreground) {
+        return data && data.headVisible >= 0.85 && data.torsoVisible >= 0.65 && readableFrame(entry);
+      }
       return data && (data.headVisible >= 0.85 || data.torsoVisible >= 0.85)
         && inActionFrame(entry, camera, tight && entry.id !== primary.id);
     });
@@ -442,18 +462,23 @@ function recoverActionVisibility({
   const distances = isCar ? [1.0, 1.5] : [1.0, 1.35, 1.75];
   const heights = isCar ? [0, 0.28, -0.2] : [0, 0.38, 0.75];
   const trialKeys = new Set();
+  function validPosition(position) {
+    if (openingPoint && outward && position.clone().sub(openingPoint).dot(outward) < 0.25) return false;
+    if (background && !isBehindForeground(position, viewPoint(foreground), viewPoint(background), foreground.yaw)) return false;
+    if (anchor) {
+      const yaw = (anchor.yaw || 0) * DEG2RAD;
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      if (position.clone().sub(anchor.position).dot(forward) >= -0.1) return false;
+    }
+    return true;
+  }
   search: for (const scale of distances) {
     for (const azimuth of angles) {
       for (const dy of heights) {
         let position = pivot.clone().addScaledVector(offset.clone().applyAxisAngle(WORLD_UP, azimuth * DEG2RAD), scale);
         position.y = initial.position.y + dy;
-        position = clampInsideRoom(position, room, isCar ? 0.13 : foreground ? 0.08 : 0.22, isCar);
-        if (background && !isBehindForeground(position, viewPoint(foreground), viewPoint(background), foreground.yaw)) continue;
-        if (anchor) {
-          const yaw = (anchor.yaw || 0) * DEG2RAD;
-          const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-          if (position.clone().sub(anchor.position).dot(forward) >= -0.1) continue;
-        }
+        if (!opening) position = clampInsideRoom(position, room, isCar ? 0.13 : foreground ? 0.08 : 0.22, isCar);
+        if (!validPosition(position)) continue;
         for (const aim of aimChoices) {
           const fov = tight ? initial.fov : Math.max(initial.fov, isCar ? 72 : 63);
           const candidate = { position, target: aim, fov };
@@ -466,7 +491,7 @@ function recoverActionVisibility({
           camera.lookAt(aim);
           camera.updateMatrixWorld(true);
           if (obstacles && !isCameraClear(position, camera, obstacles)) continue;
-          if (!inActionFrame(primary, camera, false)) continue;
+          if (readable ? !readableFrame(primary) : !inActionFrame(primary, camera, false)) continue;
           if (castList.filter((entry) => inActionFrame(entry, camera, tight && entry !== primary)).length < Math.floor(bestScore)) continue;
           const candidateResult = apply(candidate);
           seen = visible(candidateResult.subjectCoverage);
@@ -493,8 +518,9 @@ function recoverActionVisibility({
           const offset = groupOffset.clone().setLength(distance).applyAxisAngle(WORLD_UP, azimuth * DEG2RAD);
           const position = groupAim.clone().add(offset);
           position.y = Math.max(0.38, groupAim.y + dy);
-          const clamped = clampInsideRoom(position, room, 0.13, isCar);
-          const fov = Math.max(initial.fov, isCar ? 78 : 67);
+          const clamped = opening ? position : clampInsideRoom(position, room, 0.13, isCar);
+          if (readable && !validPosition(clamped)) continue;
+          const fov = readable && tight ? initial.fov : Math.max(initial.fov, isCar ? 78 : 67);
           camera.position.copy(clamped);
           camera.fov = fov;
           camera.updateProjectionMatrix();
@@ -590,7 +616,8 @@ export function resolveCameraAndHideOccluders({
   };
 
   // If hiding would remove a held/sat-on/leaned-on object (or key room landmark furniture), move camera along its arc.
-  if (!camSpec?.pinned && (hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && !isPOV) {
+  if (!camSpec?.pinned && !camSpec?.outside_opening &&
+      (hasProtectedFlagged(evalRes.flagged) || hasSoftArcFlagged(evalRes.flagged)) && !isPOV) {
     const needStrict = hasProtectedFlagged(evalRes.flagged);
     const pivot = target.clone();
     const offset = origPos.clone().sub(pivot);

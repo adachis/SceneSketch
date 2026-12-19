@@ -13,6 +13,12 @@ struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
     var yaw: Double? = nil
     var inside: Side? = nil
     var outside: Side? = nil
+    var affordances: [String]? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, sides, position, yaw, inside, outside
+        case affordances = "for"
+    }
 }
 
 struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
@@ -29,6 +35,17 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
     let spots: [CatalogSpotInfo]?
     var size: [Double]? = nil
     var openings: [Opening]? = nil
+    var description: String? = nil
+
+    var layoutDescription: String {
+        let setting = interior == true ? "interior" : "outdoors"
+        let features = description ?? (tags ?? []).prefix(10).joined(separator: ", ")
+        let marks = (spots ?? []).map { spot in
+            let use = spot.affordances?.filter { ["sit", "stand", "lie"].contains($0) }.joined(separator: "/") ?? ""
+            return spot.id + (use.isEmpty ? "" : " [\(use)]")
+        }.joined(separator: ", ")
+        return "\(name), \(setting). Features: \(features). Marks: \(marks)"
+    }
 }
 
 struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
@@ -238,6 +255,8 @@ struct Scene3DDiagnostics: Codable, Equatable, Sendable {
         let occlusionFraction: Double?
         let screenBox: [Double]?
         let facingCamera: Double?
+        var headVisible: Double? = nil
+        var torsoVisible: Double? = nil
     }
 
     struct Camera: Codable, Equatable, Sendable {

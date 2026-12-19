@@ -5,6 +5,22 @@ struct DescriptionPerson: Decodable, Sendable {
     let mention: String
     let count: Int?
     let appearance: String?
+
+    init(mention: String, count: Int?, appearance: String?) {
+        self.mention = mention
+        self.count = count
+        self.appearance = appearance
+    }
+
+    private enum CodingKeys: String, CodingKey { case mention, count, appearance }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        mention = try fields.decode(String.self, forKey: .mention)
+        count = (try? fields.decode(Int.self, forKey: .count))
+            ?? (try? fields.decode(String.self, forKey: .count)).flatMap(Int.init)
+        appearance = try? fields.decode(String.self, forKey: .appearance)
+    }
 }
 
 enum DescriptionCast {
@@ -115,7 +131,7 @@ enum DescriptionCast {
                 let id = UUID(uuid: (digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
                                      digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]))
                 let label = index == 0 ? name : "\(name) #\(index + 1)"
-                let fallback = SHA256.hash(data: Data(key.utf8)).first! % 2 == 0 ? 0 : 1
+                let fallback = Int(SHA256.hash(data: Data(key.utf8)).withUnsafeBytes { $0[0] } % 2)
                 let body = sex ?? ((fallback + index).isMultiple(of: 2) ? "female" : "male")
                 let traits = (age.map { "\($0) years old, " } ?? "") + body + ", "
                 characters.append(StoryEntity(id: id, kind: .character, name: label, description: traits + appearance))

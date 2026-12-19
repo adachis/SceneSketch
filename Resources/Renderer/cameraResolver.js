@@ -294,7 +294,7 @@ export function sceneCameraSpec(scene, sets) {
   if (camera && (camera.from || camera.look_at !== undefined)) return camera;
   const spec = resolveCameraSpec(scene, sets, camera?.shot || scene.shot_type, scene.focus);
   if (typeof camera?.lens_mm === 'number') spec.lens_mm = camera.lens_mm;
-  for (const flag of ['pinned', 'geometry_clearance', 'frame_action']) {
+  for (const flag of ['pinned', 'geometry_clearance', 'frame_action', 'readable_cast']) {
     if (camera?.[flag]) spec[flag] = true;
   }
   return spec;

@@ -396,7 +396,14 @@ enum SceneLayoutModel {
                     let output = model.model(.init(tokens: input[.newAxis]), cache: cache, state: state)
                     state = output.state
                     let allowed = MLXArray((restoreProjection == nil ? digits.map { letters[$0] } : digits).map(Int32.init))
-                    let scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)
+                    var scores = output.logits[0..., -1, 0...].take(allowed, axis: -1)
+                    if !slot.preferences.isEmpty {
+                        let preferences = digits.map { digit in
+                            remaining.lazy.filter { codes[$0][place] == digit }
+                                .map { slot.preferences[options[$0], default: 0] }.max() ?? 0
+                        }
+                        scores = scores.asType(.float32) + MLXArray(preferences)
+                    }
                     token = digits[argMax(scores, axis: -1).item(Int.self)]
                     if firstForward {
                         let prefixLength = prefix?.length ?? 0

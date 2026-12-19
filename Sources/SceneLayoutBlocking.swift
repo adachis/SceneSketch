@@ -7,7 +7,54 @@ enum LayoutMovement: String, CaseIterable {
 }
 
 enum SceneLayoutBlocking {
+    static func floorRequested(_ action: String) -> Bool {
+        SceneLayoutRules.matches(#"(?i)\b(?:on|onto|across|against)\s+(?:(?:the|a|an|bare|wet|cold)\s+){0,3}(?:floor|ground|grass|sand|dirt|pavement)\b|\bcross-legged\b"#, action)
+    }
 
+    static func supports(_ pose: CatalogPoseInfo, at spot: CatalogSpotInfo?, floor: Bool) -> Bool {
+        if pose.id == "pose.sit_floor" { return floor && supportsFloor(at: spot) }
+        if pose.id == "pose.lean_window" { return spot?.kind == "window" }
+        if pose.id == "pose.lean_counter" { return spot?.kind == "counter" }
+        if pose.id == "pose.lean_doorway_peer" {
+            return spot?.kind == "door" || spot?.kind == "doorway"
+        }
+        switch pose.layoutPosture {
+        case .sitting:
+            guard let spot, spot.kind == "seat" || spot.kind == "bed" || spot.affordances?.contains("sit") == true else { return false }
+            if pose.id == "pose.sit_drive" { return spot.id == "driver_seat" }
+            if pose.id == "pose.sit_bed_edge" { return spot.kind == "bed" }
+            return true
+        case .lying:
+            return (floor && supportsFloor(at: spot)) || spot.map { support in
+                support.kind == "bed" || (support.kind == "seat" && ["couch", "bench"].contains { support.id.hasPrefix($0) })
+            } == true
+        case .standing, .kneeling, .crouching:
+            return supportsFloor(at: spot)
+        }
+    }
+
+    private static func supportsFloor(at spot: CatalogSpotInfo?) -> Bool {
+        guard let spot else { return true }
+        return spot.kind != "bed" && (spot.kind != "seat" || spot.affordances?.contains("stand") == true)
+    }
+
+    // Offsets are in catalog-mark coordinates. These wide surfaces have more than one usable point.
+    static func placements(at mark: JSONValue, for pose: CatalogPoseInfo) -> [JSONValue] {
+        guard let spot = mark["spot"]?.stringValue, let fields = mark.objectValue else { return [mark] }
+        let offsets: [[Double]]
+        if pose.layoutPosture == .lying {
+            offsets = spot.hasPrefix("bed_") ? [[0, 0, 0.54]] : [[0, 0, 0]]
+        } else if pose.layoutPosture == .sitting {
+            switch spot {
+            case "couch_1": offsets = [[0, 0, 0], [-0.56, 0, 0], [0.56, 0, 0]]
+            case "porch_steps": offsets = [[0, 0, 0.22], [-0.62, 0, 0.22], [0.62, 0, 0.22]]
+            default: return [mark]
+            }
+        } else { return [mark] }
+        return offsets.map { offset in
+            .object(fields.merging(["offset": .array(offset.map(JSONValue.double))]) { _, value in value })
+        }
+    }
 
     static func destination(in action: String, spots: [CatalogSpotInfo], previous: JSONValue? = nil) -> String? {
         let lower = action.lowercased()
@@ -28,7 +75,7 @@ enum SceneLayoutBlocking {
             (#"\b(?:windshield|windscreen)\b"#, { $0.id == "windshield" }),
             (#"\b(?:yard|garden)\b"#, { $0.kind == "yard" }),
             (#"\bfence\b"#, { $0.id.hasPrefix("fence_") }),
-            (#"\b(?:exit|entrance|doorway|door)\b"#, { $0.kind == "door" }),
+            (#"\b(?:exit|entrance|doorway|door)\b"#, { $0.kind == "door" || $0.kind == "doorway" }),
             (#"\bdesk\b"#, { movement ? $0.id.hasSuffix("desk_front") : $0.id.contains("desk") }),
             (#"\bladder\b"#, { $0.id.contains("ladder") }),
             (#"\bwindow\b"#, { $0.kind == "window" }),

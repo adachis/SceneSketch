@@ -77,6 +77,22 @@ enum SceneLayoutRules {
         }.map(\.id)
     }
 
+    static func setPreferences(in action: String, options: [CatalogSetInfo], namedRooms: [String]) -> [String: Float] {
+        let text = action.lowercased()
+        let needsBed = matches(#"\b(?:on|in|onto|beside|at the (?:foot|side|head) of|by)\s+(?:(?:the|a|an|his|her|their|hospital|patient['’]s)\s+){0,3}bed\b"#, text)
+        let naturalExterior = matches(#"\b(?:at|on|along|from|by|down|through)\s+(?:[\p{L}-]+\s+){0,5}(?:dock|pier|beach|riverbank|lakeshore|shoreline|creek|clearing)\b"#, text)
+        let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel)\b"#, text)
+        return Dictionary(uniqueKeysWithValues: options.map { set in
+            var score: Float = namedRooms.contains(set.id) ? 6 : 0
+            if needsBed && (set.spots ?? []).contains(where: { $0.kind == "bed" }) { score += 4 }
+            if naturalExterior && set.interior == false {
+                score += (set.tags ?? []).contains("wilderness") ? 5 : 2
+            }
+            if vehicleInterior, (set.spots ?? []).contains(where: { $0.id == "driver_seat" }) { score += 5 }
+            return (set.id, score)
+        })
+    }
+
     static func namedSpots(in action: String, spots: [CatalogSpotInfo]) -> [String] {
         let candidates = spots.map { spot in
             (spot.id, [spot.kind ?? ""])
@@ -142,6 +158,7 @@ enum SceneLayoutRules {
             let viewpoints = [
                 name + #"['’]s (?:point of view|pov)\b"#,
                 #"\bthrough the eyes of\s+"# + name,
+                #"\bthrough\s+"# + name + #"['’]s eyes\b"#,
                 #"\b(?:pov|point of view)\s*(?:of|from|:)\s*"# + name,
             ]
             if viewpoints.contains(where: { matches($0, text) }) {
@@ -182,6 +199,20 @@ enum SceneLayoutRules {
         return nil
     }
 
+    static func shotSize(in action: String) -> CameraShot? {
+        let sizes: [(String, CameraShot)] = [
+            (#"\b(?:extreme|tight) close[- ]up\b"#, .extremeClose),
+            (#"\bmedium close[- ]up\b"#, .mediumClose),
+            (#"\bclose[- ]up\b"#, .close),
+            (#"\b(?:extreme|very) wide (?:shot|view|angle)\b"#, .extremeWide),
+            (#"\bwide (?:shot|view|angle)\b"#, .wide),
+            (#"\bmedium (?:shot|view|angle)\b"#, .medium),
+            (#"\b(?:pov|point of view)\b"#, .pov),
+            (#"\bover[- ]the[- ]shoulder\b"#, .shoulder),
+        ]
+        return sizes.first { matches($0.0, action) }?.1
+    }
+
     struct PropMention {
         let id: String
     }
@@ -201,7 +232,7 @@ enum SceneLayoutRules {
             (#"silver coins?|coins?"#, "prop.coin_stack_small"),
             (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
             (#"suitcases?|valises?"#, "prop.suitcase"),
-            (#"(?:cell |smart )?phones?|smartphones?"#, "prop.smartphone"),
+            (#"(?:cell |smart )?phones?|smartphones?|texting|texts?"#, "prop.smartphone"),
             (#"keys?|keychains?"#, "prop.keyring_hanging"),
             (#"books?|novels?"#, "prop.book_single"),
             (#"flashlights?"#, "prop.flashlight"),
@@ -290,7 +321,8 @@ enum SceneLayoutRules {
         return #"(?<![\p{L}\p{N}])(?:"# + alternatives.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + #")(?![\p{L}\p{N}])"#
     }
 
-    static func actorActions(_ names: [String], in action: String, sexes: [String?] = []) -> [String] {
+    static func actorActions(_ names: [String], in action: String, sexes: [String?] = [],
+                             descriptionDriven: Bool = false) -> [String] {
         guard names.count > 1 else {
             return names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : action }
         }
@@ -350,7 +382,7 @@ enum SceneLayoutRules {
                 let lower = names[index].lowercased()
                 guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return false }
                 let base = NSRegularExpression.escapedPattern(for: String(lower[..<suffix.lowerBound]))
-                return matches(#"\b(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base + #"(?:s|ish)\b"#, main)
+                return matches(#"\b(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base + #"s?\b"#, main)
             }
             if !grouped.isEmpty {
                 for index in grouped { actions[index].append(main) }
@@ -365,7 +397,7 @@ enum SceneLayoutRules {
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
-                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
+                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|asleep|sleep\w*|doz\w*|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
                                       String(main[next.range.upperBound...])) {
                         independent = next
                         break
@@ -399,7 +431,7 @@ enum SceneLayoutRules {
                         actions[index].append(String(tail[parenthetical]))
                     }
                 }
-            } else {
+            } else if !descriptionDriven || !matches(#"^\s*(?:his|her|their|the|a|an)\s+(?:dog|cat|horse|bird|animal)\b"#, main) {
                 for index in active { actions[index].append(main) }
             }
             if let relative, let owner = mainNames.last {
