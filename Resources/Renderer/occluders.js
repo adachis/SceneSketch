@@ -480,6 +480,40 @@ function recoverActionVisibility({
       }
     }
   }
+  if (bestScore < castList.length) {
+    // The requested side or tight subject may be impossible after a cast move.
+    // Search around the actual cast without the original side constraint.
+    const aim = groupAim.clone().lerp(primary.hipsWorld || primary.position, 0.22);
+    const radius = Math.max(1.35, ...castList.map((entry) => viewPoint(entry).distanceTo(aim))) + 1;
+    const groupOffset = initial.position.clone().sub(groupAim).setY(0);
+    if (groupOffset.lengthSq() < 0.04) groupOffset.set(0, 0, 1);
+    fallback: for (const distance of [radius, radius * 1.5, radius * 2]) {
+      for (const azimuth of angles) {
+        for (const dy of [0, 0.6, -0.35]) {
+          const offset = groupOffset.clone().setLength(distance).applyAxisAngle(WORLD_UP, azimuth * DEG2RAD);
+          const position = groupAim.clone().add(offset);
+          position.y = Math.max(0.38, groupAim.y + dy);
+          const clamped = clampInsideRoom(position, room, 0.13, isCar);
+          const fov = Math.max(initial.fov, isCar ? 78 : 67);
+          camera.position.copy(clamped);
+          camera.fov = fov;
+          camera.updateProjectionMatrix();
+          camera.lookAt(aim);
+          camera.updateMatrixWorld(true);
+          if (obstacles && !isCameraClear(clamped, camera, obstacles)) continue;
+          if (!castList.every((entry) => inActionFrame(entry, camera, false))) continue;
+          const candidate = { position: clamped, target: aim, fov };
+          seen = visible(apply(candidate).subjectCoverage);
+          const score = seen.length + (seen.includes(primary) ? 0.5 : 0);
+          if (score > bestScore) {
+            best = candidate;
+            bestScore = score;
+          }
+          if (seen.length === castList.length) break fallback;
+        }
+      }
+    }
+  }
   return apply(best);
 }
 
@@ -654,7 +688,7 @@ export function resolveCameraAndHideOccluders({
     }
     return hidden;
   };
-  if (camSpec?.frame_action && !camSpec.pinned && !camSpec.outside_opening && !isPOV && castList.length) {
+  if (camSpec?.frame_action && !camSpec.pinned && !isPOV && castList.length) {
     const recovered = recoverActionVisibility({
       camera, target, castList, candidates, walls, setSpec, camSpec, foreground, background, applyHidden, obstacles,
     });

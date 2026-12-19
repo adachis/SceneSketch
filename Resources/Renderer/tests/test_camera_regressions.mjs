@@ -81,6 +81,38 @@ function block(width, height, depth, z = 0) {
   return mesh;
 }
 
+test('a dragged cast pin stays visible when the rebuilt kitchen shot cannot use its requested side', () => {
+  const setSpec = {
+    id: 'set.kitchen', interior: true, size: [6, 2.7, 5],
+    walls: [
+      { normal: [1, 0, 0], center: [-3, 0, 0] },
+      { normal: [-1, 0, 0], center: [3, 0, 0] },
+      { normal: [0, 0, 1], center: [0, 0, -2.5] },
+      { normal: [0, 0, -1], center: [0, 0, 2.5] },
+    ],
+  };
+  const mildred = actor('mildred', 2.6, 2.32, { through: true });
+  mildred.spec.pinned = true;
+  mildred.spec.at = { position: mildred.position.toArray() };
+  const camera = new THREE.PerspectiveCamera(35, 16 / 9, 0.05, 60);
+  const target = new THREE.Vector3(2.6, 1.25, 0.5);
+  camera.position.set(2.6, 1.5, 2.2);
+  camera.lookAt(target);
+  const finalCam = { position: camera.position.clone(), target, fov: 35 };
+  const result = resolveCameraAndHideOccluders({
+    camera, finalCam,
+    camSpec: {
+      shot: 'medium', from: { behind: 'mildred' }, look_at: 'spot:door_1',
+      frame_action: true, geometry_clearance: true,
+    },
+    castList: [mildred], setGroup: new THREE.Group(), staticPropGroups: [], walls: new Map(), setSpec,
+  });
+  assert.deepEqual(mildred.spec.at.position, [2.6, 0, 2.32]);
+  assert.ok(result.subjectCoverage.get(mildred.id).headVisible >= 0.85);
+  const head = mildred.headWorld.clone().project(camera);
+  assert.ok(Math.abs(head.x) < 0.96 && Math.abs(head.y) < 0.96 && Math.abs(head.z) < 1);
+});
+
 test('clearance keeps a POV inside the vehicle even when all allowed positions are obstructed', () => {
   const set = {
     id: 'set.car_interior', interior: true, size: [1.74, 1.46, 4.3],

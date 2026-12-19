@@ -19,11 +19,18 @@ enum DescriptionLayoutChecks {
         )
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let service = RenderService()
+        var failures: [String] = []
         for scheme in [ColorScheme.light, .dark] {
             if (mode == "fallback" || mode == "no-catalog" || mode == "legacy") && scheme == .dark { break }
-            try await run(mode: mode, scheme: scheme, output: output, service: service)
+            do {
+                try await run(mode: mode, scheme: scheme, output: output, service: service)
+            } catch {
+                failures.append(error.localizedDescription)
+                print("FAIL: \(scheme) \(error.localizedDescription)")
+            }
         }
         await service.teardownSceneRenderer()
+        if !failures.isEmpty { throw Failure(failures.joined(separator: "  ")) }
     }
 
     private static func run(mode: String, scheme: ColorScheme, output: URL, service: RenderService) async throws {
@@ -129,14 +136,12 @@ enum DescriptionLayoutChecks {
         let cast = bedroom["cast"]?.arrayValue ?? []
         try bedroom.encodedData(sortedKeys: true, prettyPrinted: true)
             .write(to: output.appendingPathComponent("\(mode)-bedroom-\(theme).json"), options: .atomic)
-        guard bedroom["set"]?["id"] == .string("set.bedroom_small"),
-              cast.count == 1, cast[0]["name"] == .string("Mildred"),
-              cast[0]["at"]?["spot"]?.stringValue?.contains("window") == true,
-              cast[0]["hold"]?.objectValue?.values.contains(.string("prop.binoculars")) == true,
-              cast[0]["facing"]?["through"] == .bool(true),
-              bedroom["camera"]?["from"]?["behind"] != nil else {
-            throw Failure("The bedroom scene did not match the description.")
-        }
+        let matchesDescription = bedroom["set"]?["id"] == .string("set.bedroom_small") &&
+            cast.count == 1 && cast[0]["name"] == .string("Mildred") &&
+            cast[0]["at"]?["spot"]?.stringValue?.contains("window") == true &&
+            cast[0]["hold"]?.objectValue?.values.contains(.string("prop.binoculars")) == true &&
+            cast[0]["facing"]?["through"] == .bool(true) && bedroom["camera"]?["from"]?["behind"] != nil
+        try await capture("bedroom", includeScene: true)
         try await waitFor("pencil panel") {
             guard let frame = board.document.frames.first, let scene = board.document.resolvedScene3D(for: frame),
                   let key = Scene3DPreviewKey(frameID: id, scene: scene) else { return false }
@@ -148,22 +153,17 @@ enum DescriptionLayoutChecks {
            let panel = scheduler.image(for: key) {
             try panel.write(to: output.appendingPathComponent("\(mode)-pencil-\(theme).png"), options: .atomic)
         }
-        try await capture("bedroom", includeScene: true)
-        guard mode == "preferred" else { return }
+        guard mode == "preferred" else {
+            if !matchesDescription { throw Failure("The bedroom scene did not match the description.") }
+            return
+        }
         guard let approvedPanel = board.document.frames[0].image,
               board.document.frames[0].renderedKind == .pencil else { throw Failure("The pencil panel cannot be approved.") }
         board.binding.wrappedValue.frames[0].approved = true
 
-        let kitchen = text.replacingOccurrences(of: "bedroom", with: "kitchen")
-        try type(kitchen)
-        try await waitFor("kitchen re-layout") { board.document.frames[0].scene3D?["set"]?["id"] == .string("set.kitchen") }
-        let edited = board.document.frames[0]
-        guard edited.image == approvedPanel, board.document.isImageStale(for: edited) else {
-            throw Failure("Re-layout replaced the approved panel or did not mark it out of date.")
-        }
         try await waitFor("live editor") {
             guard let editor = SceneEditorHost.activeHost(for: id) else { return false }
-            return (try? await editor.evaluateJS("return Boolean(window.__ss2Editor?.getDebugState().castPoints);")) as? Bool == true
+            return (try? await editor.evaluateJS("return Object.keys(window.__ss2Editor?.getDebugState().castPoints ?? {}).length === 1;")) as? Bool == true
         }
         guard let editor = SceneEditorHost.activeHost(for: id) else { throw Failure("No live 3D editor.") }
         _ = try await editor.evaluateJS("""
@@ -182,14 +182,30 @@ enum DescriptionLayoutChecks {
         try await waitFor("drag pin") { board.document.frames[0].scene3D?["cast"]?.arrayValue?.first?["pinned"] == .bool(true) }
         let pinned = board.document.frames[0].scene3D?["cast"]?.arrayValue?.first
         guard pinned?["at"]?["position"] != nil else { throw Failure("The drag did not set explicit placement.") }
-        try await capture("pinned", includeScene: true)
-        try type(kitchen.replacingOccurrences(of: "at night", with: "at dawn"))
+        let kitchen = text.replacingOccurrences(of: "bedroom", with: "kitchen")
+        try type(kitchen)
         try await waitFor("pinned layout start") { RuntimeActivity.shared.isModelJobActive }
         try await waitFor("pinned layout finish") { !RuntimeActivity.shared.isModelJobActive }
-        guard board.document.frames[0].scene3D?["cast"]?.arrayValue?.first == pinned else {
+        let edited = board.document.frames[0]
+        try edited.scene3D?.encodedData(sortedKeys: true, prettyPrinted: true)
+            .write(to: output.appendingPathComponent("\(mode)-pinned-\(theme).json"), options: .atomic)
+        try await capture("pinned", includeScene: true)
+        guard edited.scene3D?["cast"]?.arrayValue?.first == pinned else {
             throw Failure("Re-layout moved or changed the pinned person.")
         }
-        print("PASS: description, pencil, set change, drag pin, and re-layout.")
+        guard edited.scene3D?["set"]?["id"] == .string("set.kitchen") else {
+            throw Failure("The model did not select the kitchen after the edit.")
+        }
+        guard edited.image == approvedPanel, board.document.isImageStale(for: edited) else {
+            throw Failure("Re-layout replaced the approved panel or did not mark it out of date.")
+        }
+        let edits = try await SceneEditorHost.activeHost(for: id)?.evaluateJS("""
+            const cast = window.__ss2Editor.diagnostics().cast;
+            return cast.length > 0 && cast.every(person => person.inFrustum && !person.occluded);
+            """)
+        guard edits as? Bool == true else { throw Failure("The pinned cast was not visible in the kitchen camera.") }
+        print("PASS: pencil, drag pin, kitchen re-layout, approved image retention, and visible cast.")
+        if !matchesDescription { throw Failure("The bedroom scene did not match the description.") }
     }
 
     private static func descriptionEditor(in view: NSView) -> NSTextView? {

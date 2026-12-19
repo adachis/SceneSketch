@@ -545,8 +545,10 @@ struct SceneLayout: Sendable {
         } else {
             let observer = cue.flatMap { $0.explicit ? nil : "over_shoulder:" + codes[$0.anchor] }
             let preferWindow = descriptionDriven && lookingOut.contains(true) && !windows.isEmpty
-            let outside = descriptionDriven && !windows.isEmpty ? ["outside_window"] : []
-            sideOptions = (outsideView ? outside : []) + (preferWindow ? ["through_window"] : [])
+            let outside = descriptionDriven ? windows.map { "outside_window:" + $0 } : []
+            let named = SceneLayoutRules.namedSpots(in: action, spots: spots.filter { $0.kind == "window" })
+                .map { "outside_window:" + $0 }
+            sideOptions = (outsideView ? named + outside : []) + (preferWindow ? ["through_window"] : [])
                 + ["front", "behind"] + (windows.isEmpty ? [] : ["through_window"]) + outside
                 + (frame.layoutShotSize == nil ? observer.map { [$0] } ?? [] : [])
         }
@@ -560,8 +562,11 @@ struct SceneLayout: Sendable {
                 "front": "from in front of the main performer",
                 "behind": "from behind the main performer",
                 "through_window": "from inside, showing the performer looking out through the window",
-                "outside_window": "from outside, looking in through the window",
             ]
+            for window in windows {
+                slots[slots.count - 1].labels["outside_window:" + window] =
+                    "from outside, looking in through " + Scene3DHelper.humanLabel(window)
+            }
         }
         let spotContext = spots.map { "\($0.id) (\($0.kind ?? "mark"))" }.joined(separator: ", ")
         let context = """
@@ -794,7 +799,9 @@ struct SceneLayout: Sendable {
         }
         camera["frame_action"] = .bool(true)
         camera["geometry_clearance"] = .bool(true)
-        if (descriptionDriven ? side == "outside_window" : outsideView), let window = windows.first {
+        if side.hasPrefix("outside_window:") {
+            camera["outside_opening"] = .string(String(side.dropFirst("outside_window:".count)))
+        } else if !descriptionDriven && outsideView, let window = windows.first {
             camera["outside_opening"] = .string(window)
         } else if set.id == "set.car_interior" {
             if !descriptionDriven && cameraOutside { camera["outside_opening"] = .string("driver_window") }
@@ -841,7 +848,8 @@ struct SceneLayout: Sendable {
         let anchorCode = side.split(separator: ":").dropFirst().first.map(String.init)
         let windowID = cast.first { $0["facing"]?["through"] == .bool(true) }?["id"]?.stringValue
         let anchor = anchorCode.flatMap(id) ?? (side == "through_window" ? windowID : nil) ?? subjectID
-        let fromSide = side == "front" || side == "outside_window" || (side == "through_window" && windowID == nil) ? "front" : "behind"
+        let fromFront = side == "front" || side.hasPrefix("outside_window:") || (side == "through_window" && windowID == nil)
+        let fromSide = fromFront ? "front" : "behind"
         if size == .pov || side.hasPrefix("pov:") {
             camera["side_intent"] = .string("pov")
         } else if side.hasPrefix("over_shoulder:") {
