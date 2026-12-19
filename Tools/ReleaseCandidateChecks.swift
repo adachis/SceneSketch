@@ -44,6 +44,19 @@ enum ReleaseCandidateChecks {
         print("PASS: local catalog verification, installation, and checksum rejection with the existing catalog preserved.")
     }
 
+    static func catalogHTTP(server: URL) async throws {
+        guard let original = try ModelCatalog.bundled().catalog3D else { throw CheckFailure("No catalog metadata.") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("scenesketch-catalog-http-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var missing = original
+        missing.url = server.appendingPathComponent("missing.zip")
+        do {
+            try await ModelInstaller.shared.installCatalog(missing, into: root.appendingPathComponent("catalog")) { _, _ in }
+            throw CheckFailure("A missing catalog was accepted.")
+        } catch ModelError.catalogUnavailable {}
+        print("PASS: HTTP 404 is reported as a catalog that is not available yet.")
+    }
+
     static func board(script: URL, output: URL) async throws {
         let app = NSApplication.shared
         if app.activationPolicy() == .prohibited { app.setActivationPolicy(.accessory) }

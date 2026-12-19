@@ -22,6 +22,9 @@ struct StoryboardCheck {
         } else if mode == "drawover-screenshots" {
             try await DrawOverChecks.screenshots(Array(args.dropFirst()))
             return
+        } else if mode == "catalog-http-check" {
+            try await ReleaseCandidateChecks.catalogHTTP(server: URL(string: args[1])!)
+            return
         } else if mode == "catalog-file-check" || mode == "release-board-check" {
             guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
             let input = URL(fileURLWithPath: args[1])

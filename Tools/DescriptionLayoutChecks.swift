@@ -31,7 +31,9 @@ enum DescriptionLayoutChecks {
         let model = ModelManager.shared.layoutModelLabel
         print("Description layout mode: \(mode), model: \(model ?? "none"), catalog: \(CatalogPaths.isInstalled())")
         var initial = StoryboardDocument()
-        initial.frames = []
+        initial.frames[0].title = "Shot 1"
+        initial.frames[0].seed = 5700
+        let id = initial.frames[0].id
         let board = Scene3DChecks.OpenBoard(initial)
         let scheduler = Scene3DPreviewScheduler(renderService: service)
         let host = NSHostingView(rootView: BoardEditor(document: board.binding, renderService: service, previewScheduler: scheduler)
@@ -43,19 +45,22 @@ enum DescriptionLayoutChecks {
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
         window.orderBack(nil)
+        window.makeKey()
+        host.frame = NSRect(x: 0, y: 0, width: 1360, height: 950)
         defer { window.contentView = nil; window.close() }
 
         if mode == "legacy" {
-            try await legacy(in: board, host: host, output: output, theme: theme)
+            try await legacy(output: output, theme: theme)
             return
         }
-        var shot = StoryboardFrame(title: "Shot 1", sceneID: initial.scenes[0].id)
-        shot.seed = 5700
-        let id = shot.id
-        board.binding.wrappedValue.frames.append(shot)
-        try await waitFor("description editor") {
-            host.layoutSubtreeIfNeeded()
-            return descriptionEditor(in: host) != nil
+        do {
+            try await waitFor("description editor", timeout: 12) {
+                host.layoutSubtreeIfNeeded()
+                return descriptionEditor(in: host) != nil
+            }
+        } catch {
+            try? screenshot(host, to: output.appendingPathComponent("\(mode)-editor-failure-\(theme).png"))
+            throw error
         }
         func type(_ text: String) throws {
             guard let editor = descriptionEditor(in: host) else { throw Failure("No native description editor.") }
@@ -142,7 +147,7 @@ enum DescriptionLayoutChecks {
         print("PASS: description, pencil, set change, drag pin, and re-layout.")
     }
 
-    private static func legacy(in board: Scene3DChecks.OpenBoard, host: NSView, output: URL, theme: String) async throws {
+    private static func legacy(output: URL, theme: String) async throws {
         guard let fixture = ProcessInfo.processInfo.environment["SCENESKETCH_LEGACY_FIXTURE"] else { throw Failure("No legacy fixture.") }
         let file = URL(fileURLWithPath: fixture)
         let original = try Data(contentsOf: file)
@@ -167,7 +172,8 @@ enum DescriptionLayoutChecks {
     }
 
     private static func descriptionEditor(in view: NSView) -> NSTextView? {
-        if let editor = view as? NSTextView, editor.accessibilityLabel() == L("Shot description") { return editor }
+        if let editor = view as? NSTextView, editor.accessibilityLabel() == L("Shot description") ||
+            String(describing: type(of: editor)) == "PillTextView" { return editor }
         return view.subviews.lazy.compactMap { descriptionEditor(in: $0) }.first
     }
 
