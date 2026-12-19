@@ -37,7 +37,14 @@ enum DescriptionCast {
         var characters = known
         var seen = Set(known.map { $0.name.normalizedName })
         let trimmed = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        let groups = countedGroups(in: action)
+        let groups = countedGroups(in: action).map { group in
+            guard let range = presentMention(of: group.mention, in: action),
+                  let described = detected.first(where: {
+                      presentMention(of: $0.mention, in: action)?.overlaps(range) == true
+                  }) else { return group }
+            return DescriptionPerson(mention: group.mention, count: group.count,
+                                     appearance: [described.mention, described.appearance].compactMap { $0 }.joined(separator: " "))
+        }
         var usedGroupMentions: [Range<String.Index>] = []
         for (offset, person) in (groups + detected).enumerated() {
             guard characters.count < 12 else { break }
