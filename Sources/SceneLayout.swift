@@ -481,6 +481,10 @@ struct SceneLayout: Sendable {
             lowerAction
         )
         let giver = exchangeOverSurface ? roles.firstIndex { $0.gesture == "give" && $0.peer != nil } : nil
+        let handoffSurface = exchangeOverSurface ? lowerAction.range(
+            of: #"\b(?:across|down|over|along) (?:the |a |an )?(?:bar|counter|desk|table)\b"#,
+            options: .regularExpression
+        ).flatMap { lowerAction[$0].split(separator: " ").last }.map(String.init) : nil
         let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
         var formationActors = Set<Int>()
@@ -512,7 +516,10 @@ struct SceneLayout: Sendable {
             } else { sideRequest = lowerAction }
             let travelingAlongFeature = decision.pose.group == "locomotion" &&
                 SceneLayoutRules.matches(#"\b(?:past|along|down|through|across)\b"#, lowerAction)
-            let sideMarks = geometry?.sideOptions(for: sideRequest, pose: decision.pose) ?? []
+            let exchangeSide = giver.map { $0 == index ? "service" : "customer" }
+            let markRequest = if let exchangeSide, let handoffSurface { sideRequest + " \(exchangeSide) side of the \(handoffSurface)" }
+                else { sideRequest }
+            let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []
             let explicitRelations = names.indices.filter { $0 != index }.compactMap { peer -> (LayoutRelation, Int)? in
                 let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
                 return LayoutRelation.match(in: lowerAction, toward: target).map { ($0, peer) }
@@ -633,6 +640,9 @@ struct SceneLayout: Sendable {
                 for (mark, score) in sideMarks {
                     spotSlot.labels[mark.id] = mark.label
                     spotSlot.preferences[mark.id] = travelingAlongFeature ? score - 8 : score
+                    if let exchangeSide, mark.uses.contains(exchangeSide) {
+                        spotSlot.preferences[mark.id, default: 0] += 14
+                    }
                 }
                 if travelingAlongFeature {
                     for mark in actionMarks where mark.kind == "path" || mark.id.contains("sidewalk") {
@@ -1153,8 +1163,13 @@ struct SceneLayout: Sendable {
                 "id": .string(key), "at": placement, "pose": .string(pose.id), "facing": .object(facing),
                 "layout_lock": .bool(true),
             ]
-            if let upperPose = decision.upperPose, physicalPose.layoutPosture == .sitting, decision.prop?.id == "prop.smartphone" {
-                member["upper_pose"] = .string(upperPose)
+            if let upperPose = decision.upperPose, pose.id != upperPose {
+                let validTravelGesture = pose.group == "locomotion" && ["pose.talk_phone", "pose.look_back_shoulder"].contains(upperPose)
+                let validSeatedGesture = physicalPose.layoutPosture == .sitting && upperPose == "pose.talk_phone"
+                if (validTravelGesture || validSeatedGesture) &&
+                    (upperPose != "pose.talk_phone" || decision.prop?.id == "prop.smartphone") {
+                    member["upper_pose"] = .string(upperPose)
+                }
             }
             if let look = looks[character.id] { member["look"] = look }
             if unlisted.contains(character.id) { member["name"] = .string(character.name) }

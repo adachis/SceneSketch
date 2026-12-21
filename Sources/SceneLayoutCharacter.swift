@@ -383,12 +383,17 @@ extension SceneLayout {
         var decisions: [SceneLayoutCharacter] = []
         for index in groups.indices {
             let selected = try groups[index].resolving(selections[index])
-            let upperPose = selected[4].hasPrefix("gesture:") ? String(selected[4].dropFirst("gesture:".count)) : nil
-            let basePose = upperPose == nil ? selected[4] : "pose.sit_chair"
+            let selectedGesture = selected[4].hasPrefix("gesture:") ? String(selected[4].dropFirst("gesture:".count)) : nil
+            let basePose = selectedGesture == nil ? selected[4] : "pose.sit_chair"
             guard let posture = LayoutPosture(rawValue: selected[1]),
                   let pose = poses.first(where: { $0.id == basePose }) else {
                 throw SceneLayoutError.invalidChoices
             }
+            let travelGesture = descriptionDriven && pose.group == "locomotion"
+                ? SceneLayoutRules.actionPoses(in: actorActions[index].lowercased(), insideVehicle: false)
+                    .first { ["pose.talk_phone", "pose.look_back_shoulder"].contains($0) }
+                : nil
+            let upperPose = selectedGesture ?? travelGesture
             let chosen = props.first { $0.id == selected[2] && $0.isHoldable }
             let implied: CatalogPropInfo?
             if pose.requiredProp == "any", mentions.count == 1, let mention = mentions.first {

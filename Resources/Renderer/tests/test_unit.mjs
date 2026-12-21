@@ -181,6 +181,28 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   console.log('PASS: readable-face preference preserves named camera vantages');
 }
 
+{
+  const { poseForMember } = await import('../pose.js');
+  const walk = { id: 'pose.walk_test', group: 'locomotion' };
+  const contact = { left_foot: 'floor' };
+  const fixture = {
+    'pose.walk_test': { contact, bone_rotations: { thigh_l: 'stride', head: 'ahead', hand_r: 'swing' } },
+    'pose.talk_phone': { bone_rotations: { thigh_l: 'standing', hand_r: 'ear' } },
+    'pose.look_back_shoulder': { bone_rotations: { thigh_l: 'standing', head: 'back' } },
+  };
+  const store = {
+    getPoseData: async ({ id }) => fixture[id],
+    posesById: new Map(Object.keys(fixture).map((id) => [id, { id }])),
+  };
+  const phone = await poseForMember(store, walk, { upper_pose: 'pose.talk_phone' });
+  const backwardGlance = await poseForMember(store, walk, { upper_pose: 'pose.look_back_shoulder' });
+  assert.deepEqual(phone.bone_rotations, { thigh_l: 'stride', head: 'ahead', hand_r: 'ear' });
+  assert.deepEqual(backwardGlance.bone_rotations, { thigh_l: 'stride', head: 'back', hand_r: 'swing' });
+  assert.deepEqual(phone.contact, contact);
+  assert.deepEqual(backwardGlance.contact, contact);
+  console.log('PASS: catalog upper-body gestures preserve a moving pose’s stride and floor contact');
+}
+
 // --- Fix 6: Pinned camera test (reviewer script + OTS + behind-subject) ---
 {
   const setSpec = {

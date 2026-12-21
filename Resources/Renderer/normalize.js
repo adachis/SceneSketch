@@ -399,7 +399,8 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
       member.pose = rawPose;
     }
     const upperPose = ownProp(rawMember, 'upper_pose');
-    if (upperPose === 'pose.talk_phone' && member.hold?.right === 'prop.smartphone') {
+    if (upperPose === 'pose.look_back_shoulder' ||
+        (upperPose === 'pose.talk_phone' && member.hold?.right === 'prop.smartphone')) {
       member.upper_pose = upperPose;
     }
     const rawPinned = ownProp(rawMember, 'pinned');

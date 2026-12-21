@@ -165,9 +165,9 @@ export function verifyDescriptionVisibility({
       const hip = entry.hipsWorld || entry.position;
       const chest = entry.chestWorld || head.clone().lerp(hip, 0.3);
       const offsets = (point, width) => [-width, 0, width].map((offset) => point.clone().addScaledVector(right, offset));
-      const headSamples = samples(offsets(head, 0.055), entry.charRoot, entry);
+      const headSamples = samples(offsets(head, 0.055), entry.charRoot, entry, true);
       const torsoSamples = samples([...offsets(chest, 0.09), ...offsets(chest.clone().lerp(hip, 0.45), 0.11)],
-                                   entry.charRoot, entry);
+                                   entry.charRoot, entry, true);
       const shoulder = entry === foreground;
       const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
       const visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
