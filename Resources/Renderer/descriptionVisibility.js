@@ -173,6 +173,8 @@ export function verifyDescriptionVisibility({
     if (wallPoint && position.clone().sub(wallPoint).dot(normal) < 0.15) return false;
     if (foreground && focus && focus !== foreground &&
         !isBehindForeground(position, framedPoint(foreground), framedPoint(focus), foreground.yaw)) return false;
+    if (requiredActors.some((entry) =>
+      position.distanceTo(framedPoint(entry)) < 0.28 || entry.bounds?.containsPoint(position))) return false;
     return isCameraClear(position, camera, obstacles);
   }
 
@@ -236,6 +238,14 @@ export function verifyDescriptionVisibility({
     const position = center.clone();
     for (const offset of checkOnly ? [] : [0.2, -0.2, 0.42, -0.42, 0.65, -0.65]) {
       if (tryView(center.clone().addScaledVector(truck, offset), aim, wide, 0.5)) break;
+    }
+    if (!best && !checkOnly && !pov) {
+      rescue: for (const distance of [0.7, 1.05, 1.45]) {
+        for (const angle of [0, 45, -45, 90, -90, 135, -135, 180]) {
+          const offset = radial.clone().applyAxisAngle(up, angle * degrees).multiplyScalar(distance);
+          if (tryView(center.clone().add(offset), aim, wide, 0.8)) break rescue;
+        }
+      }
     }
     if (!best) {
       setCamera(position, initialTarget, initialFov);

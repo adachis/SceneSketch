@@ -232,3 +232,23 @@ test('description visibility recovers a named object without hiding it or leavin
   assert.equal(result.requiredVisibility.find((item) => item.id === 'prop.missing')?.visible, 0);
   assert.equal(desk.visible && prop.visible, true);
 });
+
+
+test('an interior feature viewpoint clears a performer already occupying the mark', () => {
+  const setGroup = new THREE.Group();
+  const performer = actor('person');
+  performer.bounds = new THREE.Box3(new THREE.Vector3(-0.21, 0, -0.21), new THREE.Vector3(0.21, 1.8, 0.21));
+  performer.hipsWorld = new THREE.Vector3(0, 0.82, 0);
+  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.5, 0);
+  const target = new THREE.Vector3(0, 1.18, 0);
+  camera.lookAt(target);
+  const finalCam = { position: camera.position.clone(), target, fov: camera.fov };
+  resolveCameraAndHideOccluders({
+    camera, finalCam, castList: [performer], setGroup, staticPropGroups: [], walls: new Map(),
+    camSpec: { shot: 'close-up', verify_visibility: true, vantage: 'vantage:spot:seat', look_at: 'person.head' },
+    setSpec: { interior: true, walls: [] },
+  });
+  assert.ok(!performer.bounds.containsPoint(camera.position));
+  assert.ok(camera.position.distanceTo(performer.headWorld) >= 0.28);
+});
