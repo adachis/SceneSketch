@@ -43,7 +43,7 @@ function inView(point, camera) {
 
 // Search with the original lens first. The second pass widens by one lens step.
 export function verifyDescriptionVisibility({
-  camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec,
+  camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec, checkOnly = false,
 }) {
   const pov = camSpec.side_intent === 'pov' || /^pov$/i.test(camSpec.shot);
   const foreground = camSpec.side_intent === 'over_shoulder'
@@ -95,8 +95,11 @@ export function verifyDescriptionVisibility({
   const direction = new THREE.Vector3();
   const hitPoint = new THREE.Vector3();
   const intersections = [];
+  const cutCandidates = new Set(candidates.filter((item) => !item.protectedByCast &&
+    !furniture.has(item.reportId) && !propIDs.has(item.reportId) && !item.isStaticProp));
+  const obstructions = new Map();
 
-  function blocked(point, item, owner) {
+  function blocked(point, item, owner, includeOwner) {
     direction.copy(point).sub(camera.position);
     const distance = direction.length();
     if (distance < 0.12) return false;
@@ -104,24 +107,28 @@ export function verifyDescriptionVisibility({
     ray.near = camera.near;
     ray.far = distance - 0.045;
     for (const blocker of blockers) {
-      if (blocker.node === item || (owner && blocker.owner === owner) ||
+      if (blocker.node === item || (owner && !includeOwner && blocker.owner === owner) ||
           !blocker.node?.visible || !ray.ray.intersectBox(blocker.bounds || blocker.box, hitPoint) ||
           hitPoint.distanceTo(camera.position) > ray.far) continue;
       intersections.length = 0;
       ray.intersectObjects(blocker.meshes, false, intersections);
-      if (intersections.length) return true;
+      if (intersections.length) {
+        if (cutCandidates.has(blocker)) obstructions.set(blocker, (obstructions.get(blocker) || 0) + 1);
+        return true;
+      }
     }
     return false;
   }
 
-  function samples(points, node, owner) {
+  function samples(points, node, owner, includeOwner = false) {
     const framed = points.filter((point) => inView(point, camera));
-    const seen = framed.filter((point) => !blocked(point, node, owner)).length;
+    const seen = framed.filter((point) => !blocked(point, node, owner, includeOwner)).length;
     return { inFrustum: framed.length / points.length >= 0.6, visible: seen / Math.max(1, framed.length) };
   }
 
   const framedPoint = (entry) => entry.headWorld || entry.position;
   function evaluate() {
+    obstructions.clear();
     const subjectCoverage = new Map();
     const visibility = [];
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
@@ -145,13 +152,13 @@ export function verifyDescriptionVisibility({
     };
     requiredActors.forEach((entry) => visibility.push(measureActor(entry)));
     for (const object of requiredObjects) {
-      const result = samples(object.points, object.node, object.owner);
+      const result = samples(object.points, object.node, object.owner, object.kind === 'prop');
       visibility.push({ id: object.id, kind: object.kind, ...result });
     }
     const passing = (item) => item.inFrustum && item.visible >= 0.6;
     const deficit = visibility.reduce((sum, item) => sum +
       (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
-    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit };
+    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit, obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {
@@ -186,7 +193,10 @@ export function verifyDescriptionVisibility({
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
     const score = evaluation.deficit + penalty;
-    if (!best || score < best.score) best = { position, target, fov, evaluation, score };
+    if (!best || (evaluation.passing && !best.evaluation.passing) ||
+        (evaluation.passing === best.evaluation.passing && score < best.score)) {
+      best = { position, target, fov, evaluation, score };
+    }
     return evaluation.passing;
   }
 
@@ -201,7 +211,7 @@ export function verifyDescriptionVisibility({
     [0, 0, 0.28], [0.3, 0.2, 0.28], [0.3, -0.2, 0.28], [0, 0, -0.2], [-0.45, 0, 0],
   ];
   const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
-  search: for (const fov of [initialFov, wide]) {
+  search: for (const fov of checkOnly ? [] : [initialFov, wide]) {
     if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
     if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
     if (pov) continue;
@@ -222,9 +232,9 @@ export function verifyDescriptionVisibility({
   }
 
   if (!best) {
-    const center = interior && !exterior ? clampInsideRoom(initialPosition, setSpec, 0.14, true) : initialPosition;
+    const center = !checkOnly && interior && !exterior ? clampInsideRoom(initialPosition, setSpec, 0.14, true) : initialPosition;
     const position = center.clone();
-    for (const offset of [0.2, -0.2, 0.42, -0.42, 0.65, -0.65]) {
+    for (const offset of checkOnly ? [] : [0.2, -0.2, 0.42, -0.42, 0.65, -0.65]) {
       if (tryView(center.clone().addScaledVector(truck, offset), aim, wide, 0.5)) break;
     }
     if (!best) {
@@ -233,6 +243,19 @@ export function verifyDescriptionVisibility({
     }
   }
   setCamera(best.position, best.target, best.fov);
+  if (!checkOnly && !best.evaluation.passing) {
+    for (let cut = 0; cut < 2 && !best.evaluation.passing; cut++) {
+      const [blocker] = [...best.evaluation.obstructions.entries()].sort((left, right) => right[1] - left[1])[0] || [];
+      if (!blocker) break;
+      blocker.node.visible = false;
+      const evaluation = evaluate();
+      if (evaluation.deficit >= best.evaluation.deficit) {
+        blocker.node.visible = true;
+        break;
+      }
+      best.evaluation = evaluation;
+    }
+  }
   finalCam.position.copy(best.position);
   finalCam.target.copy(best.target);
   finalCam.fov = best.fov;
@@ -240,6 +263,7 @@ export function verifyDescriptionVisibility({
   const requiredVisibility = best.evaluation.visibility.concat(missing.map((id) => ({
     id, kind: propIDs.has(id) ? 'prop' : 'furniture', inFrustum: false, visible: 0,
   })));
-  return { hiddenWalls: [], hiddenObjects: [], subjectCoverage: best.evaluation.subjectCoverage,
+  const hiddenObjects = candidates.filter((item) => !item.node.visible).map((item) => item.reportId);
+  return { hiddenWalls: [], hiddenObjects, subjectCoverage: best.evaluation.subjectCoverage,
     target: best.target, requiredVisibility };
 }

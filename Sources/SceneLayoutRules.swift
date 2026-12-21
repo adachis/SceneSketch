@@ -176,6 +176,19 @@ enum SceneLayoutRules {
         }?.1
     }
 
+    static func vehicleSeat(for name: String, activity: String) -> String? {
+        let text = activity.lowercased()
+        if matches(#"^driver$"#, name.lowercased()) ||
+            matches(#"\b(?:driv(?:e|es|ing|en)|drove|steer\w*|at the (?:steering )?wheel|behind the wheel)\b"#, text) {
+            return "driver_seat"
+        }
+        if matches(#"^passenger$"#, name.lowercased()) ||
+            matches(#"\b(?:in (?:the |a )?passenger seat|(?:beside|next to|alongside) (?:the |a )?driver)\b"#, text) {
+            return "passenger_seat"
+        }
+        return nil
+    }
+
     struct CameraCue {
         let size: CameraShot
         let anchor: Int
@@ -247,7 +260,7 @@ enum SceneLayoutRules {
     static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
 
     static func cameraHeight(in action: String) -> String? {
-        if matches(#"\b(?:low[- ]angle|low (?:shot|view)|street level|from below|from ground level|looking up at)\b"#, action) { return "low" }
+        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on)|street level|from below|from ground level|looking up at)\b"#, action) { return "low" }
         if matches(#"\b(?:high[- ]angle|high (?:shot|view)|from (?:high )?above|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
         return nil
     }
@@ -273,13 +286,17 @@ enum SceneLayoutRules {
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),
-            (#"\b(?:phone\b[^.!?]{0,32}\bear|(?:talk\w* on|answer\w*|listen\w* (?:on|to))[^.!?]{0,28}\bphone|on the phone)\b"#, "pose.talk_phone"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
         ]
         let exact = actions.compactMap { pattern, pose in
             matches(pattern, text) && !(pose == "pose.talk_phone" && (seated || insideVehicle)) ? pose : nil
         }
-        return exact + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+        let phone = phoneAtEar(in: text) && !seated && !insideVehicle ? ["pose.talk_phone"] : []
+        return exact + phone + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+    }
+
+    static func phoneAtEar(in text: String) -> Bool {
+        matches(#"\b(?:phone\b[^.!?]{0,32}\bear|(?:talk\w* on|answer\w*|listen\w* (?:on|to))[^.!?]{0,28}\bphone|on the phone)\b"#, text)
     }
 
     struct PropMention {
@@ -300,7 +317,10 @@ enum SceneLayoutRules {
             (#"mugs?(?: of (?:ale|beer|mead))?|tankards?"#, "prop.mug_full"),
             (#"silver coins?|coins?"#, "prop.coin_stack_small"),
             (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
-            (#"suitcases?|valises?"#, "prop.suitcase"),
+            (#"suitcases?|valises?|briefcases?"#, "prop.suitcase"),
+            (#"clipboards?|medical charts?|folders?"#, "prop.medical_chart"),
+            (#"wine glass(?:es)?|glass(?:es)? of wine|glass(?:es)?"#, "prop.glass_wine"),
+            (#"open (?:book|journal)"#, "prop.journal_open"),
             (#"(?:cell |smart )?phones?|smartphones?|texting|texts?"#, "prop.smartphone"),
             (#"keys?|keychains?"#, "prop.keyring_hanging"),
             (#"books?|novels?"#, "prop.book_single"),
@@ -464,7 +484,13 @@ enum SceneLayoutRules {
             }
             let groupFirst = !descriptionDriven || grouped.contains(mainNames.first?.index ?? -1)
             if !grouped.isEmpty && groupFirst {
-                for index in grouped { actions[index].append(main) }
+                let singledOut = descriptionDriven ? main.range(
+                    of: #"(?:,\s*|\band\s+)one(?: of them)?\s+(?=with\b|hold\w*\b|carr\w*\b|wear\w*\b|speak\w*\b|look\w*\b)"#,
+                    options: .regularExpression
+                ) : nil
+                for (offset, index) in grouped.enumerated() {
+                    actions[index].append(offset > 0 ? singledOut.map { String(main[..<$0.lowerBound]) } ?? main : main)
+                }
                 active = grouped
             } else if let first = mainNames.first {
                 var owners = [first.index]
@@ -477,7 +503,9 @@ enum SceneLayoutRules {
                         owners.append(next.index)
                         end = next.range.upperBound
                     } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|asleep|sleep\w*|doz\w*|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
-                                      String(main[next.range.upperBound...])) {
+                                      String(main[next.range.upperBound...])) ||
+                        (descriptionDriven && matches(#"^\s*(?:on|in) (?:an? |the )?(?:stool|seat|chair|bench|booth)\b"#,
+                                                      String(main[next.range.upperBound...]))) {
                         independent = next
                         break
                     }

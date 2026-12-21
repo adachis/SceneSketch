@@ -33,7 +33,15 @@ enum SentencePanelChecks {
                 }
                 let source = try Data(contentsOf: sceneURL)
                 let scene = try JSONDecoder().decode(JSONValue.self, from: source)
-                let render = try await renderer.render(source, size: CGSize(width: 1024, height: 576), background: "paper")
+                let render: Rendered3DResult
+                do {
+                    render = try await renderer.render(source, size: CGSize(width: 1024, height: 576), background: "paper")
+                } catch {
+                    let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+                    throw NSError(domain: "SentencePanelChecks", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "Shot \(shot.id): \(detail)"
+                    ])
+                }
                 let pencil = try SceneDrawOver.pencilImage(render.pngData)
                 try render.pngData.write(to: path("-3d.png"), options: .atomic)
                 try pencil.write(to: path("-pencil.png"), options: .atomic)

@@ -8,6 +8,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  poseForMember,
   attachPropToHand,
   storyboardGrip,
   collectBones,
@@ -380,7 +381,7 @@ export async function render(sceneInput, options = {}) {
         substitutions,
         'pose'
       );
-      const poseDef = await store.getPoseData(poseEntry);
+      const poseDef = await poseForMember(store, poseEntry, member, setGroup, sceneJson.camera?.verify_visibility);
       if (renderGen !== store.generation || poseDef?.cancelled) {
         return cancelledReturn(scene);
       }
@@ -505,6 +506,8 @@ export async function render(sceneInput, options = {}) {
     for (const handKey of ['both', 'right', 'left']) {
       const propId = hold[handKey];
       if (!propId || typeof propId !== 'string') continue;
+      if (camSpec.verify_visibility && propId === 'prop.steering_wheel' && entry.spec.at?.spot === 'driver_seat' &&
+          setGroup.getObjectByName('steering_wheel')) continue;
       try {
         const propSpec = resolveCatalogEntry(
           store.propsById,
@@ -586,7 +589,7 @@ export async function render(sceneInput, options = {}) {
   camera.updateMatrixWorld(true);
 
   const beforeOcclusionRecovery = camera.position.clone();
-  const { hiddenWalls, hiddenObjects, subjectCoverage, requiredVisibility } = resolveCameraAndHideOccluders({
+  const cameraContext = {
     camera,
     finalCam,
     camSpec,
@@ -595,9 +598,14 @@ export async function render(sceneInput, options = {}) {
     staticPropGroups,
     walls,
     setSpec,
-  });
-
+  };
+  let checkedCamera = resolveCameraAndHideOccluders(cameraContext);
   faceCamera(beforeOcclusionRecovery, camera.position);
+  if (camSpec.verify_visibility && !camSpec.pinned && camera.position.distanceTo(beforeOcclusionRecovery) > 0.25 &&
+      castList.some((entry) => ['camera', 'away_from_camera'].includes(entry.spec.facing?.toward))) {
+    checkedCamera = resolveCameraAndHideOccluders({ ...cameraContext, checkOnly: true });
+  }
+  const { hiddenWalls, hiddenObjects, subjectCoverage, requiredVisibility } = checkedCamera;
   setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode, {
     setGroup,
     cameraPos: camera.position,

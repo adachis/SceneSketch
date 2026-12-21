@@ -1474,7 +1474,9 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     if (heightMode === 'low') {
       camY = anchorSubject.position.y + 0.55;
     } else if (heightMode === 'high') {
-      camY = anchorSubject.position.y + 2.05;
+      const high = spec.verify_visibility
+        ? (setSpec?.interior ? Math.max(1.2, (setSpec.size?.[1] || 2.7) - 0.27) : 3.55) : 2.05;
+      camY = anchorSubject.position.y + high;
     } else if (isThrough && (shotLower === 'wide' || shotLower === 'over the shoulder')) {
       camY = Math.max(eyeY + (applyFramingFixes ? 0.14 : 0.24), anchorSubject.position.y + 1.32);
     } else if (shotLower === 'wide' || shotLower === 'extreme wide') {

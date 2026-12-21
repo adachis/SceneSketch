@@ -238,6 +238,28 @@ function solveTwoBoneArmIK(root, bones, side, targetWristPos, poleDirWorld) {
  * Apply a catalog v1 pose with age-aware spine compensation, arm segment alignment,
  * two-hand binocular eye-height IK, and floor/seat grounding.
  */
+// A seated actor keeps the selected catalog seat contact and uses the authored phone arm.
+export async function poseForMember(store, entry, member, setGroup, verifyVisibility) {
+  let base = await store.getPoseData(entry);
+  if (!base || base.cancelled) return base;
+  if (verifyVisibility && entry.id === 'pose.sit_drive' && member.at?.spot === 'driver_seat') {
+    const wheel = setGroup?.getObjectByName('steering_wheel');
+    if (wheel) base = { ...base, steeringWheel: wheel };
+  }
+  if (member.upper_pose !== 'pose.talk_phone' || base.contact?.hips !== 'seat') return base;
+  const gestureEntry = store.posesById.get(member.upper_pose);
+  if (!gestureEntry) return base;
+  const gesture = await store.getPoseData(gestureEntry);
+  if (!gesture || gesture.cancelled) return gesture || base;
+  const rotations = { ...base.bone_rotations };
+  for (const [bone, rotation] of Object.entries(gesture.bone_rotations || {})) {
+    if (/^(?:clavicle|upperarm|lowerarm|hand|thumb_[0-9]+|index_[0-9]+|middle_[0-9]+|ring_[0-9]+|pinky_[0-9]+)_r$/.test(bone)) {
+      rotations[bone] = rotation;
+    }
+  }
+  return { ...base, upper_pose: member.upper_pose, bone_rotations: rotations };
+}
+
 export function applyPose(
   root,
   poseDef,
@@ -441,6 +463,22 @@ export function applyPose(
     rotateBoneWorldAxis(bones.get('head'), pitchAxis, lookPitchDeg * 0.6);
   }
 
+  if (poseId === 'pose.talk_phone' || poseDef?.upper_pose === 'pose.talk_phone') {
+    const hand = bones.get('hand_r');
+    const head = wp('head');
+    if (hand && bones.has('head')) {
+      const reach = Math.max(0.67, Math.min(1.12, armLen / 0.50));
+      const palm = head.clone().addScaledVector(worldLeft, -0.106 * reach)
+        .addScaledVector(WORLD_UP, 0.02 * reach).addScaledVector(worldFwd, 0.018);
+      const handOrientation = wq('hand_r');
+      const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
+      const pole = worldLeft.clone().multiplyScalar(-0.52).addScaledVector(WORLD_UP, -0.8)
+        .addScaledVector(worldFwd, 0.30);
+      solveTwoBoneArmIK(root, bones, 'r', palm.sub(handToPalm), pole);
+      setBoneWorldQuat(root, hand, handOrientation);
+    }
+  }
+
   // Grounding: seat thigh underside onto seatY (clamping feet above floor) or feet/body onto floor/bed Y.
   const baseFloorY = basePosition ? basePosition.y : 0;
   const isSeated = contact.hips === 'seat' && poseId !== 'pose.sit_floor';
@@ -486,6 +524,27 @@ export function applyPose(
   }
   root.updateMatrixWorld(true);
 
+  const wheel = poseDef?.steeringWheel;
+  if (wheel) {
+    wheel.updateWorldMatrix(true, true);
+    const bounds = new THREE.Box3().setFromObject(wheel);
+    if (!bounds.isEmpty()) {
+      const center = bounds.getCenter(new THREE.Vector3());
+      const width = bounds.max.x - bounds.min.x;
+      for (const [side, sign] of [['l', 1], ['r', -1]]) {
+        const hand = bones.get(`hand_${side}`);
+        if (!hand) continue;
+        const handOrientation = wq(hand.name);
+        const targetPalm = center.clone().addScaledVector(worldLeft, sign * width * 0.43)
+          .addScaledVector(worldFwd, -0.028).addScaledVector(WORLD_UP, width * 0.13);
+        const offset = getPalmWorldPos(bones, side).sub(wp(hand.name));
+        const pole = worldLeft.clone().multiplyScalar(sign * 0.46).addScaledVector(WORLD_UP, -0.75);
+        solveTwoBoneArmIK(root, bones, side, targetPalm.sub(offset), pole);
+        setBoneWorldQuat(root, hand, handOrientation);
+      }
+      root.updateMatrixWorld(true);
+    }
+  }
   return { bones, usedBinocIK };
 }
 

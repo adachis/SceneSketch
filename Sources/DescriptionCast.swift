@@ -51,6 +51,7 @@ enum DescriptionCast {
         let patterns = [
             #"(?i:\b(?:over|behind|past)\s+)"# + name + #"(?i:['’]s\s+shoulder\b)"#,
             #"(?i:\b(?:from|through)\s+)"# + name + #"(?i:['’]s\s+eyes\b)"#,
+            #"(?i)\b(?:over|behind|past|from|through)\s+(?:the|a|an)\s+([\p{L}-]+(?:\s+[\p{L}-]+){0,2})['’]s\s+(?:shoulder|eyes)\b"#,
             name + #"(?i:['’]s\s+(?:pov|point of view)\b)"#,
             #"(?i:\bthrough\s+(?:the\s+eyes\s+of\s+)?|\b(?:pov|point of view)\s*(?:of|from|:)\s*)"# + name
                 + #"(?i:(?:['’]s\s+eyes\b|(?=[,:—.-]|$)))"#,

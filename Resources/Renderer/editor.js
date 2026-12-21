@@ -10,6 +10,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  poseForMember,
   attachPropToHand,
   storyboardGrip,
   collectBones,
@@ -842,6 +843,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       const sig = JSON.stringify({
         look: member.look || {},
         pose: member.pose || 'pose.stand_neutral',
+        upperPose: member.upper_pose,
+        verifyVisibility: sceneJson.camera?.verify_visibility === true,
         hold: member.hold || {},
         readableCast: sceneJson.camera?.readable_cast === true,
       });
@@ -867,7 +870,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             substitutions,
             'pose'
           );
-          poseDef = await store.getPoseData(poseEntry);
+          poseDef = await poseForMember(store, poseEntry, member, setGroup, sceneJson.camera?.verify_visibility);
           if (isCancelled() || poseDef?.cancelled) {
             disposePendingCast();
             return { cancelled: true };
@@ -920,6 +923,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         for (const handKey of ['both', 'right', 'left']) {
           const propId = hold[handKey];
           if (!propId || typeof propId !== 'string') continue;
+          if (sceneJson.camera?.verify_visibility && propId === 'prop.steering_wheel' && member.at?.spot === 'driver_seat' &&
+              setGroup?.getObjectByName('steering_wheel')) continue;
           try {
             const propSpec = resolveCatalogEntry(
               store.propsById,

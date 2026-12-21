@@ -335,6 +335,15 @@ enum SceneLayoutChecks {
 
     static func unit() async throws {
         let catalog = Scene3DCatalogStore.shared.current()
+        if let bedroom = catalog.set(for: "set.bedroom_small"), let geometry = bedroom.geometry {
+            let bedMarks = geometry.marks.filter { $0.feature == "bed" }
+            try expect(!bedMarks.isEmpty && bedMarks.allSatisfy { geometry.isFree($0.position) },
+                       "Catalog bed marks clear the room and furniture footprints")
+            let vantages = LayoutVantage.options(in: bedroom, description: "From the doorway, look into the room.",
+                                               names: [], codes: [])
+            try expect(vantages.first?.id == "vantage:inside:door_1" && vantages.first?.point != nil,
+                       "A named doorway yields an interior camera position")
+        }
         let mildred = StoryEntity(kind: .character, name: "Mildred",
                                   description: "11 years old, female, red hair, two braids, round glasses, slight, pajamas")
         let look = SceneLayoutRules.look(for: mildred, period: .modern)

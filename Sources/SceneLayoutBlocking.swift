@@ -15,10 +15,7 @@ enum SceneLayoutBlocking {
         if pose.id == "pose.sit_floor" { return floor && supportsFloor(at: spot) }
         if pose.id == "pose.lean_window" { return spot?.kind == "window" }
         if pose.id == "pose.lean_counter" {
-            return spot?.kind == "counter" || spot?.id.contains("desk") == true ||
-                (spot == nil && set.geometry?.marks.contains {
-                    $0.feature.contains("counter") || $0.feature == "desk" || $0.feature.contains("table")
-                } == true)
+            return spot?.kind == "counter" || spot?.id.contains("desk") == true
         }
         if pose.id == "pose.lean_doorway_peer" {
             return spot?.kind == "door" || spot?.kind == "doorway"

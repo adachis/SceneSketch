@@ -187,3 +187,48 @@ for (const [axis, edge] of [['y', 0.96], ['z', 1]]) {
     assert.equal(recover(edge - 0.001), false, 'a clearly in-frame subject keeps the original camera');
   });
 }
+
+test('description visibility recovers a named object without hiding it or leaving the room', () => {
+  const box = (name, x, y, z, w, h, d) => {
+    const node = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial());
+    node.name = name;
+    node.position.set(x, y, z);
+    node.updateMatrixWorld(true);
+    return node;
+  };
+  const setGroup = new THREE.Group();
+  const furniture = new THREE.Group();
+  furniture.name = 'furniture';
+  setGroup.add(furniture);
+  const desk = box('desk', 1.25, 0.4, 0, 0.9, 0.8, 0.55);
+  furniture.add(desk);
+  const prop = box('prop.book', 1.25, 0.88, 0, 0.28, 0.13, 0.22);
+  const room = {
+    interior: true,
+    walls: [
+      { normal: [0, 0, -1], center: [0, 1.4, 2.4] },
+      { normal: [0, 0, 1], center: [0, 1.4, -2.4] },
+      { normal: [0, -1, 0], center: [0, 2.8, 0] },
+    ],
+  };
+  const person = actor('person', -0.8, 0);
+  person.hipsWorld = new THREE.Vector3(-0.8, 0.82, 0);
+  const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.05, 60);
+  camera.position.set(-0.8, 1.5, 2.3);
+  camera.lookAt(person.headWorld);
+  const finalCam = { position: camera.position.clone(), target: person.headWorld.clone(), fov: camera.fov };
+  const camSpec = {
+    shot: 'medium', verify_visibility: true, look_at: 'person.head',
+    required_furniture: ['desk'], required_props: ['prop.book', 'prop.missing'],
+  };
+  const result = resolveCameraAndHideOccluders({
+    camera, finalCam, camSpec, castList: [person], setGroup, staticPropGroups: [prop], walls: new Map(), setSpec: room,
+  });
+  assert.ok(camera.position.z <= 2.26);
+  for (const name of ['person', 'desk', 'prop.book']) {
+    const element = result.requiredVisibility.find((item) => item.id === name);
+    assert.ok(element?.inFrustum && element.visible >= 0.6, JSON.stringify(result.requiredVisibility));
+  }
+  assert.equal(result.requiredVisibility.find((item) => item.id === 'prop.missing')?.visible, 0);
+  assert.equal(desk.visible && prop.visible, true);
+});
