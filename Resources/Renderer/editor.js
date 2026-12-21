@@ -1900,6 +1900,21 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       renderNow();
     },
     diagnostics() {
+      const cameraSpec = currentScene?.camera?.verify_visibility && !currentScene.camera.pinned
+        ? sceneCameraSpec(currentScene, store.sets) : null;
+      const visibility = cameraSpec && setGroup ? resolveCameraAndHideOccluders({
+        camera,
+        finalCam: { position: camera.position.clone(), target: cameraTarget.clone(), fov: camera.fov },
+        camSpec: cameraSpec,
+        castList: castEntries,
+        setGroup,
+        staticPropGroups: propEntries.map((p) => p.propObj),
+        walls,
+        setSpec,
+        checkOnly: true,
+      }) : null;
+      const verifiedCast = new Map(visibility?.requiredVisibility?.filter((item) => item.kind === 'cast')
+        .map((item) => [item.id, item]));
       const diagRaycaster = new THREE.Raycaster();
       const visibleWallMeshes = [];
       for (const wallGroup of walls.values()) {
@@ -1913,20 +1928,21 @@ export async function mountEditor(store, container, initialScene, options = {}) 
 
       const castDiag = castEntries.map((entry) => {
         const screenBox = projectScreenBox(entry.charRoot, camera, viewWidth, viewHeight);
-        const inFrustum = isScreenBoxInFrustum(screenBox, viewWidth, viewHeight);
+        const verified = verifiedCast.get(entry.id);
+        const inFrustum = verified?.inFrustum ?? isScreenBoxInFrustum(screenBox, viewWidth, viewHeight);
 
         const dir = entry.headBoneWorld.clone().sub(camera.position);
         const dist = dir.length();
         let wallOccluded = false;
-        if (dist > 1e-4 && visibleWallMeshes.length > 0) {
+        if (!verified && dist > 1e-4 && visibleWallMeshes.length > 0) {
           diagRaycaster.set(camera.position, dir.normalize());
           diagRaycaster.near = 0.02;
           diagRaycaster.far = dist - 0.05;
           wallOccluded = diagRaycaster.intersectObjects(visibleWallMeshes, false).length > 0;
         }
 
-        let occlusionFraction = wallOccluded ? 1 : 0;
-        if (inFrustum && !wallOccluded) {
+        let occlusionFraction = verified ? round3(1 - verified.visible) : wallOccluded ? 1 : 0;
+        if (!verified && inFrustum && !wallOccluded) {
           const [x0, y0, x1, y1] = screenBox;
           const bw = x1 - x0;
           const bh = y1 - y0;
@@ -1975,7 +1991,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
           occlusionFraction = total > 0 ? round3(hitsBlocked / total) : 0;
         }
 
-        const occluded = wallOccluded || occlusionFraction > 0.6;
+        const occluded = verified ? inFrustum && verified.visible < 0.6 : wallOccluded || occlusionFraction > 0.6;
         const yawRad = entry.yaw * DEG2RAD;
         const charFwdXZ = new THREE.Vector2(-Math.sin(yawRad), -Math.cos(yawRad)).normalize();
         const toCamXZ = new THREE.Vector2(
@@ -1999,6 +2015,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       return {
         substitutions: structuredClone(substitutions),
         cast: castDiag,
+        requiredVisibility: visibility?.requiredVisibility,
         hiddenWalls: hiddenWalls.slice(),
         hiddenObjects: hiddenObjects.slice(),
         settled: structuredClone(lastSettled),
