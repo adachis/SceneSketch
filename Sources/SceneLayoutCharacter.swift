@@ -300,7 +300,15 @@ extension SceneLayout {
                 unmarkedOpenings.map { ("opening:" + $0.id, [$0.kind ?? ""]) },
                 action: activity, limit: unmarkedOpenings.count
             ) : []
-            var facingOptions = [facingHint].compactMap { $0 } + suggestedMarks + namedOpenings +
+            let besideOpenings = descriptionDriven && peerGaze == nil && possibleAim == nil && role.peer == nil
+                ? (set.openings ?? []).filter { opening in
+                    guard let kind = opening.kind, ["window", "door"].contains(kind),
+                          opening.inside?.yaw != nil else { return false }
+                    let feature = kind == "door" ? #"(?:doors?|doorways?)"# : #"windows?"#
+                    return LayoutRelation.match(in: activity, toward: #"(?:\w+\s+){0,2}"# + feature + #"\b"#) == .beside
+                } : []
+            let alongOpening = besideOpenings.map { "along:" + $0.id }
+            var facingOptions = alongOpening + [facingHint].compactMap { $0 } + suggestedMarks + namedOpenings +
                 ["camera", "away_from_camera"] + others.map { codes[$0] } + unmarkedOpenings.map { "opening:" + $0.id } + facingMarks
             if silent {
                 let target = prior?["facing"]?["toward"]?.stringValue ?? "camera"
@@ -328,6 +336,11 @@ extension SceneLayout {
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
             facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
+            for opening in besideOpenings {
+                let token = "along:" + opening.id
+                facing.labels[token] = "parallel to the wall beside the \(Scene3DHelper.humanLabel(opening.id))"
+                facing.preferences[token] = 7
+            }
             for opening in unmarkedOpenings {
                 facing.labels["opening:" + opening.id] = Scene3DHelper.humanLabel(opening.id)
             }

@@ -1119,6 +1119,12 @@ struct SceneLayout: Sendable {
             }
             var facing: [String: JSONValue] = ["toward": .string(face)]
             if let openingYaw { facing = ["yaw": openingYaw] }
+            if face.hasPrefix("along:") {
+                let openingID = String(face.dropFirst("along:".count))
+                if let yaw = set.openings?.first(where: { $0.id == openingID })?.inside?.yaw {
+                    facing = ["yaw": .double(yaw + 90)]
+                }
+            }
             if let mark = geometry?.marks.first(where: { $0.id == values[0] && SceneLayoutBlocking.at($0.position) == placement }),
                physicalPose.id == "pose.lean_counter" || face == "camera" || face.hasPrefix("spot:") {
                 facing = ["yaw": .double(mark.yaw)]
