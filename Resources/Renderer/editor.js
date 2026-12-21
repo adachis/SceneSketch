@@ -11,6 +11,7 @@ import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
   attachPropToHand,
+  storyboardGrip,
   collectBones,
   getBone,
   getEyeCenterWorld,
@@ -842,6 +843,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         look: member.look || {},
         pose: member.pose || 'pose.stand_neutral',
         hold: member.hold || {},
+        readableCast: sceneJson.camera?.readable_cast === true,
       });
       const existing = castCache.get(member.id);
       const { position, yaw: spotYaw, seatY } = resolveAtPlacement(member.at, setSpec, warnings);
@@ -943,14 +945,15 @@ export async function mountEditor(store, container, initialScene, options = {}) 
                 obj.receiveShadow = false;
               }
             });
-            attachPropToHand(heldObj, propSpec, bones, handKey, { charRoot, usedBinocIK });
+            const grip = storyboardGrip(handKey, poseEntry.id, propSpec.id, sceneJson.camera?.readable_cast);
+            attachPropToHand(heldObj, propSpec, bones, grip, { charRoot, usedBinocIK });
             applyPencilToonAndOutlines(heldObj, {
               outlineThickness: 0.0026,
               outlineColor: 0x1e1b18,
               saturation: 0.55,
               lift: 0.08,
             });
-            heldProps.push({ propObj: heldObj, propSpec, handKey });
+            heldProps.push({ propObj: heldObj, propSpec, handKey: grip });
           } catch (err) {
             if (isCancelled()) {
               disposeObjectMaterials(charRoot);

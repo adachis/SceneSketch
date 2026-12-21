@@ -553,6 +553,11 @@ export function getPalmWorldPos(bones, side) {
   return p;
 }
 
+// Reading poses bring both hands forward. Hold the page below the face between them.
+export function storyboardGrip(handKey, poseId, propId, readableCast) {
+  return readableCast && /_read$/.test(poseId) && /^prop\.(?:book|journal)/.test(propId) ? 'both' : handKey;
+}
+
 /**
  * Attach a held prop using the props manifest `grip` convention and eye-height
  * binocular alignment when applicable.

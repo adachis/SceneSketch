@@ -9,6 +9,7 @@ import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
   attachPropToHand,
+  storyboardGrip,
   collectBones,
   getBone,
   getEyeCenterWorld,
@@ -525,7 +526,8 @@ export async function render(sceneInput, options = {}) {
             obj.receiveShadow = false;
           }
         });
-        attachPropToHand(heldObj, propSpec, entry.bones, handKey, {
+        const grip = storyboardGrip(handKey, entry.poseEntry.id, propSpec.id, camSpec.readable_cast);
+        attachPropToHand(heldObj, propSpec, entry.bones, grip, {
           charRoot: entry.charRoot,
           usedBinocIK,
         });

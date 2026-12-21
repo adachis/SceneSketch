@@ -182,7 +182,7 @@ function buildSubjectSamplePoints(entry, camera) {
   return { headPoints, torsoPoints };
 }
 
-function evaluateOccluders(camera, castList, candidates, setSpec, target, sampleEyes = false) {
+function evaluateOccluders(camera, castList, candidates, setSpec, target, heldMeshes = []) {
   camera.updateMatrixWorld(true);
   const projScreenMatrix = new THREE.Matrix4().multiplyMatrices(
     camera.projectionMatrix,
@@ -223,21 +223,12 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target, sample
       }
 
       const { headPoints, torsoPoints } = buildSubjectSamplePoints(entry, camera);
-      if (sampleEyes && entry.headWorld) {
-        // Include held geometry in the head rays without making it eligible for hiding.
-        entry.charRoot?.traverse((node) => {
-          if (node.name.startsWith('held_') && node.userData.pickInfo?.kind === 'prop') {
-            const { meshes } = collectMeshesAndBox(node);
-            activeMeshes.push(...meshes);
-          }
-        });
-      }
       const headHitsByCand = new Map();
       const torsoHitsByCand = new Map();
       let headBlockedAny = 0;
       let torsoBlockedAny = 0;
 
-      const castRayBatch = (points, hitsMap) => {
+      const castRayBatch = (points, hitsMap, meshes) => {
         let blockedAny = 0;
         for (const pt of points) {
           const dir = pt.clone().sub(camera.position);
@@ -247,7 +238,7 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target, sample
           raycaster.set(camera.position, dir);
           raycaster.near = 0.02;
           raycaster.far = dist - 0.079;
-          const hits = raycaster.intersectObjects(activeMeshes, false)
+          const hits = raycaster.intersectObjects(meshes, false)
             .filter((h) => gridPos(h.distance) >= gridPos(0.02) && gridPos(h.distance) <= gridPos(dist - 0.08));
           if (hits.length > 0) {
             blockedAny++;
@@ -264,8 +255,9 @@ function evaluateOccluders(camera, castList, candidates, setSpec, target, sample
         return blockedAny;
       };
 
-      headBlockedAny = castRayBatch(headPoints, headHitsByCand);
-      torsoBlockedAny = castRayBatch(torsoPoints, torsoHitsByCand);
+      const headMeshes = heldMeshes.length ? activeMeshes.concat(heldMeshes) : activeMeshes;
+      headBlockedAny = castRayBatch(headPoints, headHitsByCand, headMeshes);
+      torsoBlockedAny = castRayBatch(torsoPoints, torsoHitsByCand, activeMeshes);
 
       for (const [cid, cnt] of headHitsByCand.entries()) {
         if (gridScore(cnt / headPoints.length) > gridScore(0.15)) flagged.add(cid);
@@ -411,6 +403,17 @@ function recoverActionVisibility({
     !String(camSpec.look_at).endsWith('.hands');
   const headShot = readable && faceFraming && primary?.headWorld && primary?.hipsWorld;
   const angled = readable && ['low', 'high'].includes(camSpec.from?.height);
+  const clearSightlines = readable && (shot === 'medium' || foreground != null || headShot);
+  const heldMeshes = [];
+  if (clearSightlines) {
+    for (const entry of castList) {
+      entry.charRoot?.traverse((node) => {
+        if (node.name.startsWith('held_') && (node.userData.pickInfo?.kind === 'prop' || node.userData.pickInfo?.heldPropId)) {
+          heldMeshes.push(...collectMeshesAndBox(node).meshes);
+        }
+      });
+    }
+  }
   const requiredCast = headShot ? [primary] : castList;
   if (headShot) {
     initial.target = primary.headWorld.clone().lerp(primary.hipsWorld, 0.15);
@@ -466,18 +469,22 @@ function recoverActionVisibility({
     camera.updateMatrixWorld(true);
     for (const item of candidates) item.node.visible = true;
     const hiddenWalls = hideOccludingWalls(camera, castList, walls);
-    const evaluated = evaluateOccluders(camera, castList, candidates, setSpec, candidate.target, !!headShot);
+    const evaluated = evaluateOccluders(camera, castList, candidates, setSpec, candidate.target, heldMeshes);
     const hiddenObjects = applyHidden(evaluated.flagged);
     const subjectCoverage = measurePostHideCoverage(camera, castList, candidates, walls);
-    const faceBlocked = headShot ? evaluated.coverageBySubject.get(primary.id)?.headBlocked ?? 0 : 0;
-    return { hiddenWalls, hiddenObjects, subjectCoverage, target: candidate.target, faceBlocked };
+    const obstruction = clearSightlines ? Math.max(0, ...requiredCast.map((entry) => {
+      const coverage = evaluated.coverageBySubject.get(entry.id);
+      if (!coverage?.inFront) return 0;
+      return Math.max(coverage.headBlocked, headShot ? 0 : coverage.torsoBlocked * 0.6);
+    })) : 0;
+    return { hiddenWalls, hiddenObjects, subjectCoverage, target: candidate.target, obstruction };
   }
 
   let best = initial;
   let result = apply(initial);
   let seen = visible(result.subjectCoverage);
-  const clear = (trial) => seen.length === requiredCast.length && trial.faceBlocked <= 0.15;
-  const scoreView = (trial) => seen.length + (seen.includes(primary) ? 0.5 : 0) - trial.faceBlocked * 0.4;
+  const clear = (trial) => seen.length === requiredCast.length && trial.obstruction <= 0.15;
+  const scoreView = (trial) => seen.length + (seen.includes(primary) ? 0.5 : 0) - trial.obstruction * 0.4;
   if (clear(result)) return result;
   let bestScore = scoreView(result);
   const isCar = setSpec?.id === 'set.car_interior';
@@ -488,7 +495,8 @@ function recoverActionVisibility({
 
   const room = setSpec?.interior || isCar ? setSpec : { ...setSpec, interior: true };
   const angles = [0, 25, -25, 50, -50, 78, -78, 105, -105, 145, -145, 180];
-  const aimChoices = tight ? [target, target.clone().lerp(groupAim, 0.25)]
+  const keepShotSize = tight || foreground != null;
+  const aimChoices = keepShotSize ? [target, target.clone().lerp(groupAim, 0.25)]
     : [target, groupAim.clone().add(new THREE.Vector3(0, -0.16, 0))];
   const distances = isCar ? [1.0, 1.5] : [1.0, 1.35, 1.75];
   const heights = angled ? [0] : headShot ? [0, 0.25, 0.5, -0.2]
@@ -512,7 +520,7 @@ function recoverActionVisibility({
         if (!opening) position = clampInsideRoom(position, room, isCar ? 0.13 : foreground ? 0.08 : 0.22, isCar);
         if (!validPosition(position)) continue;
         for (const aim of aimChoices) {
-          const fov = tight ? initial.fov : Math.max(initial.fov, isCar ? 72 : 63);
+          const fov = keepShotSize ? initial.fov : Math.max(initial.fov, isCar ? 72 : 63);
           const candidate = { position, target: aim, fov };
           const key = [...position.toArray(), ...aim.toArray()].map(gridPos).join(',');
           if (trialKeys.has(key)) continue;
