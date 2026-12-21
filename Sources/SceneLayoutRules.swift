@@ -86,8 +86,25 @@ enum SceneLayoutRules {
         let naturalExterior = matches(#"\b(?:at|on|along|from|by|down|through)\s+(?:[\p{L}-]+\s+){0,5}(?:dock|pier|beach|riverbank|lakeshore|shoreline|creek|clearing)\b"#, text)
         let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel)\b"#, text)
         let waitingArea = matches(#"\bwaiting (?:room|area|lounge)\b"#, text)
+        let placeTerms: [(String, String)] = [
+            (#"\b(?:hallways?|halls?|lockers?|corridors?|lobb(?:y|ies))\b"#, "corridor"),
+            (#"\b(?:porch|stoop|front steps|back steps)\b"#, "porch"),
+            (#"\b(?:streets?|sidewalks?|storefronts?|crosswalks?)\b"#, "street"),
+            (#"\b(?:park|wooded path|forest path|trail)\b"#, "trail"),
+        ]
+        let places = placeTerms.filter { matches($0.0, text) }.map(\.1)
+        let furniture = DescriptionBlocking.furnitureMention(in: text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
             var score: Float = namedRooms.contains(set.id) ? 6 : 0
+            let spots = set.spots ?? []
+            let setting = vocabulary([set.id, set.name, set.description ?? ""]
+                .joined(separator: " ") + " " + (set.tags ?? []).joined(separator: " "))
+            let marks = vocabulary(spots.map(\.id).joined(separator: " "))
+            for place in places {
+                if setting.contains(place) { score += 4.5 }
+                else if marks.contains(place) { score += 3.5 }
+            }
+            if let furniture, (setting.contains(furniture) || marks.contains(furniture)) { score += 2.5 }
             if needsBed && (set.spots ?? []).contains(where: { $0.kind == "bed" }) { score += 4 }
             if naturalExterior && set.interior == false {
                 score += (set.tags ?? []).contains("wilderness") ? 5 : 2
@@ -169,7 +186,18 @@ enum SceneLayoutRules {
             if viewpoints.contains(where: { matches($0, text) }) {
                 return .init(size: .pov, anchor: index, target: nil, explicit: true)
             }
-            if matches(#"\b(?:over|behind|past)\s+(?:the\s+)?"# + name + #"['’]s shoulder\b"#, text) {
+            let shoulder = #"\b(?:over|behind|past)\s+(?:the\s+)?"# + name + #"['’]s shoulder\b"#
+            if let cue = text.range(of: shoulder, options: .regularExpression) {
+                let tail = text[cue.upperBound...]
+                let target = patterns.indices.compactMap { candidate -> (Int, String.Index)? in
+                    guard candidate != index, let mention = tail.range(of: patterns[candidate],
+                            options: .regularExpression) else { return nil }
+                    return (candidate, mention.lowerBound)
+                }.min { $0.1 < $1.1 }?.0
+                return .init(size: .shoulder, anchor: index, target: target, explicit: true)
+            }
+            if matches(#"\bover[- ]the[- ]shoulder\b"#, text),
+               matches(#"\bfrom behind\s+(?:the\s+)?"# + name, text) {
                 return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
             }
         }
@@ -204,11 +232,20 @@ enum SceneLayoutRules {
         return nil
     }
 
+    static let towardViewer = #"\b(?:toward(?:s)?|at|straight at|coming at) (?:us|the (?:viewer|lens|camera))\b"#
+    static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
+
+    static func cameraHeight(in action: String) -> String? {
+        if matches(#"\b(?:low[- ]angle|from below|from ground level|looking up at)\b"#, action) { return "low" }
+        if matches(#"\b(?:high[- ]angle|from above|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
+        return nil
+    }
+
     static func shotSize(in action: String) -> CameraShot? {
         let sizes: [(String, CameraShot)] = [
             (#"\b(?:extreme|tight) close[- ]up\b"#, .extremeClose),
             (#"\bmedium close[- ]up\b"#, .mediumClose),
-            (#"\bclose[- ]up\b"#, .close),
+            (#"\b(?:close[- ]up|close on)\b"#, .close),
             (#"\b(?:extreme|very) wide (?:shot|view|angle)\b"#, .extremeWide),
             (#"\bwide (?:shot|view|angle)\b"#, .wide),
             (#"\bmedium (?:shot|view|angle)\b"#, .medium),
@@ -355,6 +392,11 @@ enum SceneLayoutRules {
                 return left.range.lowerBound < right.range.lowerBound
             }
         }
+        let groupBases = Set(names.compactMap { name -> String? in
+            let lower = name.lowercased()
+            guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return nil }
+            return String(lower[..<suffix.lowerBound])
+        })
         for clause in clauses {
             let found = mentions(in: clause)
             if matches(#"^\s*(?:his|her|their) (?:eyes?|gaze)\b"#, clause), !active.isEmpty {
@@ -385,11 +427,16 @@ enum SceneLayoutRules {
             }
             let grouped = names.indices.filter { index in
                 let lower = names[index].lowercased()
-                guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return false }
-                let base = NSRegularExpression.escapedPattern(for: String(lower[..<suffix.lowerBound]))
-                return matches(#"\b(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base + #"s?\b"#, main)
+                    .replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression)
+                guard groupBases.contains(lower) else { return false }
+                let base = NSRegularExpression.escapedPattern(for: lower)
+                if !descriptionDriven && !names[index].contains(" #") { return false }
+                if !descriptionDriven { return matches(#"\b(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base + #"s?\b"#, main) }
+                return matches(#"\b(?:(?:two|three|four|several|both|all) (?:[\w-]+ )?"# + base +
+                               #"s?|"# + base + #"s?)\b"#, main)
             }
-            if !grouped.isEmpty {
+            let groupFirst = !descriptionDriven || grouped.contains(mainNames.first?.index ?? -1)
+            if !grouped.isEmpty && groupFirst {
                 for index in grouped { actions[index].append(main) }
                 active = grouped
             } else if let first = mainNames.first {
@@ -438,6 +485,17 @@ enum SceneLayoutRules {
                 }
             } else if !descriptionDriven || !matches(#"^\s*(?:his|her|their|the|a|an)\s+(?:dog|cat|horse|bird|animal)\b"#, main) {
                 for index in active { actions[index].append(main) }
+            }
+            if descriptionDriven, !groupFirst, !grouped.isEmpty {
+                // A group at a named support belongs to the support clause, not the server's verb.
+                let groupName = names[grouped[0]].lowercased()
+                    .replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression)
+                if let mention = main.range(of: namePattern(groupName, among: []), options: .regularExpression) {
+                    let groupAction = String(main[mention.lowerBound...])
+                    if DescriptionBlocking.furnitureMention(in: groupAction) != nil {
+                        for index in grouped { actions[index].append(groupAction) }
+                    }
+                }
             }
             if let relative, let owner = mainNames.last {
                 actions[owner.index].append(String(clause[relative.upperBound...]))

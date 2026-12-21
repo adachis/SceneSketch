@@ -57,7 +57,9 @@ enum SceneLayoutBlocking {
             switch spot {
             case "couch_1": offsets = [[0, 0, 0], [-0.56, 0, 0], [0.56, 0, 0]]
             case "porch_steps": offsets = [[0, 0, 0.22], [-0.62, 0, 0.22], [0.62, 0, 0.22]]
-            default: return [mark]
+            default:
+                guard set.id == "set.bar", ["table_1", "table_2", "booth_1"].contains(spot) else { return [mark] }
+                offsets = sharedSeatOffsets(spot: spot)
             }
         } else { return [mark] }
         return offsets.map { offset in
@@ -66,6 +68,19 @@ enum SceneLayoutBlocking {
             if spot == "porch_steps" { placement["support_y"] = .double(0.12) }
             return .object(placement)
         }
+    }
+
+    private static func sharedSeatOffsets(spot: String) -> [[Double]] {
+        // The bar marks record one chair per table. The set mesh contains a second one across from it.
+        let opposite = spot == "booth_1" ? 1.08 : 1.54
+        return [[0, 0, 0], [0, 0, -opposite]]
+    }
+
+    static func seatYaw(at placement: JSONValue, spot: CatalogSpotInfo, in set: CatalogSetInfo) -> Double? {
+        guard let yaw = spot.yaw else { return nil }
+        let opposite = set.id == "set.bar" && ["table_1", "table_2", "booth_1"].contains(spot.id)
+            && (placement["offset"]?.arrayValue?.last?.doubleValue ?? 0) < -1
+        return opposite ? yaw + 180 : yaw
     }
 
     static func destination(in action: String, spots: [CatalogSpotInfo], previous: JSONValue? = nil) -> String? {
@@ -130,6 +145,18 @@ enum SceneLayoutBlocking {
             if !preferred.isEmpty { return preferred + seats.filter { !preferred.contains($0) } }
         }
         return seats
+    }
+
+    static func beside(_ point: SIMD3<Double>, in set: CatalogSetInfo, avoiding supports: [CatalogSpotInfo]) -> [JSONValue] {
+        let obstacles = supports.compactMap { position(.object(["spot": .string($0.id)]), in: supports) }
+        let offsets: [(Double, Double)] = [(0, 0.9), (0, -0.9), (-0.9, 0), (0.9, 0),
+                                          (-0.75, 0.65), (0.75, 0.65), (-0.75, -0.65), (0.75, -0.65)]
+        let width = (set.size?.first ?? 8) / 2 - 0.25
+        let depth = (set.size?.last ?? 8) / 2 - 0.25
+        return offsets.map { point + SIMD3($0.0, 0, $0.1) }.filter { candidate in
+            abs(candidate.x) <= width && abs(candidate.z) <= depth &&
+                obstacles.allSatisfy { hypot($0.x - candidate.x, $0.z - candidate.z) > 0.65 }
+        }.map(at)
     }
 
     static func position(_ placement: JSONValue?, in spots: [CatalogSpotInfo]) -> SIMD3<Double>? {

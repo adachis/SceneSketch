@@ -63,7 +63,7 @@ enum DescriptionCast {
     }
 
     private static let numberedGroup = try! NSRegularExpression(
-        pattern: #"(?i)\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[2-9]|1[0-2])\s+(?:(?:young|little|older|old|elderly|small|tall)\s+){0,2}(?:kids|children|boys|girls|teens|teenagers|adults|women|men|people|guests|workers|guards|soldiers|passengers|students|friends)\b"#
+        pattern: #"(?i)\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[2-9]|1[0-2])\s+(?:(?:young|little|older|old|elderly|small|tall)\s+){0,2}(?:kids|children|boys|girls|teens|teenagers|adults|women|men|people|guests|workers|guards|soldiers|passengers|students|friends|diners|siblings|sisters|brothers|cousins|coworkers)\b|\b(?:a|the) couple(?=\s+(?:at|on|sit|stand|walk|in|by|of (?:diners|friends|guests|people)))"#
     )
 
     static func groupMentions(in action: String) -> [String] {

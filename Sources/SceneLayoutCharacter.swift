@@ -16,7 +16,7 @@ extension SceneLayout {
     func characterChoices(
         action: String, characters: [StoryEntity], codes: [String], set: CatalogSetInfo,
         poses: [CatalogPoseInfo], props: [CatalogPropInfo],
-        priorCast: [String: JSONValue], actorActions: [String]
+        priorCast: [String: JSONValue], actorActions: [String], roles: [DescriptionBlocking.Role]? = nil
     ) async throws -> [SceneLayoutCharacter] {
         let shotText = String(action.prefix(1100))
         let mentions = SceneLayoutRules.propCandidates(in: shotText, catalog: props)
@@ -45,10 +45,14 @@ extension SceneLayout {
         Shot: \(shotText)
         """
         let descriptionNote = descriptionDriven ? """
-        A person using a named instrument must visibly operate it with the appropriate pose, including its intended hand position.  Use a seated pose for sleeping in a seat and a lying pose for sleeping on a bed or couch.  A person looking through an opening should normally face it from close to the opening.  Prefer a readable gesture over a related idle pose.
+        Resolve subject and recipient separately. The person being tucked in lies on the named support. A helper stays beside the recipient while the recipient rises or sits. Put seated diners or companions on the same furniture. Riding a bicycle and walking or running down a route are traveling actions. A person using a named instrument must visibly operate it with the appropriate pose, including its intended hand position.  Use a seated pose for sleeping in a seat and a lying pose for sleeping on a bed or couch.  A person looking through an opening should normally face it from close to the opening.  Prefer a readable gesture over a related idle pose.
         """ : ""
         let lowerAction = action.lowercased()
+        let cameraCue = descriptionDriven ? SceneLayoutRules.cameraCue(in: action, names: characters.map(\.name)) : nil
+        let insideVehicle = spots.contains { $0.id == "driver_seat" }
         let names = characters.map(\.name)
+        let roleHints = roles ?? (descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
+            : names.map { _ in DescriptionBlocking.Role() })
         let namesInAction = names.map { SceneLayoutRules.matches(SceneLayoutRules.namePattern($0, among: names), lowerAction) }
         let collective = SceneLayoutRules.matches(#"\b(?:everyone|everybody|both|all (?:of them|three|four)|they|driver|passenger)\b"#, lowerAction)
         var groups: [LayoutQuestionGroup] = []
@@ -67,6 +71,8 @@ extension SceneLayout {
                 #"\s+(?:leav\w*|go\w*|walk\w*|run\w*|depart\w*|exit\w*)\b[^.!?;]{0,80}"#, options: .regularExpression)
                 .map { String(lowerAction[$0]) } ?? ""
             let activity = localAction.isEmpty ? observedTravel : localAction
+            let role = roleHints[index]
+            let travel = descriptionDriven ? DescriptionBlocking.travelPose(in: activity, insideVehicle: insideVehicle) : nil
             let floor = SceneLayoutBlocking.floorRequested(activity)
             let possiblePoses = descriptionDriven ? poses.filter { pose in
                 SceneLayoutBlocking.supports(pose, at: nil, floor: floor, in: set)
@@ -102,7 +108,12 @@ extension SceneLayout {
             let suggestedMarks = namedMarks.compactMap { id in
                 facingSpots.firstIndex { $0.id == id }.map { facingMarks[$0] }
             }
-            let facingHint = peerGaze ?? possibleAim ?? suggestedMarks.first
+            let shoulderFacing = cameraCue.flatMap { cue -> String? in
+                guard cue.size == .shoulder, cue.explicit else { return nil }
+                if cue.anchor == index { return cue.target.map { codes[$0] } }
+                return cue.target == index || characters.count == 2 ? "camera" : nil
+            }
+            let facingHint = peerGaze ?? possibleAim ?? role.peer.map { codes[$0] } ?? shoulderFacing ?? suggestedMarks.first
             let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
@@ -118,13 +129,16 @@ extension SceneLayout {
             }
             let sleep = descriptionDriven && SceneLayoutRules.matches(#"\b(?:asleep|sleep\w*|snooz\w*|doz\w*|nap\w*)\b"#, activity)
             let seatSleep = sleep && SceneLayoutRules.matches(#"\b(?:seat|chair|stool)\b"#, activity)
-            let favored: LayoutPosture? = if hasInstrumentPose { .standing }
+            let favored: LayoutPosture? = if let posture = role.posture { posture }
+                else if hasInstrumentPose { .standing }
                 else if seatSleep { .sitting }
                 else if sleep && SceneLayoutRules.matches(#"\b(?:bed|couch|bench|sofa)\b"#, activity) { .lying }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:one|both) knees)\b"#, activity) { .kneeling }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:crouch\w*|squats?|squatting|ducks? down)\b"#, activity) { .crouching }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:lies|lay|lying|lie)\b"#, activity) { .lying }
-                else if descriptionDriven && seatCue && !upwardCue { .sitting }
+                else if travel == "pose.sit_drive" { .sitting }
+                else if travel != nil { .standing }
+                else if descriptionDriven && (seatCue || (role.furniture != nil && role.peer == nil)) && !upwardCue { .sitting }
                 else { nil }
             let orderedPostures = postures.sorted {
                 if $0 == favored { return $1 != favored }
@@ -134,7 +148,7 @@ extension SceneLayout {
             let postureOptions = (silent && !descriptionDriven ? previousPose.map { [$0.layoutPosture.rawValue] } : nil)
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
-            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep ? 6 : 3 }
+            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3 }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
                 "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
@@ -185,6 +199,13 @@ extension SceneLayout {
                 let restPose = sleep && stance == .sitting ? ["pose.sit_slumped"] : []
                 for id in instrumentPoses { posePreferences[id] = 8 }
                 for id in restPose { posePreferences[id] = 5 }
+                if let travel { posePreferences[travel] = 5 }
+                if let gesture = role.gesture {
+                    for id in SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
+                                                    action: gesture, limit: 3) {
+                        posePreferences[id, default: 0] += 3
+                    }
+                }
                 if descriptionDriven, let match = ranked.first { posePreferences[match, default: 0] += 1 }
                 let tail = descriptionDriven ? compatible.map(\.id) : compatible.prefix(4).map(\.id)
                 let options = (instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
@@ -215,7 +236,11 @@ extension SceneLayout {
                 let namedView = facingHint.hasPrefix("window:") && SceneLayoutRules.matches(
                     #"\b(?:look\w*|peer\w*|watch\w*|gaz\w*|star\w*)\b"#, activity
                 )
-                facing.preferences[facingHint] = namedView ? 6 : 2
+                facing.preferences[facingHint] = namedView || facingHint == shoulderFacing ? 6 : 2
+            }
+            if descriptionDriven && travel != nil {
+                if SceneLayoutRules.matches(SceneLayoutRules.towardViewer, activity) { facing.preferences["camera"] = 7 }
+                if SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, activity) { facing.preferences["away_from_camera"] = 7 }
             }
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
@@ -261,6 +286,7 @@ extension SceneLayout {
                 "passing": "moves ahead of another person or leads them in the same direction",
                 "fleeing": "runs away from danger or pursuit",
             ]
+            if travel != nil && travel != "pose.sit_drive" { movement.preferences["approaching"] = 2 }
             let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
                 follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""
             groups.append(LayoutQuestionGroup(context: priorContext + motionNote, slots: [movement, posture, held, facing, pose]))

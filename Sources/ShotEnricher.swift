@@ -126,6 +126,7 @@ enum ShotEnricher {
             let instructions = """
             List each person physically present in the described shot. Return a JSON array only, with one entry per distinct person or group.
             Use {"mention":"exact words from the shot","count":1,"appearance":"age, sex, and other physical traits supported by the text"}.
+            Include the performer of the main action even when only an occupation or a descriptive role identifies them. If camera wording starts the sentence, still list the people appearing in the frame.
             Use just the name for a named person. For unnamed people, copy their role or noun phrase. Resolve repeated mentions and pronouns to the same person. A lone acting pronoun can identify an unnamed person.
             Include the observer in an over-the-shoulder shot and the person whose eyes define a POV, even when the observer has no other action. Exclude people only named as owners, offscreen voices, and people only discussed. Objects, animals, and places are not people.
             Resolve sex separately for each person. A possessive pronoun describes the owner, not the person or thing owned. Use male or female when supported by the person's pronouns, kinship role, or a clearly gendered name. Don't guess from occupations. Parentheticals and age adjectives describe the person they modify. A teenage person is 13–19. Retain relevant age wording and visible traits, and leave unknown traits blank.
@@ -137,7 +138,7 @@ enum ShotEnricher {
             )
             let groupHint = groupMentions.isEmpty ? "" :
                 "\nPossible group mentions: " + groupMentions.joined(separator: ", ") +
-                ". For a visible group with a stated number, copy the entire group phrase and use that number for count."
+                ". For a visible group with a stated number, copy the entire group phrase and use that number for count. A couple of people has count 2."
             let observers = DescriptionCast.viewpointMentions(in: shot)
             let viewpointHint = observers.isEmpty ? "" : "\nCamera viewpoint cast: " + observers.joined(separator: ", ")
             let request = shot + groupHint + viewpointHint
