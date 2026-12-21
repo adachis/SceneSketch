@@ -112,9 +112,13 @@ extension SceneLayout {
             let peers = codes.indices.filter { $0 != index }
             let gaze = #"\b(?:looks?|looked|glanc\w*|turns?|stares?|gazes?|faces?|watches|peers?) (?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
             let peerGaze = peers.compactMap { peer -> (String, String.Index)? in
-                let pattern = gaze + SceneLayoutRules.namePattern(names[peer], among: names) + #"(?!['’]s)"#
+                let relationIsExplicit = descriptionDriven && LayoutRelation.match(
+                    in: activity, toward: SceneLayoutRules.namePattern(names[peer], among: names)
+                ) == .facing
+                let pattern = gaze + (descriptionDriven ? #"(?:(?:the|a|an|his|her|their)\s+)?"# : "")
+                    + SceneLayoutRules.namePattern(names[peer], among: names) + #"(?!['’]s)"#
                 return activity.range(of: pattern, options: [.regularExpression, .backwards])
-                    .map { (codes[peer], $0.lowerBound) }
+                    .map { (codes[peer], $0.lowerBound) } ?? (relationIsExplicit ? (codes[peer], activity.startIndex) : nil)
             }.max { $0.1 < $1.1 }?.0
             let possibleAim = facingSpots.enumerated().first { _, spot in
                 let mark = spot.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)
@@ -305,7 +309,8 @@ extension SceneLayout {
                 let namedView = facingHint.hasPrefix("window:") && SceneLayoutRules.matches(
                     #"\b(?:look\w*|peer\w*|watch\w*|gaz\w*|star\w*)\b"#, activity
                 )
-                facing.preferences[facingHint] = namedView || facingHint == shoulderFacing ? 6 : 2
+                facing.preferences[facingHint] = namedView || facingHint == shoulderFacing ||
+                    (descriptionDriven && facingHint == peerGaze) ? 6 : 2
             }
             if descriptionDriven && names.count == 1 && SceneLayoutRules.cameraHeight(in: lowerAction) != nil,
                peerGaze == nil && possibleAim == nil {

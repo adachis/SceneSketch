@@ -85,7 +85,7 @@ struct LayoutGeometry: Equatable, Sendable {
         let road = exterior.filter { $0.0.hasPrefix("road_") }.map(\.1).reduce(nil as LayoutBounds?) { extent, segment in
             extent.map { $0.union(segment) } ?? segment
         }
-        let walls = wallNodes.map(\.1)
+        let walls = scene.collisionBounds(in: "walls")
         let features: [Feature] = furniture.map { node, bounds in
             let label = featureName(node)
             let matching = spots.filter { spot in
@@ -203,7 +203,7 @@ struct LayoutGeometry: Equatable, Sendable {
         case "stove": words = "stove|oven|range"
         case "desk": words = "desk|workstation"
         case "reception counter": words = "reception (?:counter|desk)|counter"
-        case "bar counter": words = "bar counter|counter|bar"
+        case "bar counter": words = #"bar counter|counter|bar(?!\s+(?:table|stool|chair|booth)\b)"#
         case "porch steps": words = "porch|steps|stairs"
         case "boulder overlook": words = "boulder|rock"
         case "storefront": words = "storefront|store front|shop front"
@@ -332,36 +332,45 @@ private struct LayoutGLTF: Decodable {
     func bounds(in groupName: String) -> [(String, LayoutBounds)] {
         guard let group = nodes.first(where: { $0.name == groupName }) else { return [] }
         return (group.children ?? []).compactMap { index in
-            guard nodes.indices.contains(index), let name = nodes[index].name,
-                  let bounds = bounds(of: index, parent: group.transform, depth: 0) else { return nil }
+            guard nodes.indices.contains(index), let name = nodes[index].name else { return nil }
+            let pieces = parts(of: index, parent: group.transform, depth: 0)
+            guard let first = pieces.first else { return nil }
+            let bounds = pieces.dropFirst().reduce(first) { $0.union($1) }
             return (name, bounds)
         }
     }
 
-    private func bounds(of index: Int, parent: simd_double4x4, depth: Int) -> LayoutBounds? {
-        guard nodes.indices.contains(index), depth < 64 else { return nil }
+    func collisionBounds(in groupName: String) -> [LayoutBounds] {
+        guard let group = nodes.first(where: { $0.name == groupName }) else { return [] }
+        return (group.children ?? []).flatMap { parts(of: $0, parent: group.transform, depth: 0) }
+    }
+
+    private func parts(of index: Int, parent: simd_double4x4, depth: Int) -> [LayoutBounds] {
+        guard nodes.indices.contains(index), depth < 64 else { return [] }
         let node = nodes[index]
         let transform = parent * node.transform
-        var result: LayoutBounds?
-        func include(_ box: LayoutBounds) { result = result.map { $0.union(box) } ?? box }
+        var result: [LayoutBounds] = []
         if let index = node.mesh, meshes.indices.contains(index) {
             for primitive in meshes[index].primitives {
                 guard let position = primitive.attributes["POSITION"], accessors.indices.contains(position),
                       let min = LayoutGeometry.vector(accessors[position].min),
                       let max = LayoutGeometry.vector(accessors[position].max) else { continue }
+                var bounds = LayoutBounds(min: SIMD3(repeating: .infinity), max: SIMD3(repeating: -.infinity))
                 for x in [min.x, max.x] {
                     for y in [min.y, max.y] {
                         for z in [min.z, max.z] {
                             let world = transform * SIMD4(x, y, z, 1)
                             let corner = SIMD3(world.x, world.y, world.z)
-                            include(LayoutBounds(min: corner, max: corner))
+                            bounds.min = simd_min(bounds.min, corner)
+                            bounds.max = simd_max(bounds.max, corner)
                         }
                     }
                 }
+                result.append(bounds)
             }
         }
         for child in node.children ?? [] {
-            if let box = bounds(of: child, parent: transform, depth: depth + 1) { include(box) }
+            result += parts(of: child, parent: transform, depth: depth + 1)
         }
         return result
     }
@@ -381,6 +390,7 @@ enum LayoutRelation: String, CaseIterable {
     }
 
     static func match(in text: String, toward peer: String) -> Self? {
+        let reference = #"(?:(?:the|a|an|his|her|their|this|that)\s+)?(?:(?:seated|standing|kneeling|reclining)\s+)?"# + peer
         let prefixes: [(Self, String)] = [
             (.across, #"\b(?:across from|opposite)\s+"#),
             (.beside, #"\b(?:beside|next to|near|alongside|side by side with|close to|(?:arm|hand|hands) (?:on|around))\s+"#),
@@ -389,10 +399,10 @@ enum LayoutRelation: String, CaseIterable {
             (.facing, #"\b(?:fac(?:e|es|ing)|turned toward)\s+"#),
         ]
         let direct = prefixes.first {
-            SceneLayoutRules.matches($0.1 + #"(?:the\s+)?"# + peer + #"(?!['’]s)"#, text.lowercased())
+            SceneLayoutRules.matches($0.1 + reference + #"(?!['’]s)"#, text.lowercased())
         }?.0
         return direct ?? (SceneLayoutRules.matches(
-            #"\b(?:arm|hand|hands) (?:on|around) (?:the\s+)?"# + peer + #"(?:['’]s\b|\s+(?:shoulder|waist|back|arm)\b)"#,
+            #"\b(?:arm|hand|hands) (?:on|around) "# + reference + #"(?:['’]s\b|\s+(?:shoulder|waist|back|arm)\b)"#,
             text.lowercased()
         ) ? .beside : nil)
     }

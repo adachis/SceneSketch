@@ -492,6 +492,7 @@ struct SceneLayout: Sendable {
             let decision = decisions[index]
             let window = decision.facing.hasPrefix("window:") ? String(decision.facing.dropFirst("window:".count)) : nil
             let windowMark = spots.first { $0.id == (window ?? windows.first) && $0.sides?.contains("inside") == true }?.id
+            let mentionsWindow = SceneLayoutRules.matches(#"\b(?:windows?|windscreen|windshield)\b"#, lowerAction)
             let seated = decision.posture == .sitting && decision.pose.id != "pose.sit_floor"
             let bed = spots.first { $0.kind == "bed" }
             let furniture = roles[index].furniture ?? DescriptionBlocking.furnitureMention(in: lowerAction)
@@ -537,7 +538,7 @@ struct SceneLayout: Sendable {
             let specificSpot = (onBed ? bed?.id : nil)
                 ?? vehicleSeat
                 ?? (seated ? SceneLayoutRules.specificSpot(localAction: localAction, in: spots) : nil)
-                ?? (actorOutside || lookingOut[index] || (outsideView && names.count == 1) ? windowMark : nil)
+                ?? (lookingOut[index] || (mentionsWindow && (actorOutside || (outsideView && names.count == 1))) ? windowMark : nil)
             let explicitSeat = seated && SceneLayoutRules.matches(
                 #"\b(?:bench|chair|stool|booth|couch|sofa|bed|mattress|rock|boulder|table|steps|stairs)\b"#, lowerAction)
             let canStay = canKeep && movements[index] == .staying &&
@@ -957,7 +958,17 @@ struct SceneLayout: Sendable {
                 return SceneLayoutBlocking.beside(point, in: set, avoiding: supportMarks)
             }
             guard let spot = spots.first(where: { $0.id == token }) else { return [] }
-            return SceneLayoutBlocking.placements(at: at(spot), for: pose, in: set)
+            let mark = at(spot)
+            let placements = SceneLayoutBlocking.placements(at: mark, for: pose, in: set)
+            guard [.standing, .kneeling, .crouching].contains(pose.layoutPosture),
+                  ["door", "doorway", "window"].contains(spot.kind ?? ""), let geometry,
+                  let point = SceneLayoutBlocking.position(mark, in: spots) else { return placements }
+            let yaw = (spot.inside?.yaw ?? spot.yaw ?? 0) * .pi / 180
+            let forward = SIMD3(-sin(yaw), 0, -cos(yaw))
+            let right = SIMD3(-forward.z, 0, forward.x)
+            let offsets = [right * 0.65, right * -0.65, forward * -0.65,
+                           right * 0.62 - forward * 0.3, right * -0.62 - forward * 0.3]
+            return placements + offsets.map { point + $0 }.filter { geometry.isFree($0) }.map(SceneLayoutBlocking.at)
         }
 
         let preferredOrder = characters.indices.sorted { left, right in

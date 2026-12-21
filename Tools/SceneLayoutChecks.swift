@@ -335,6 +335,13 @@ enum SceneLayoutChecks {
 
     static func unit() async throws {
         let catalog = Scene3DCatalogStore.shared.current()
+        let group = SceneLayoutRules.actorActions(
+            ["students", "students #2", "teacher"],
+            in: "Two students wait by the entrance, watching their teacher seated in a chair.",
+            descriptionDriven: true
+        )
+        try expect(group[0].contains("wait") && !group[1].contains("seated") && group[2].contains("seated"),
+                   "A second action stays with the named performer when the main subject is a group")
         if let bedroom = catalog.set(for: "set.bedroom_small"), let geometry = bedroom.geometry {
             let bedMarks = geometry.marks.filter { $0.feature == "bed" }
             try expect(!bedMarks.isEmpty && bedMarks.allSatisfy { geometry.isFree($0.position) },
