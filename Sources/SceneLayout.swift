@@ -859,7 +859,9 @@ struct SceneLayout: Sendable {
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
         let namedEyes = cue?.size == .pov ? cue?.anchor : nil
         if descriptionDriven, let anchor = namedShoulder, cue?.explicit == true, let geometry,
-           let target = cue?.target ?? characters.indices.first(where: { $0 != anchor }) {
+           let target = cue?.target ?? characters.indices.first(where: { $0 != anchor }),
+           SceneLayoutRules.matches(#"\b(?:doors?|doorways?|thresholds?|windows?|entrances?)\b"#,
+                                    motionActions[target]) {
             jointRelations.append(.init(actor: anchor, peer: target, kind: .facing, viewpointRoom: geometry))
         }
         let pronounViewer: Int? = {
@@ -1224,6 +1226,23 @@ struct SceneLayout: Sendable {
                             }
                     }
                 }
+                let observerMarks = jointRelations.filter { $0.actor == index && $0.viewpointRoom != nil }
+                    .flatMap { relation in
+                        let groundPose = decisions[index].pose
+                        let floor = SceneLayoutBlocking.floorRequested(motionActions[index])
+                        guard SceneLayoutBlocking.supports(groundPose, at: nil, floor: floor, in: set) else {
+                            return [SceneLayoutJointStaging.Mark]()
+                        }
+                        return base[relation.peer].prefix(3).flatMap { target in
+                            [0.95, 1.4].flatMap { distance in
+                                [SIMD3(-distance, 0, 0), SIMD3(distance, 0, 0),
+                                 SIMD3(0, 0, -distance), SIMD3(0, 0, distance)].compactMap {
+                                    let point = SIMD3(target.point.x, 0, target.point.z) + $0
+                                    return candidate(SceneLayoutBlocking.at(point), token: "observer", index: index, score: 4)
+                                }
+                            }
+                        }
+                    }
                 let floorAlternatives: [SceneLayoutJointStaging.Mark]
                 if set.interior == false, decisions[index].posture == .sitting,
                    !SceneLayoutRules.matches(#"\b(?:bed|mattress|boulder|rock|bench|chair|seat|steps|stair|couch|sofa|stool|table)\b"#,
@@ -1240,7 +1259,7 @@ struct SceneLayout: Sendable {
                     }
                 } else { floorAlternatives = [] }
                 var unique: [JSONValue] = []
-                return (Array(base[index].prefix(20)) + related + floorAlternatives).filter { value in
+                return (Array(base[index].prefix(20)) + related + observerMarks + floorAlternatives).filter { value in
                     guard !unique.contains(value.placement) else { return false }
                     unique.append(value.placement)
                     return true

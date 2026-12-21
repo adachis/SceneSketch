@@ -112,10 +112,12 @@ export function verifyDescriptionVisibility({
     const feet = new THREE.Vector3(entry.position.x, entry.bounds.min.y + 0.035, entry.position.z);
     return [head, feet];
   });
-  const strides = wholeBodies.filter((entry) => entry.poseEntry?.group === 'locomotion').map((entry) =>
-    ['calf_l', 'calf_r', 'foot_l', 'foot_r'].map((name) => entry.bones?.get(name))
-      .filter(Boolean).map((bone) => ({ entry, point: bone.getWorldPosition(new THREE.Vector3()) }))
-  ).filter((points) => points.length > 0);
+  const strides = new Map(wholeBodies.flatMap((entry) => {
+    if (entry.poseEntry?.group !== 'locomotion') return [];
+    const points = ['calf_l', 'calf_r', 'foot_l', 'foot_r'].map((name) => entry.bones?.get(name))
+      .filter(Boolean).map((bone) => bone.getWorldPosition(new THREE.Vector3()));
+    return points.length ? [[entry.id, points]] : [];
+  }));
   const lowActors = new Map(requiredActors.flatMap((entry) => {
     if (close || !/^pose\.(?:kneel|crouch)/.test(entry.spec?.pose || '')) return [];
     const knees = ['calf_l', 'calf_r'].map((bone) => entry.bones?.get(bone))
@@ -209,6 +211,10 @@ export function verifyDescriptionVisibility({
         const readableKnees = nearSurface.some((point) => inView(point, camera) && !blocked(point, entry.charRoot, entry, false));
         if (!readableKnees) visible *= 0.59;
       }
+      const stride = strides.get(entry.id);
+      if (stride && !stride.some((point) => inView(point, camera) && !blocked(point, entry.charRoot, entry, false))) {
+        visible *= 0.59;
+      }
       const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
       const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
     const supportInFrame = close || floor == null || inView(floor, camera);
@@ -232,11 +238,8 @@ export function verifyDescriptionVisibility({
       const crowding = showEnvironment ? Math.max(0, Math.abs(ys[0] - ys[1]) - 1.3) : 0;
       return sum + 2 * clipping + 1.35 * crowding;
     }, 0) / Math.max(1, bodyLimits.length);
-    const hiddenStride = strides.filter((points) => !points.some(({ entry, point }) =>
-      inView(point, camera) && !blocked(point, entry.charRoot, entry, false))).length;
     return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
-      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + Math.min(0.65, hiddenStride * 0.35),
-      obstructions: new Map(obstructions) };
+      framingPenalty: facePenalty() + motionPenalty + bodyPenalty, obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {
