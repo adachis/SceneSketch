@@ -209,9 +209,13 @@ extension SceneLayout {
                 for id in instrumentPoses { posePreferences[id] = 8 }
                 for id in restPose { posePreferences[id] = 5 }
                 if let travel { posePreferences[travel] = 5 }
+                if passenger {
+                    posePreferences["pose.sit_chair", default: 0] += 8
+                    posePreferences["pose.sit_drive", default: 0] -= 8
+                }
                 if role.posture != nil && localProps.isEmpty {
-                    for costumePose in compatible where costumePose.requiredProp != nil {
-                        posePreferences[costumePose.id, default: 0] -= 3
+                    for propPose in compatible where propPose.requiredProp != nil {
+                        posePreferences[propPose.id, default: 0] -= 3
                     }
                 }
                 if backgroundForShoulder && !bodyTurn {

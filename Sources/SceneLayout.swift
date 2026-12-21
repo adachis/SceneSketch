@@ -875,20 +875,27 @@ struct SceneLayout: Sendable {
             }
             else if descriptionDriven {
                 locked.remove(key)
-                func candidates(for token: String) -> [JSONValue] {
+                func candidates(for token: String, pose: CatalogPoseInfo) -> [JSONValue] {
                     guard let spot = spots.first(where: { $0.id == token }) else {
-                        return placementCandidates(token, for: decision.pose)
+                        return placementCandidates(token, for: pose)
                     }
                     if spot.sides?.contains("outside") == true &&
                        (outsideViewers.contains(codes[index]) || SceneLayoutRules.matches(actorOutsidePattern, actorActions[index].lowercased())) {
                         return SceneLayoutBlocking.placements(at: .object(["spot": .string(spot.id), "side": .string("outside")]),
-                                                             for: decision.pose, in: set)
+                                                             for: pose, in: set)
                     }
-                    return placementCandidates(token, for: decision.pose)
+                    return placementCandidates(token, for: pose)
                 }
                 let choices = [sharedMarks[index]].compactMap { $0 } + [values[0]] + actorSpots[index]
-                if let match = choices.flatMap(candidates).first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) }) {
+                if let match = choices.flatMap({ candidates(for: $0, pose: decision.pose) })
+                    .first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) }) {
                     placement = match
+                } else if needsSeat, let ordinarySeat = validPoses.first(where: { $0.id == "pose.sit_chair" }),
+                          let freeSeat = preferred.filter({ SceneLayoutBlocking.supports(ordinarySeat, at: $0, floor: false, in: set) })
+                            .flatMap({ candidates(for: $0.id, pose: ordinarySeat) })
+                            .first(where: { isFree($0) && supportIsFree($0, for: .sitting) }) {
+                    physicalPose = ordinarySeat
+                    placement = freeSeat
                 } else {
                     let floor = SceneLayoutBlocking.floorRequested(actorActions[index])
                     if !SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor, in: set),
@@ -973,8 +980,16 @@ struct SceneLayout: Sendable {
             if departure, !locked.contains(key) { member["leaving_from"] = .string(peer ?? "set") }
             else if let peer, !departure { member[String(relation[0])] = .string(peer) }
             if let prop = decision.prop {
-                member["hold"] = .object([prop.holdable == "two_hands" ? "both" : "right": .string(prop.id)])
-                held.insert(prop.id)
+                let fromUnavailablePose = descriptionDriven && physicalPose.id != decision.pose.id &&
+                    decision.pose.requiredProp.flatMap {
+                        SceneLayoutRules.requiredProp($0, catalog: validProps, preferred: [prop.id])?.id
+                    } == prop.id
+                let namedLocally = fromUnavailablePose && SceneLayoutRules.propCandidates(in: actorActions[index], catalog: validProps)
+                    .contains(where: { $0.id == prop.id })
+                if !fromUnavailablePose || namedLocally {
+                    member["hold"] = .object([prop.holdable == "two_hands" ? "both" : "right": .string(prop.id)])
+                    held.insert(prop.id)
+                }
             }
             positioned[index] = .object(member)
         }
