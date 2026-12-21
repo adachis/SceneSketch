@@ -22,8 +22,15 @@ enum DescriptionBlocking {
         ]
         var roles = names.map { _ in Role() }
         for clause in text.components(separatedBy: CharacterSet(charactersIn: ".!?;\n")) {
+            let bounds = NSRange(clause.startIndex..., in: clause)
+            let mentionRanges = patterns.flatMap { pattern in
+                (try? NSRegularExpression(pattern: pattern))?.matches(in: clause, range: bounds)
+                    .compactMap { Range($0.range, in: clause) } ?? []
+            }
             for (verb, initialPosture, actorPosture, gesture) in verbs {
-                guard let match = clause.range(of: verb, options: .regularExpression) else { continue }
+                let candidates = (try? NSRegularExpression(pattern: verb))?.matches(in: clause, range: bounds) ?? []
+                guard let match = candidates.compactMap({ Range($0.range, in: clause) })
+                    .first(where: { match in !mentionRanges.contains(where: { $0.overlaps(match) }) }) else { continue }
                 let lead = clause[..<match.lowerBound]
                 let tail = String(clause[match.upperBound...])
                 let actor = patterns.indices.compactMap { index in
