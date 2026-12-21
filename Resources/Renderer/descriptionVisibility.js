@@ -100,6 +100,15 @@ export function verifyDescriptionVisibility({
   const requiredObjects = [...requiredFurniture, ...requiredStaticProps, ...measuredProps, ...requiredSetParts];
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const requiredActors = castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const soloTraveler = !close && !constrained && requiredActors.length === 1 && camSpec.from?.front
+    ? requiredActors.find((entry) => entry.poseEntry?.group === 'locomotion' && entry.spec?.facing?.toward === 'camera')
+    : null;
+  const strideFloor = soloTraveler?.bounds && new THREE.Vector3(
+    soloTraveler.position.x, soloTraveler.bounds.min.y + 0.06, soloTraveler.position.z,
+  );
+  const strideHead = strideFloor && new THREE.Vector3(
+    soloTraveler.position.x, soloTraveler.bounds.max.y, soloTraveler.position.z,
+  );
   const blockers = candidates.concat(wallObjects, heldObjects, actorObjects).filter((item) => item.bounds || item.box);
   const ray = new THREE.Raycaster();
   const direction = new THREE.Vector3();
@@ -186,8 +195,10 @@ export function verifyDescriptionVisibility({
     const passing = (item) => item.inFrustum && item.visible >= 0.6;
     const deficit = visibility.reduce((sum, item) => sum +
       (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
+    const motionPenalty = strideFloor && [strideFloor, strideHead].some((point) =>
+      Math.abs(point.clone().project(camera).y) > 0.87) ? 0.27 : 0;
     return { visibility, subjectCoverage, passing: visibility.every(passing), deficit,
-      facePenalty: facePenalty(), obstructions: new Map(obstructions) };
+      framingPenalty: facePenalty() + motionPenalty, obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {
@@ -231,18 +242,19 @@ export function verifyDescriptionVisibility({
     setCamera(position, target, fov);
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
-    const score = evaluation.deficit + evaluation.facePenalty + penalty;
+    const score = evaluation.deficit + evaluation.framingPenalty + penalty;
     if (!best || (evaluation.passing && !best.evaluation.passing) ||
         (evaluation.passing === best.evaluation.passing && score < best.score)) {
       best = { position, target, fov, evaluation, score };
     }
-    return evaluation.passing && evaluation.facePenalty <= 0.035;
+    return evaluation.passing && evaluation.framingPenalty <= 0.035;
   }
 
   const baseline = initialPosition.clone().sub(initialTarget).setY(0);
   if (baseline.lengthSq() < 0.01) baseline.set(0, 0, 1);
   const wide = Math.min(88, initialFov + Math.max(10, initialFov * 0.27));
-  const aim = initialTarget.clone().lerp(groupAim, foreground ? 0.28 : 0.72);
+  const motionAim = strideFloor && framedPoint(soloTraveler).clone().lerp(strideFloor, 0.47);
+  const aim = initialTarget.clone().lerp(motionAim || groupAim, foreground ? 0.28 : 0.72);
   const castCenter = requiredActors.length > 1 && !foreground && !pov
     ? requiredActors.reduce((center, entry) => center.add(
       framedPoint(entry).clone().lerp(entry.chestWorld || framedPoint(entry), 0.28)
@@ -258,6 +270,7 @@ export function verifyDescriptionVisibility({
   const orbitHeights = windowObserver ? [0.3, 0.6, 0.9] : [0.3];
   search: for (const fov of checkOnly ? [] : [initialFov, wide]) {
     if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
+    if (motionAim && tryView(initialPosition, motionAim, fov, 0.06)) break;
     if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
     if (castCenter && tryView(initialPosition, castCenter, fov, 0.085)) break;
     if (pov) continue;
@@ -265,18 +278,19 @@ export function verifyDescriptionVisibility({
       const position = initialPosition.clone().addScaledVector(radial, dolly).addScaledVector(truck, slide);
       position.y = Math.max(0.32, position.y + (angled ? 0 : rise));
       const penalty = 0.09 + position.distanceTo(initialPosition) * 0.14;
-      if (tryView(position, aim, fov, penalty) ||
+      if ((motionAim && tryView(position, motionAim, fov, penalty)) || tryView(position, aim, fov, penalty) ||
           (castCenter && tryView(position, castCenter, fov, penalty + 0.025))) break search;
     }
     if (constrained) continue;
     for (const angle of angles) {
       const position = aim.clone().add(baseline.clone().applyAxisAngle(up, angle * degrees).multiplyScalar(1.12));
       position.y = initialPosition.y;
-      if (tryView(position, aim, fov, 0.22 + Math.abs(angle) * 0.001)) break search;
+      const target = motionAim || aim;
+      if (tryView(position, target, fov, 0.22 + Math.abs(angle) * 0.001)) break search;
       if (angled) continue;
       for (const rise of orbitHeights) {
         const raised = position.clone().setY(initialPosition.y + rise);
-        if (tryView(raised, aim, fov, 0.25 + (rise - 0.3) * 0.1 + Math.abs(angle) * 0.001)) break search;
+        if (tryView(raised, target, fov, 0.25 + (rise - 0.3) * 0.1 + Math.abs(angle) * 0.001)) break search;
       }
     }
   }
