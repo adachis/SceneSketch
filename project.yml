@@ -62,7 +62,7 @@ targets:
         CFBundleDisplayName: SceneSketch
         CFBundleIconFile: AppIcon
         CFBundleShortVersionString: '2.0.0'
-        CFBundleVersion: '13'
+        CFBundleVersion: '15'
         LSMinimumSystemVersion: '15.0'
         NSHighResolutionCapable: true
         CFBundleDocumentTypes:
