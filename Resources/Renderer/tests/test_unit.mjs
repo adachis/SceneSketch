@@ -182,6 +182,23 @@ const { SceneSketchRenderer } = await import('../renderer.js');
 }
 
 {
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  camera.position.set(2.6, 1.5, 0.4);
+  const actor = { id: 'actor', position: new THREE.Vector3(), yaw: 0,
+    spec: { facing: { through: true } }, headWorld: new THREE.Vector3(0, 1.55, 0),
+    hipsWorld: new THREE.Vector3(0, 0.85, 0) };
+  verifyDescriptionVisibility({
+    camera, finalCam: { position: camera.position.clone(), target: actor.headWorld.clone() },
+    camSpec: { shot: 'medium', from: { behind: actor.id } }, castList: [actor], candidates: [],
+    setGroup: new THREE.Group(), walls: new Map(), setSpec: {},
+  });
+  const horizontalDistance = Math.hypot(camera.position.x, camera.position.z);
+  assert.ok(camera.position.z >= horizontalDistance * 0.55, 'the observer camera must stay recognizably behind the cast');
+  console.log('PASS: a window observer retains a rear view during visibility recovery');
+}
+
+{
   const { poseForMember } = await import('../pose.js');
   const walk = { id: 'pose.walk_test', group: 'locomotion' };
   const contact = { left_foot: 'floor' };

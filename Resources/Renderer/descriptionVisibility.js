@@ -205,7 +205,8 @@ export function verifyDescriptionVisibility({
     if (windowObserver) {
       const yaw = (windowObserver.yaw || 0) * degrees;
       const ahead = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-      if (position.clone().sub(windowObserver.position).dot(ahead) > -0.09) return false;
+      const offset = position.clone().sub(windowObserver.position).setY(0);
+      if (offset.dot(ahead) > -Math.max(0.09, offset.length() * 0.55)) return false;
     }
     if (requiredActors.some((entry) => {
       const clearance = close || entry === foreground ? 0.28 : 0.65;
@@ -254,6 +255,7 @@ export function verifyDescriptionVisibility({
     [0.30, 0, 0.58], [0.30, 0.25, 0.58], [0.30, -0.25, 0.58],
   ];
   const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
+  const orbitHeights = windowObserver ? [0.3, 0.6, 0.9] : [0.3];
   search: for (const fov of checkOnly ? [] : [initialFov, wide]) {
     if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
     if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
@@ -272,8 +274,10 @@ export function verifyDescriptionVisibility({
       position.y = initialPosition.y;
       if (tryView(position, aim, fov, 0.22 + Math.abs(angle) * 0.001)) break search;
       if (angled) continue;
-      position.y += 0.3;
-      if (tryView(position, aim, fov, 0.25 + Math.abs(angle) * 0.001)) break search;
+      for (const rise of orbitHeights) {
+        const raised = position.clone().setY(initialPosition.y + rise);
+        if (tryView(raised, aim, fov, 0.25 + (rise - 0.3) * 0.1 + Math.abs(angle) * 0.001)) break search;
+      }
     }
   }
 
