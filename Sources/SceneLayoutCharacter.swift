@@ -207,6 +207,9 @@ extension SceneLayout {
                 if characters.count > 1 && !activity.isEmpty && localProps.isEmpty && !mentions.isEmpty {
                     held.preferences["none", default: 0] += 7
                 }
+                if localProps.isEmpty && instruments.isEmpty && previousProps.isEmpty && !activity.isEmpty {
+                    held.preferences["none"] = max(12, held.preferences["none", default: 0])
+                }
                 for instrument in instruments { held.preferences[instrument] = 6 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,

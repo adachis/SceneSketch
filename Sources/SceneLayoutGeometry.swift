@@ -101,7 +101,8 @@ struct LayoutGeometry: Equatable, Sendable {
         var marks: [Mark] = []
         for feature in features {
             let box = feature.bounds
-            guard box.min.y < 0.25, box.max.y > 0.26,
+            let reachableSurface = feature.spot != nil && box.min.y < 1.25
+            guard (box.min.y < 0.25 || reachableSurface), box.max.y > 0.26,
                   feature.spot != nil || matchesFurniture(feature.label) else { continue }
             let spot = spots.first { $0.id == feature.spot }
             let wall = set.walls?.first { ($0.node ?? $0.id) == feature.node }
@@ -134,12 +135,15 @@ struct LayoutGeometry: Equatable, Sendable {
                 let tangent = SIMD3(-normal.z, 0, normal.x)
                 let reach = abs(tangent.x) * span.x / 2 + abs(tangent.z) * span.z / 2
                 let center = SIMD3(box.center.x, 0, box.center.z)
-                for (index, offset) in [0, -reach * 0.55, reach * 0.55, -reach - 0.20, reach + 0.20].enumerated() {
-                    if index > 0 && reach < 0.48 { continue }
-                    let point = center + normal * (edge + 0.28) + tangent * offset
-                    guard isFree(point, radius: 0.22, limits: limits, features: features, walls: walls) else { continue }
-                    let label = ["service", "customer", "head", "foot"].first { uses.contains($0) } ?? direction
-                    let face = atan2(normal.x, normal.z) * 180 / .pi
+                let offsets = [0, -reach * 0.55, reach * 0.55, -reach - 0.20, reach + 0.20]
+                let label = ["service", "customer", "head", "foot"].first { uses.contains($0) } ?? direction
+                let face = atan2(normal.x, normal.z) * 180 / .pi
+                for (index, offset) in offsets.enumerated() {
+                    if index > 0 && reach < 0.48 { break }
+                    let approach = center + tangent * offset
+                    let point = [0.28, 0.42, 0.64, 0.88].lazy.map { approach + normal * (edge + $0) }
+                        .first { isFree($0, radius: 0.22, limits: limits, features: features, walls: walls) }
+                    guard let point else { continue }
                     marks.append(Mark(id: "side:\(feature.node):\(direction):\(index)", feature: feature.label,
                                       direction: label, uses: uses, position: point, yaw: face))
                     if index == 0 { break }

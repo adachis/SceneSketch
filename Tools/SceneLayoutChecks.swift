@@ -342,6 +342,13 @@ enum SceneLayoutChecks {
         )
         try expect(group[0].contains("wait") && !group[1].contains("seated") && group[2].contains("seated"),
                    "A second action stays with the named performer when the main subject is a group")
+        if let geometry = catalog.set(for: "set.bar")?.geometry {
+            let counterMarks = geometry.marks.filter { $0.feature == "bar counter" }
+            try expect(counterMarks.contains { $0.uses.contains("service") } &&
+                       counterMarks.contains { $0.uses.contains("customer") } &&
+                       counterMarks.allSatisfy { geometry.isFree($0.position) },
+                       "The elevated counter surface has usable marks on both occupied sides of the room")
+        }
         if let bedroom = catalog.set(for: "set.bedroom_small"), let geometry = bedroom.geometry {
             let bedMarks = geometry.marks.filter { $0.feature == "bed" }
             try expect(!bedMarks.isEmpty && bedMarks.allSatisfy { geometry.isFree($0.position) },
