@@ -420,7 +420,7 @@ struct SceneLayout: Sendable {
         let namedProps = descriptionDriven ? SceneLayoutRules.propCandidates(in: action, catalog: validProps).map(\.id) : []
         let geometry = descriptionDriven ? set.geometry : nil
         let namedSurfaces = geometry?.features.filter {
-            ($0.label.contains("table") || $0.label.contains("counter") || $0.label == "desk" || $0.label == "bar") &&
+            ($0.label.contains("table") || $0.label.contains("counter") || ["desk", "bar", "island"].contains($0.label)) &&
                 LayoutGeometry.mentions($0.label, in: lowerAction)
         } ?? []
         let setProps = Set(namedProps.filter { id in
@@ -468,6 +468,7 @@ struct SceneLayout: Sendable {
         var castContext: [String] = []
         var actorSpots: [[String]] = []
         var spatialRelations: [Int: Int] = [:]
+        var jointRelations: [SceneLayoutJointStaging.Relation] = []
         let supportKinds = Set(["seat", "bed", "table", "counter"])
         let supportMarks = spots.filter { supportKinds.contains($0.kind ?? "") || $0.id.contains("desk") }
         func furnitureMarks(_ furniture: String?) -> [CatalogSpotInfo] {
@@ -477,6 +478,16 @@ struct SceneLayout: Sendable {
         let pairedAcross = characters.count == 2 && SceneLayoutRules.matches(
             #"\b(?:(?:across from|opposite) (?:one another|each other)|opposite ends)\b"#, lowerAction
         )
+        let separationCue = #"\b(?:across|over|opposite sides of|other side of)\s+([^.!?;,]{1,55})"#
+        let separationText = lowerAction.range(of: separationCue, options: .regularExpression).map { String(lowerAction[$0]) }
+        let mentionedDividers = namedSurfaces.filter { feature in
+            separationText.map { LayoutGeometry.mentions(feature.label, in: $0) } == true
+        }
+        let impliedDivider = pairedAcross || SceneLayoutRules.matches(
+            #"\b(?:across from|opposite|(?:on |from )?(?:the )?other side|between them)\b"#, lowerAction
+        )
+        let dividers = mentionedDividers.isEmpty && impliedDivider ? namedSurfaces : mentionedDividers
+        let dividingSurfaces = dividers.map(\.bounds)
         let sideBySide = characters.count > 1 && SceneLayoutRules.matches(
             #"\b(?:side by side|walk\w* together|run\w* together|stand\w* together)\b"#, lowerAction
         )
@@ -541,6 +552,17 @@ struct SceneLayout: Sendable {
             let relative = explicitRelations.first ?? relationToPair ?? (giver == index ? nil : roles[index].peer.map {
                 (LayoutRelation.beside, $0)
             })
+            if descriptionDriven {
+                for (relation, peer) in explicitRelations {
+                    jointRelations.append(.init(actor: index, peer: peer, kind: relation,
+                                                surfaces: relation == .across ? dividingSurfaces : []))
+                }
+                if explicitRelations.isEmpty, let (relation, peer) = relative {
+                    jointRelations.append(.init(actor: index, peer: peer, kind: relation,
+                                                surfaces: relation == .across ? dividingSurfaces : [],
+                                                weight: relationToPair == nil ? 0.65 : 1))
+                }
+            }
             let helper: String? = if let (relation, peer) = relative,
                                     grounded || (seated && [.across, .behind, .front].contains(relation)) {
                 "relative:" + relation.rawValue + ":" + codes[peer]
@@ -689,6 +711,10 @@ struct SceneLayout: Sendable {
                 destinationSlot,
                 LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation),
             ]
+        }
+        if characters.count == 2, !dividingSurfaces.isEmpty,
+           !jointRelations.contains(where: { $0.kind == .across }) {
+            jointRelations.append(.init(actor: 0, peer: 1, kind: .across, surfaces: dividingSurfaces))
         }
         for propID in staticCandidates {
             let surfaces = namedSurfaces.map { "surface:" + $0.node }
@@ -971,11 +997,13 @@ struct SceneLayout: Sendable {
             }
             return candidates.lazy.map(SceneLayoutBlocking.at).first(where: usable) ?? origin
         }
-        func placementCandidates(_ token: String, for pose: CatalogPoseInfo) -> [JSONValue] {
+        func placementCandidates(_ token: String, for pose: CatalogPoseInfo,
+                                 relativeTo peers: [Int: JSONValue]? = nil) -> [JSONValue] {
             if token.hasPrefix("relative:") {
                 let pieces = token.split(separator: ":")
                 guard pieces.count == 3, let relation = LayoutRelation(rawValue: String(pieces[1])),
-                      let peer = codes.firstIndex(of: String(pieces[2])), let member = positioned[peer] else { return [] }
+                      let peer = codes.firstIndex(of: String(pieces[2])),
+                      let member = (peers ?? positioned)[peer] else { return [] }
                 if pose.layoutPosture == .sitting, relation == .across, let geometry,
                    let point = SceneLayoutBlocking.position(member["at"], in: spots) {
                     return geometry.oppositeSeats(from: point, pose: pose, activity: lowerAction, in: set)
@@ -1007,6 +1035,99 @@ struct SceneLayout: Sendable {
             let offsets = [right * 0.65, right * -0.65, forward * -0.65,
                            right * 0.62 - forward * 0.3, right * -0.62 - forward * 0.3]
             return placements + offsets.map { point + $0 }.filter { geometry.isFree($0) }.map(SceneLayoutBlocking.at)
+        }
+        func actorCandidates(_ token: String, index: Int,
+                             relativeTo peers: [Int: JSONValue]? = nil) -> [JSONValue] {
+            let pose = decisions[index].pose
+            if let spot = spots.first(where: { $0.id == token }), spot.sides?.contains("outside") == true,
+               outsideViewers.contains(codes[index]) || SceneLayoutRules.matches(actorOutsidePattern, motionActions[index]) {
+                return SceneLayoutBlocking.placements(at: .object(["spot": .string(token), "side": .string("outside")]),
+                                                      for: pose, in: set)
+            }
+            return placementCandidates(token, for: pose, relativeTo: peers)
+        }
+        func markChoices(for index: Int) -> [String] {
+            let selected = all[index * 3]
+            let shared = [sharedMarks[index]].compactMap { $0 }
+            let explicit = selected.hasPrefix("relative:") ? [selected] + shared : shared + [selected]
+            return LayoutSlot("mark", explicit + actorSpots[index]).options
+        }
+        let joint: [Int: SceneLayoutJointStaging.Mark]
+        if descriptionDriven && characters.count > 1 {
+            let relativeTokens = characters.indices.map { index in markChoices(for: index).filter { $0.hasPrefix("relative:") } }
+            let corridorScores = actorActions.map { local in
+                Dictionary(uniqueKeysWithValues: spots.map {
+                    ($0.id, SceneLayoutJointStaging.corridorPreference(for: $0, action: local.lowercased(), in: set))
+                })
+            }
+            func candidate(_ placement: JSONValue, token: String, index: Int, score: Double,
+                           pinned: Bool = false) -> SceneLayoutJointStaging.Mark? {
+                let pose = decisions[index].pose
+                let spot = spots.first { $0.id == placement["spot"]?.stringValue }
+                guard let point = SceneLayoutBlocking.position(placement, in: spots),
+                      pinned || (isFree(placement) && supportIsFree(placement, for: pose.layoutPosture)
+                          && floorIsClear(placement, for: pose)) else { return nil }
+                let markYaw = geometry?.marks.first(where: { $0.id == token })?.yaw
+                let spotYaw = spot.flatMap { SceneLayoutBlocking.seatYaw(at: placement, spot: $0, in: set) }
+                let key = characters[index].id.uuidString.lowercased()
+                let yaw = pinnedByID[key]?["facing"]?["yaw"]?.doubleValue ?? markYaw ?? spotYaw ?? 0
+                return .init(token: token, placement: placement, point: point, yaw: yaw,
+                             support: spot.map { SceneLayoutBlocking.supportKey(for: $0.id, in: set) },
+                             posture: pose.layoutPosture, score: score)
+            }
+            let base = characters.indices.map { index -> [SceneLayoutJointStaging.Mark] in
+                let key = characters[index].id.uuidString.lowercased()
+                if let at = pinnedByID[key]?["at"] {
+                    return [candidate(at, token: "keep", index: index, score: 0, pinned: true)].compactMap { $0 }
+                }
+                let selected = all[index * 3]
+                let pose = decisions[index].pose
+                return markChoices(for: index).enumerated().flatMap { rank, token -> [SceneLayoutJointStaging.Mark] in
+                    let placements: [JSONValue]
+                    if token == "keep" { placements = [priorCast[key]?["at"]].compactMap { $0 } }
+                    else if token == "center" { placements = [] }
+                    else if token.hasPrefix("relative:") { placements = [] }
+                    else { placements = actorCandidates(token, index: index) }
+                    let preference = Double(slots[index * 3].preferences[token, default: 0])
+                    let chosen = token == selected ? (token == "keep" ? 18.0 : 8.0) : 0
+                    let shared = token == sharedMarks[index] ? 10.0 : 0
+                    let corridor = corridorScores[index][token, default: 0]
+                    return placements.enumerated().compactMap { offset, at in
+                        let support = spots.first { $0.id == at["spot"]?.stringValue }
+                        let explicitFloor = SceneLayoutBlocking.floorRequested(motionActions[index])
+                        guard SceneLayoutBlocking.supports(pose, at: support, floor: explicitFloor, in: set) else { return nil }
+                        let rankCost = Double(rank) * 0.15 + Double(offset) * 0.32
+                        return candidate(at, token: token, index: index,
+                                         score: preference + chosen + shared + corridor - rankCost)
+                    }
+                }.sorted { $0.score > $1.score }
+            }
+            let domains = characters.indices.map { index -> [SceneLayoutJointStaging.Mark] in
+                if pinnedIDs.contains(characters[index].id.uuidString.lowercased()) { return base[index] }
+                let related = relativeTokens[index].flatMap { token -> [SceneLayoutJointStaging.Mark] in
+                    guard let peerCode = token.split(separator: ":").last,
+                          let peer = codes.firstIndex(of: String(peerCode)) else { return [] }
+                    return base[peer].prefix(6).flatMap { mark in
+                        let target: JSONValue = .object(["at": mark.placement, "facing": .object(["yaw": .double(mark.yaw)])])
+                        return actorCandidates(token, index: index, relativeTo: [peer: target]).prefix(5).enumerated()
+                            .compactMap { rank, at in
+                                let preference = Double(slots[index * 3].preferences[token, default: 0])
+                                let chosen = token == all[index * 3] ? 5.0 : 0
+                                return candidate(at, token: token, index: index,
+                                                 score: preference + chosen - 5 - Double(rank) * 0.3)
+                            }
+                    }
+                }
+                var unique: [JSONValue] = []
+                return (Array(base[index].prefix(20)) + related).filter { value in
+                    guard !unique.contains(value.placement) else { return false }
+                    unique.append(value.placement)
+                    return true
+                }
+            }
+            joint = SceneLayoutJointStaging.solve(domains, relations: jointRelations) ?? [:]
+        } else {
+            joint = [:]
         }
 
         let preferredOrder = characters.indices.sorted { left, right in
@@ -1048,7 +1169,11 @@ struct SceneLayout: Sendable {
             let chosenSpot = selectedSpot.flatMap { isFree(at($0)) ? $0 : fallback } ?? fallback
             var physicalPose = decision.pose
             let placement: JSONValue
-            if values[0] == "keep", let priorAt = priorCast[key]?["at"],
+            let markToken = joint[index]?.token ?? values[0]
+            if let mark = joint[index] {
+                placement = mark.placement
+                if mark.token != "keep" { locked.remove(key) }
+            } else if values[0] == "keep", let priorAt = priorCast[key]?["at"],
                let priorPoint = SceneLayoutBlocking.position(priorAt, in: spots),
                !descriptionDriven || (isFree(priorAt) && supportIsFree(priorAt, for: physicalPose.layoutPosture) &&
                    floorIsClear(priorAt, for: physicalPose)),
@@ -1138,12 +1263,12 @@ struct SceneLayout: Sendable {
                     facing = ["yaw": .double(yaw + 90)]
                 }
             }
-            if let mark = geometry?.marks.first(where: { $0.id == values[0] && SceneLayoutBlocking.at($0.position) == placement }),
+            if let mark = geometry?.marks.first(where: { $0.id == markToken && SceneLayoutBlocking.at($0.position) == placement }),
                physicalPose.id == "pose.lean_counter" || face == "camera" || face.hasPrefix("spot:") {
                 facing = ["yaw": .double(mark.yaw)]
             }
             if let (relation, peer) = {
-                let parts = values[0].split(separator: ":")
+                let parts = markToken.split(separator: ":")
                 guard parts.count == 3, parts[0] == "relative", let relation = LayoutRelation(rawValue: String(parts[1])),
                       let peer = id(for: String(parts[2])) else { return nil as (LayoutRelation, String)? }
                 return (relation, peer)
@@ -1302,7 +1427,10 @@ struct SceneLayout: Sendable {
                 formationActors.contains(where: { spatialRelations[$0] == index && all[$0 * 3].hasPrefix("relative:") })
                 ? cast[index]["id"]?.stringValue : nil
         }) : []
-        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported).union(keptFormation))
+        let fixedMarks = Set(joint.keys.compactMap { index in
+            movements[index] == .staying || formationActors.contains(index) ? cast[index]["id"]?.stringValue : nil
+        })
+        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported).union(keptFormation).union(fixedMarks))
         if descriptionDriven {
             for index in cast.indices {
                 guard let id = cast[index]["id"]?.stringValue, supported.contains(id),
