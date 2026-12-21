@@ -840,13 +840,16 @@ struct SceneLayout: Sendable {
                 for code in codes { slots[slots.count - 1].preferences["pov:" + code] = 5 }
             }
             if let namedShoulder { slots[slots.count - 1].preferences["over_shoulder:" + codes[namedShoulder]] = 8 }
-            if lookingOut.contains(true), !outsideView { slots[slots.count - 1].preferences["through_window"] = 5 }
+            if lookingOut.contains(true), !outsideView {
+                let namedCameraView = vantages.contains { $0.preference > 0 }
+                slots[slots.count - 1].preferences["through_window"] = namedCameraView || closeFace || towardView ? 5 : 15
+            }
             if outsideView, let best = sideOptions.first { slots[slots.count - 1].preferences[best] = 5 }
             slots[slots.count - 1].labels = [
                 "front": "from in front of the main performer",
                 "behind": "from behind the main performer",
                 "follow_behind": "camera follows the moving subject from behind with their back to us",
-                "through_window": "from inside, showing the performer looking out through the window",
+                "through_window": "behind the performer inside the room, showing their view through the window",
             ]
             for (code, name) in zip(codes, names) {
                 slots[slots.count - 1].labels["over_shoulder:" + code] = "behind \(name), with their shoulder in the foreground"
