@@ -13,12 +13,12 @@ enum DescriptionBlocking {
         let text = action.lowercased()
         let patterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
         let verbs: [(String, LayoutPosture?, LayoutPosture?, String?)] = [
-            (#"\b(?:tuck\w*|settl\w*|put\w*)\b"#, .lying, .standing, "reach"),
-            (#"\b(?:help\w*|assist\w*|pull\w*)\b"#, nil, .standing, "reach"),
-            (#"\b(?:feed\w*|fed)\b"#, .sitting, .standing, "give"),
-            (#"\b(?:lift\w*|pick\w* up|carr\w*|carried)\b"#, .standing, .standing, "hug reach"),
-            (#"\b(?:hug\w*|embrac\w*)\b"#, .standing, .standing, "hug reach"),
-            (#"\b(?:pour\w*|serv\w*|tak\w* orders)\b"#, nil, .standing, "give"),
+            (#"\b(?:tuck(?:s|ed|ing)?|settl(?:e|es|ed|ing)|put(?:s|ting)?)\b"#, .lying, .standing, "reach"),
+            (#"\b(?:help(?:s|ed|ing)?|assist(?:s|ed|ing)?|pull(?:s|ed|ing)?)\b"#, nil, .standing, "reach"),
+            (#"\b(?:feed(?:s|ing)?|fed)\b"#, .sitting, .standing, "give"),
+            (#"\b(?:lift(?:s|ed|ing)?|pick(?:s|ed|ing)? up|carr(?:y|ies|ied|ying))\b"#, .standing, .standing, "hug reach"),
+            (#"\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing))\b"#, .standing, .standing, "hug reach"),
+            (#"\b(?:pour(?:s|ed|ing)?|serv(?:e|es|ed|ing)|(?:tak(?:e|es|ing)|took) orders)\b"#, nil, .standing, "give"),
         ]
         var roles = names.map { _ in Role() }
         for clause in text.components(separatedBy: CharacterSet(charactersIn: ".!?;\n")) {
