@@ -19,6 +19,7 @@ enum DescriptionBlocking {
             (#"\b(?:lift(?:s|ed|ing)?|pick(?:s|ed|ing)? up|carr(?:y|ies|ied|ying))\b"#, .standing, .standing, "hug reach"),
             (#"\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing))\b"#, .standing, .standing, "hug reach"),
             (#"\b(?:pour(?:s|ed|ing)?|serv(?:e|es|ed|ing)|(?:tak(?:e|es|ing)|took) orders)\b"#, nil, .standing, "give"),
+            (#"\b(?:giv(?:e|es|ing)|gave|hand(?:s|ed|ing)|pass(?:es|ed|ing)|slid(?:e|es|ing)?)\b[^.!?]{0,75}\bto\b"#, nil, nil, "give"),
         ]
         var roles = names.map { _ in Role() }
         for clause in text.components(separatedBy: CharacterSet(charactersIn: ".!?;\n")) {

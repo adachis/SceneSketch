@@ -160,6 +160,27 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   console.log('PASS: sightlines intersect wall sections when the camera is inside the wall group bounds');
 }
 
+{
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  const rear = new THREE.Vector3(0, 1.5, 2.6);
+  const cast = [{ id: 'actor', position: new THREE.Vector3(), yaw: 0,
+    headWorld: new THREE.Vector3(0, 1.55, 0), hipsWorld: new THREE.Vector3(0, 0.85, 0) }];
+  const setGroup = new THREE.Group();
+  for (const vantage of [undefined, 'vantage:spot:rear']) {
+    camera.position.copy(rear);
+    const finalCam = { position: rear.clone(), target: new THREE.Vector3(0, 1.35, 0) };
+    const result = verifyDescriptionVisibility({
+      camera, finalCam, camSpec: { shot: 'medium', prefer_visible_faces: true, vantage },
+      castList: cast, candidates: [], setGroup, walls: new Map(), setSpec: {},
+    });
+    assert.ok(result.requiredVisibility[0].visible >= 0.6);
+    if (vantage) assert.deepEqual(camera.position.toArray(), rear.toArray());
+    else assert.ok(camera.position.z < 0.55, 'an unconstrained camera can turn toward a readable profile');
+  }
+  console.log('PASS: readable-face preference preserves named camera vantages');
+}
+
 // --- Fix 6: Pinned camera test (reviewer script + OTS + behind-subject) ---
 {
   const setSpec = {

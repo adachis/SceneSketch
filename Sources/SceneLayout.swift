@@ -476,6 +476,11 @@ struct SceneLayout: Sendable {
         let sideBySide = characters.count > 1 && SceneLayoutRules.matches(
             #"\b(?:side by side|walk\w* together|run\w* together|stand\w* together)\b"#, lowerAction
         )
+        let exchangeOverSurface = characters.count == 2 && SceneLayoutRules.matches(
+            #"\b(?:giv\w*|gave|hand\w*|pass\w*|slid\w*|serv\w*)\b[^.!?]{0,85}\b(?:across|down|over|along) (?:the |a |an )?(?:bar|counter|desk|table)\b"#,
+            lowerAction
+        )
+        let giver = exchangeOverSurface ? roles.firstIndex { $0.gesture == "give" && $0.peer != nil } : nil
         let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
         var formationActors = Set<Int>()
@@ -505,6 +510,8 @@ struct SceneLayout: Sendable {
                 let references = Set(geometry.features.filter { LayoutGeometry.mentions($0.label, in: action) }.map(\.label))
                 sideRequest = references.count == 1 ? lowerAction + " " + (references.first ?? "") : lowerAction
             } else { sideRequest = lowerAction }
+            let travelingAlongFeature = decision.pose.group == "locomotion" &&
+                SceneLayoutRules.matches(#"\b(?:past|along|down|through|across)\b"#, lowerAction)
             let sideMarks = geometry?.sideOptions(for: sideRequest, pose: decision.pose) ?? []
             let explicitRelations = names.indices.filter { $0 != index }.compactMap { peer -> (LayoutRelation, Int)? in
                 let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
@@ -513,13 +520,16 @@ struct SceneLayout: Sendable {
             let sameGroup = travelers.contains(index) ? names.indices[..<index].first {
                 travelers.contains($0) && groupNames[$0] == groupNames[index]
             } : nil
-            let relationToPair: (LayoutRelation, Int)? = if pairedAcross && index == 1 { (.across, 0) }
+            let relationToPair: (LayoutRelation, Int)? = if let giver, roles[giver].peer == index { (.across, giver) }
+                else if pairedAcross && index == 1 { (.across, 0) }
                 else if sideBySide && index > 0 { (.beside, index - 1) }
                 else if index > 0 && names.count == 2 && SceneLayoutRules.matches(#"\b(?:stands?|kneels?|crouches?) nearby\b|\b(?:arm|hands?) (?:on|around) (?:his|her|their) (?:shoulder|waist|back|arm)\b"#, lowerAction) {
                     (.beside, 0)
                 } else if let sameGroup { (.beside, sameGroup) }
                 else { nil }
-            let relative = explicitRelations.first ?? relationToPair ?? roles[index].peer.map { (LayoutRelation.beside, $0) }
+            let relative = explicitRelations.first ?? relationToPair ?? (giver == index ? nil : roles[index].peer.map {
+                (LayoutRelation.beside, $0)
+            })
             let helper: String? = if let (relation, peer) = relative, grounded || (seated && relation == .across) {
                 "relative:" + relation.rawValue + ":" + codes[peer]
             } else { nil }
@@ -622,7 +632,12 @@ struct SceneLayout: Sendable {
                 }
                 for (mark, score) in sideMarks {
                     spotSlot.labels[mark.id] = mark.label
-                    spotSlot.preferences[mark.id] = score
+                    spotSlot.preferences[mark.id] = travelingAlongFeature ? score - 8 : score
+                }
+                if travelingAlongFeature {
+                    for mark in actionMarks where mark.kind == "path" || mark.id.contains("sidewalk") {
+                        spotSlot.preferences[mark.id, default: 0] += 5
+                    }
                 }
                 for mark in nearFurniture {
                     spotSlot.labels[mark] = "standing beside " + Scene3DHelper.humanLabel(String(mark.dropFirst(5)))
@@ -1076,7 +1091,7 @@ struct SceneLayout: Sendable {
             if face.hasPrefix("window:") {
                 let window = String(face.dropFirst("window:".count))
                 face = "spot:" + window
-                through = placement["spot"]?.stringValue == window
+                through = placement["spot"]?.stringValue == window && (!descriptionDriven || lookingOut[index])
                 if through, placement["side"] == .string("outside"),
                    let opening = spots.first(where: { $0.id == window }), let yaw = opening.inside?.yaw {
                     openingYaw = .double(yaw + 180)
@@ -1306,7 +1321,7 @@ struct SceneLayout: Sendable {
             camera["from"] = .object(from)
         }
         if !outsideView, angle == nil, frame.layoutShotSize == nil, requestedSize == .wide || requestedSize == .medium,
-           let index = codes.firstIndex(of: subject), let anchor = id(for: subject),
+           let index = codes.firstIndex(of: subject), !descriptionDriven || lookingOut[index], let anchor = id(for: subject),
            let position = SceneLayoutBlocking.position(cast[index]["at"], in: spots),
            decisions[index].facing.hasPrefix("opening:"),
            let opening = set.openings?.first(where: {
@@ -1322,6 +1337,12 @@ struct SceneLayout: Sendable {
         if descriptionDriven {
             camera["readable_cast"] = .bool(true)
             camera["verify_visibility"] = .bool(true)
+            let requestedRear = followView || lookingOut.contains(true) || SceneLayoutRules.matches(
+                #"\b(?:from (?:directly )?behind|from the rear|seen from behind|backs? to (?:us|the camera))\b"#, lowered
+            )
+            if !requestedRear && [.medium, .mediumClose].contains(requestedSize) {
+                camera["prefer_visible_faces"] = .bool(true)
+            }
             let actorPoints = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
             let namedNodes = geometry?.requiredFurniture(in: lowered, near: actorPoints) ?? []
             camera["required_furniture"] = .array(namedNodes.map(JSONValue.string))

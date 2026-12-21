@@ -57,6 +57,7 @@ export function verifyDescriptionVisibility({
   const exteriorID = camSpec.vantage_opening || camSpec.outside_opening;
   const opening = setSpec.openings?.find((value) => value.id === exteriorID);
   const constrained = Boolean(camSpec.vantage || opening || foreground || pov);
+  const preferFaces = camSpec.prefer_visible_faces && !constrained;
   const angled = ['low', 'high'].includes(camSpec.from?.height);
   const initialPosition = camera.position.clone();
   const initialTarget = finalCam.target.clone();
@@ -137,6 +138,23 @@ export function verifyDescriptionVisibility({
   }
 
   const framedPoint = (entry) => entry.headWorld || entry.position;
+  function facePenalty() {
+    if (!preferFaces) return 0;
+    let penalty = 0;
+    for (const entry of requiredActors) {
+      if (['camera', 'away_from_camera'].includes(entry.spec?.facing?.toward) ||
+          /^pose\.lie/.test(entry.spec?.pose || '')) continue;
+      const yaw = (entry.yaw || 0) * degrees;
+      const cameraOffset = camera.position.clone().sub(framedPoint(entry)).setY(0).normalize();
+      const headDirection = entry.headBoneWorld && framedPoint(entry).clone().sub(entry.headBoneWorld).setY(0);
+      const direction = headDirection && headDirection.lengthSq() > 0.0009
+        ? headDirection.normalize().dot(cameraOffset)
+        : -Math.sin(yaw) * cameraOffset.x - Math.cos(yaw) * cameraOffset.z;
+      penalty += Math.max(0, -0.12 - direction);
+    }
+    return penalty * 0.65 / Math.max(1, requiredActors.length);
+  }
+
   function evaluate() {
     obstructions.clear();
     const subjectCoverage = new Map();
@@ -168,7 +186,8 @@ export function verifyDescriptionVisibility({
     const passing = (item) => item.inFrustum && item.visible >= 0.6;
     const deficit = visibility.reduce((sum, item) => sum +
       (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
-    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit, obstructions: new Map(obstructions) };
+    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit,
+      facePenalty: facePenalty(), obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {
@@ -211,12 +230,12 @@ export function verifyDescriptionVisibility({
     setCamera(position, target, fov);
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
-    const score = evaluation.deficit + penalty;
+    const score = evaluation.deficit + evaluation.facePenalty + penalty;
     if (!best || (evaluation.passing && !best.evaluation.passing) ||
         (evaluation.passing === best.evaluation.passing && score < best.score)) {
       best = { position, target, fov, evaluation, score };
     }
-    return evaluation.passing;
+    return evaluation.passing && evaluation.facePenalty <= 0.035;
   }
 
   const baseline = initialPosition.clone().sub(initialTarget).setY(0);

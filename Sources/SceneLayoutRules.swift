@@ -285,13 +285,22 @@ enum SceneLayoutRules {
         return sizes.first { matches($0.0, action) }?.1
     }
 
+    static func seatedActivity(in text: String) -> Bool {
+        let posture = matches(#"\b(?:sit(?:s|ting)?|sat|seated)\b"#, text)
+        let tableActivity = matches(#"\b(?:read\w*|work\w*|writ\w*|eat\w*|stud(?:y|ies|ying))\b"#, text) &&
+            matches(#"\bat (?:[\p{L}’'-]+\s+){0,4}(?:desk|table)\b"#, text) &&
+            !matches(#"\b(?:stand\w*|stood|walk\w*|pac\w*|lean\w*|ris\w*|rose)\b"#, text)
+        return posture || tableActivity
+    }
+
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
-        let seated = matches(#"\b(?:sit(?:s|ting)?|sat|seated)\b"#, text)
+        let seated = seatedActivity(in: text)
         let actions: [(String, String)] = [
             (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),
+            (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
         ]
         let exact = actions.compactMap { pattern, pose in

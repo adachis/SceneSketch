@@ -99,7 +99,7 @@ extension SceneLayout {
                 of: #"\b(?:fac(?:e|es|ing)|beside|next to|near|watch(?:es|ing)?|looking at)\s+(?:a|an|the|his|her|their)\s+"#,
                 options: .regularExpression
             ).map { String(activity[..<$0.lowerBound]) } ?? activity
-            let explicitSeat = descriptionDriven && SceneLayoutRules.matches(#"\b(?:sits?|sitting|sat|seated)\b"#, postureClause)
+            let explicitSeat = descriptionDriven && SceneLayoutRules.seatedActivity(in: postureClause)
             let upright = descriptionDriven && !explicitSeat && (
                 SceneLayoutRules.matches(#"\b(?:stands?|standing|stood)\b"#, activity) ||
                 (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity))
@@ -246,6 +246,8 @@ extension SceneLayout {
                 let restPose = sleep && stance == .sitting ? ["pose.sit_slumped"] : []
                 let exact = actionPoses.filter { id in compatible.contains { $0.id == id } }
                 for (index, id) in exact.enumerated() { posePreferences[id] = max(8, 14 - Float(index) * 3) }
+                if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
+                if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
                 for id in instrumentPoses { posePreferences[id, default: 0] += 8 }
                 for id in restPose { posePreferences[id] = 13 }
                 if let travel { posePreferences[travel, default: 0] += 5 }
