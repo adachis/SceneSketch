@@ -153,9 +153,12 @@ enum ShotEnricher {
                 if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
                    let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)) {
                     let ambiguousReference = people.count > 1 && people.contains { person in
-                        SceneLayoutRules.matches(#"(?i)^\s*(?:she|he|her|him|they|them)\s*$"#, person.mention)
+                        SceneLayoutRules.matches(#"(?i)^\s*(?:her|him|them)\s*$"#, person.mention)
                     }
-                    if attempt > 0 || !people.isEmpty && !ambiguousReference { return people }
+                    if attempt > 0 {
+                        return people.isEmpty ? firstValid ?? people : people
+                    }
+                    if !people.isEmpty && !ambiguousReference { return people }
                     firstValid = people
                 }
                 await chat.clear()
