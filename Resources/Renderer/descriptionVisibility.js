@@ -66,6 +66,8 @@ export function verifyDescriptionVisibility({
   const wallPoint = exterior ? new THREE.Vector3(...opening.position) : null;
   const normal = exterior ? new THREE.Vector3(...opening.through_dir).normalize() : null;
   const interior = setSpec.interior === true;
+  const dashboard = interior && !exterior && camSpec.inside_vehicle && !constrained
+    ? setSpec.spots?.find((spot) => spot.id === 'dashboard') : null;
   const obstacles = cameraObstacles(setGroup, candidates.filter((candidate) => candidate.isStaticProp).map((candidate) => candidate.node));
   const wallObjects = [...walls.values()].map((node) => measureObject(node, node.name, 'wall')).filter(Boolean);
   const furniture = new Set(camSpec.required_furniture || []);
@@ -193,11 +195,12 @@ export function verifyDescriptionVisibility({
       visibility.push({ id: object.id, kind: object.kind, ...result });
     }
     const passing = (item) => item.inFrustum && item.visible >= 0.6;
+    const passingCount = visibility.filter(passing).length;
     const deficit = visibility.reduce((sum, item) => sum +
       (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
     const motionPenalty = strideFloor && [strideFloor, strideHead].some((point) =>
       Math.abs(point.clone().project(camera).y) > 0.87) ? 0.27 : 0;
-    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit,
+    return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
       framingPenalty: facePenalty() + motionPenalty, obstructions: new Map(obstructions) };
   }
 
@@ -220,7 +223,7 @@ export function verifyDescriptionVisibility({
       if (offset.dot(ahead) > -Math.max(0.09, offset.length() * 0.55)) return false;
     }
     if (requiredActors.some((entry) => {
-      const clearance = close || entry === foreground ? 0.28 : 0.65;
+      const clearance = close || entry === foreground ? 0.28 : dashboard ? 0.32 : 0.65;
       return position.distanceTo(framedPoint(entry)) < clearance || entry.bounds?.containsPoint(position);
     })) return false;
     return isCameraClear(position, camera, obstacles);
@@ -243,8 +246,8 @@ export function verifyDescriptionVisibility({
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
     const score = evaluation.deficit + evaluation.framingPenalty + penalty;
-    if (!best || (evaluation.passing && !best.evaluation.passing) ||
-        (evaluation.passing === best.evaluation.passing && score < best.score)) {
+    if (!best || evaluation.passingCount > best.evaluation.passingCount ||
+        (evaluation.passingCount === best.evaluation.passingCount && score < best.score)) {
       best = { position, target, fov, evaluation, score };
     }
     return evaluation.passing && evaluation.framingPenalty <= 0.035;
@@ -282,6 +285,19 @@ export function verifyDescriptionVisibility({
           (castCenter && tryView(position, castCenter, fov, penalty + 0.025))) break search;
     }
     if (constrained) continue;
+    if (dashboard?.position && !angled) {
+      const cabinWidth = setSpec.size?.[0] || 1.7;
+      const cabinHeight = setSpec.size?.[1] || 1.5;
+      for (const x of [0, -0.16, 0.16, -0.31, 0.31]) {
+        for (const [height, depth] of [[0.75, 0.26], [0.81, 0.28], [0.65, 0.39]]) {
+          const position = new THREE.Vector3(dashboard.position[0] + x * cabinWidth, cabinHeight * height,
+                                            dashboard.position[2] + depth);
+          const penalty = 0.19 + Math.abs(x) * 0.14;
+          if ((castCenter && tryView(position, castCenter, fov, penalty)) ||
+              tryView(position, groupAim, fov, penalty + 0.02)) break search;
+        }
+      }
+    }
     for (const angle of angles) {
       const position = aim.clone().add(baseline.clone().applyAxisAngle(up, angle * degrees).multiplyScalar(1.12));
       position.y = initialPosition.y;
