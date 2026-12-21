@@ -343,6 +343,12 @@ enum SceneLayoutChecks {
                                                names: [], codes: [])
             try expect(vantages.first?.id == "vantage:inside:door_1" && vantages.first?.point != nil,
                        "A named doorway yields an interior camera position")
+            let actorAction = LayoutVantage.options(
+                in: bedroom, description: "She looks outside through a telescope from her window.",
+                names: [], codes: []
+            )
+            try expect(!actorAction.contains { $0.outsideOpening != nil || $0.preference > 0 },
+                       "An actor's instrument and location do not imply an exterior camera")
         }
         let mildred = StoryEntity(kind: .character, name: "Mildred",
                                   description: "11 years old, female, red hair, two braids, round glasses, slight, pajamas")

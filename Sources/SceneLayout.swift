@@ -726,7 +726,8 @@ struct SceneLayout: Sendable {
         } else {
             let observer = cue.flatMap { $0.explicit ? nil : "over_shoulder:" + codes[$0.anchor] }
             let preferWindow = descriptionDriven && lookingOut.contains(true) && !windows.isEmpty
-            let outside = descriptionDriven ? windows.map { "outside_window:" + $0 } : []
+            let openToExterior = outsideView || exteriorWindshield || vantages.contains { $0.outsideOpening != nil }
+            let outside = descriptionDriven && openToExterior ? windows.map { "outside_window:" + $0 } : []
             let named = SceneLayoutRules.namedSpots(in: action, spots: spots.filter { $0.kind == "window" })
                 .map { "outside_window:" + $0 }
             let requestedPOV = (namedEyes ?? pronounViewer).map { ["pov:" + codes[$0]] }

@@ -402,9 +402,11 @@ struct LayoutVantage {
 
     static func options(in set: CatalogSetInfo, description: String, names: [String], codes: [String]) -> [Self] {
         let text = description.lowercased()
-        let source = text.range(of: #"\b(?:from|through|view(?:ed)? (?:past|over)|looking past)\s+[^,.;]+"#, options: .regularExpression)
+        let cue = #"(?:(?:^|[.!?;])\s*|\b(?:camera|shot|view|angle|seen|viewed|framed|close[- ]up)\s+(?:[\p{L}-]+\s+){0,5}?)(?:from|through|looking past)\s+[^,.;!?]+"#
+        let source = text.range(of: cue, options: .regularExpression)
+            .flatMap { range in text[range].range(of: #"\b(?:from|through|looking past)\s+[^,.;!?]+"#, options: .regularExpression) }
             .map { String(text[$0]) } ?? ""
-        let through = SceneLayoutRules.matches(#"\b(?:through|outside|from the hood)\b"#, source)
+        let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         var result: [Self] = []
         for opening in set.openings ?? [] {
             let noun = Scene3DHelper.humanLabel(opening.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)).lowercased()

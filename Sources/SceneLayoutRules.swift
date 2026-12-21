@@ -282,7 +282,7 @@ enum SceneLayoutRules {
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = matches(#"\b(?:sit(?:s|ting)?|sat|seated)\b"#, text)
         let actions: [(String, String)] = [
-            (#"\b(?:on both knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
+            (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),

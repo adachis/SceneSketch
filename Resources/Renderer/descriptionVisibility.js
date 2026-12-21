@@ -51,6 +51,7 @@ export function verifyDescriptionVisibility({
     ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
   const focusID = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
   const focus = castList.find((entry) => entry.id === focusID);
+  const windowObserver = castList.find((entry) => entry.id === camSpec.from?.behind && entry.spec?.facing?.through);
   const exteriorID = camSpec.vantage_opening || camSpec.outside_opening;
   const opening = setSpec.openings?.find((value) => value.id === exteriorID);
   const constrained = Boolean(camSpec.vantage || opening || foreground || pov);
@@ -174,6 +175,11 @@ export function verifyDescriptionVisibility({
     if (wallPoint && position.clone().sub(wallPoint).dot(normal) < 0.15) return false;
     if (foreground && focus && focus !== foreground &&
         !isBehindForeground(position, framedPoint(foreground), framedPoint(focus), foreground.yaw)) return false;
+    if (windowObserver) {
+      const yaw = (windowObserver.yaw || 0) * degrees;
+      const ahead = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      if (position.clone().sub(windowObserver.position).dot(ahead) > -0.09) return false;
+    }
     if (requiredActors.some((entry) =>
       position.distanceTo(framedPoint(entry)) < 0.28 || entry.bounds?.containsPoint(position))) return false;
     return isCameraClear(position, camera, obstacles);

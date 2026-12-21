@@ -95,7 +95,11 @@ extension SceneLayout {
             let passenger = vehicleSeat == "passenger_seat" || (descriptionDriven && insideVehicle &&
                 SceneLayoutRules.matches(#"\b(?:rid(?:es|ing)|rode|sit(?:s|ting)?|sat)\s+(?:beside|next to|alongside)\b"#, activity))
             let seatCue = passenger || SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
-            let explicitSeat = descriptionDriven && SceneLayoutRules.matches(#"\b(?:sits?|sitting|sat|seated)\b"#, activity)
+            let postureClause = activity.range(
+                of: #"\b(?:fac(?:e|es|ing)|beside|next to|near|watch(?:es|ing)?|looking at)\s+(?:a|an|the|his|her|their)\s+"#,
+                options: .regularExpression
+            ).map { String(activity[..<$0.lowerBound]) } ?? activity
+            let explicitSeat = descriptionDriven && SceneLayoutRules.matches(#"\b(?:sits?|sitting|sat|seated)\b"#, postureClause)
             let upright = descriptionDriven && !explicitSeat && (
                 SceneLayoutRules.matches(#"\b(?:stands?|standing|stood)\b"#, activity) ||
                 (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity))
@@ -141,7 +145,7 @@ extension SceneLayout {
             """
 
             let actionPoses: [String] = descriptionDriven
-                ? SceneLayoutRules.actionPoses(in: activity, insideVehicle: insideVehicle) : []
+                ? SceneLayoutRules.actionPoses(in: postureClause, insideVehicle: insideVehicle) : []
             let firstActionPose = actionPoses.lazy.compactMap { id in possiblePoses.first { $0.id == id } }.first
             let hasInstrumentPose = possiblePoses.contains { pose in
                 pose.requiredProp.map { requirement in
@@ -151,12 +155,14 @@ extension SceneLayout {
             let sleep = descriptionDriven && SceneLayoutRules.matches(#"\b(?:asleep|sleep\w*|snooz\w*|doz\w*|nap\w*)\b"#, activity)
             let seatSleep = sleep && SceneLayoutRules.matches(#"\b(?:seat|chair|stool)\b"#, activity)
             let favored: LayoutPosture? = if let posture = role.posture { posture }
-                else if driver || passenger || explicitSeat && !upwardCue { .sitting }
+                else if driver || passenger { .sitting }
+                else if let firstActionPose, [.kneeling, .crouching].contains(firstActionPose.layoutPosture) { firstActionPose.layoutPosture }
+                else if explicitSeat && !upwardCue { .sitting }
                 else if let firstActionPose { firstActionPose.layoutPosture }
                 else if hasInstrumentPose && !seatCue { .standing }
                 else if seatSleep { .sitting }
                 else if sleep && SceneLayoutRules.matches(#"\b(?:bed|couch|bench|sofa)\b"#, activity) { .lying }
-                else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:one|both) knees)\b"#, activity) { .kneeling }
+                else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:his|her|their|both) knees|on one knee)\b"#, postureClause) { .kneeling }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:crouch\w*|squats?|squatting|ducks? down)\b"#, activity) { .crouching }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:lies|lay|lying|lie)\b"#, activity) { .lying }
                 else if travel == "pose.sit_drive" || passenger { .sitting }
@@ -191,6 +197,9 @@ extension SceneLayout {
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?", heldOptions)
             if descriptionDriven {
                 if (role.posture != nil || passenger) && localProps.isEmpty { held.preferences["none"] = 4 }
+                if characters.count > 1 && !activity.isEmpty && localProps.isEmpty && !mentions.isEmpty {
+                    held.preferences["none", default: 0] += 7
+                }
                 for instrument in instruments { held.preferences[instrument] = 6 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,
