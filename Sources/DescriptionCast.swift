@@ -164,6 +164,7 @@ enum DescriptionCast {
                           let name = SceneLayoutRules.namePattern(person.mention, among: [])
                           let role = NSRegularExpression.escapedPattern(for: candidate.mention.lowercased())
                           return SceneLayoutRules.matches(role + #"\s+(?:named\s+)?(?:,\s*)?"# + name, action.lowercased())
+                              || SceneLayoutRules.matches(name + #"\s*(?:,\s*|\(\s*)"# + role + #"\b"#, action.lowercased())
                       }) {
                 people.append(candidate)
             }

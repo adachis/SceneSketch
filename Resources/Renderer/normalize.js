@@ -212,6 +212,7 @@ function normalizeCamera(rawCam, warnings) {
   if (ownProp(rawCam, 'readable_cast') === true) out.readable_cast = true;
   if (ownProp(rawCam, 'geometry_clearance') === true) out.geometry_clearance = true;
   if (ownProp(rawCam, 'verify_visibility') === true) out.verify_visibility = true;
+  if (ownProp(rawCam, 'show_environment') === true) out.show_environment = true;
   if (ownProp(rawCam, 'prefer_visible_faces') === true) out.prefer_visible_faces = true;
   for (const key of ['vantage', 'vantage_opening', 'tight_subject']) {
     const value = ownProp(rawCam, key);

@@ -10,6 +10,7 @@ enum SceneLayoutJointStaging {
         let support: String?
         let posture: LayoutPosture
         let score: Double
+        var poseOverride: CatalogPoseInfo? = nil
     }
 
     struct Relation {
@@ -40,6 +41,7 @@ enum SceneLayoutJointStaging {
                     value = surfaces.map { surface in
                         let separation = Self.separates(surface, first.point, second.point) ? 22.0 : -12.0
                         return separation - (surface.distance(to: first.point) + surface.distance(to: second.point)) * 4
+                            - max(0, gap - 2.15) * 3
                     }.max() ?? 0
                 }
             }
@@ -183,7 +185,8 @@ enum SceneLayoutJointStaging {
         }
     }
 
-    static func corridorPreference(for spot: CatalogSpotInfo, action: String, in set: CatalogSetInfo) -> Double {
+    static func corridorPreference(for spot: CatalogSpotInfo, action: String, in set: CatalogSetInfo,
+                                   viewOrigin: SIMD3<Double>? = nil) -> Double {
         let axis = #"(?:(?:the|a|an)\s+)?(?:[\p{L}-]+\s+){0,2}?(?:hallway|corridor|hall|path|trail|road|sidewalk|street)\b"#
         let distant = SceneLayoutRules.matches(#"\b(?:down|(?:at\s+)?(?:the\s+)?(?:far|other|opposite) end(?:\s+of)?)\s+"# + axis, action)
         let foreground = SceneLayoutRules.matches(#"\b(?:in|at) (?:the )?foreground\b"#, action)
@@ -192,7 +195,7 @@ enum SceneLayoutJointStaging {
         let entry = entries.first { $0.id.hasSuffix("_start") || $0.id.contains("entrance") }
         let far = (set.spots ?? []).first { $0.id.hasSuffix("_far") }
         let routeOrigin = LayoutGeometry.vector(far?.position).map { -$0 }
-        guard let origin = LayoutGeometry.vector(entry?.position) ?? routeOrigin ??
+        guard let origin = viewOrigin ?? LayoutGeometry.vector(entry?.position) ?? routeOrigin ??
                 LayoutGeometry.vector(entries.first?.position) else { return 0 }
         let distance = hypot(point.x - origin.x, point.z - origin.z)
         let onRoute = spot.kind == "path" || spot.id.contains("hall") || spot.id.contains("sidewalk") || spot.id.contains("corridor")

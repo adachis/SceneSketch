@@ -38,7 +38,7 @@ export function setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode
   const night = isNightTime(setCfg?.time);
   const time = String(setCfg?.time || '').toLowerCase().trim();
   const twilight = {
-    dawn: { background: '#7c829b', ambient: '#a4b9f1', key: '#ffe2bc', position: [7, 2.4, -6] },
+    dawn: { background: '#c9a6aa', ambient: '#b1c2f2', key: '#ffd09d', position: [7, 2.4, -6] },
     dusk: { background: '#524569', ambient: '#9298cc', key: '#ffc291', position: [-7, 2.1, -6] },
     evening: { background: '#30405e', ambient: '#7fa6e4', key: '#accbff' },
   }[time];

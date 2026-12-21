@@ -103,6 +103,15 @@ export function verifyDescriptionVisibility({
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const showEnvironment = camSpec.show_environment && !close && !pov;
+  const wholeBodies = !close && !pov ? requiredActors.filter((entry) => entry.bounds &&
+    (showEnvironment || entry.poseEntry?.group === 'locomotion') && entry !== foreground) : [];
+  const bodyLimits = wholeBodies.map((entry) => {
+    const head = (entry.headWorld || entry.position).clone();
+    head.y = Math.max(head.y, entry.bounds.max.y - 0.025);
+    const feet = new THREE.Vector3(entry.position.x, entry.bounds.min.y + 0.035, entry.position.z);
+    return [head, feet];
+  });
   const lowActors = new Map(requiredActors.flatMap((entry) => {
     if (close || !/^pose\.(?:kneel|crouch)/.test(entry.spec?.pose || '')) return [];
     const knees = ['calf_l', 'calf_r'].map((bone) => entry.bones?.get(bone))
@@ -213,8 +222,14 @@ export function verifyDescriptionVisibility({
       (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
     const motionPenalty = strideFloor && [strideFloor, strideHead].some((point) =>
       Math.abs(point.clone().project(camera).y) > 0.87) ? 0.27 : 0;
+    const bodyPenalty = bodyLimits.reduce((sum, points) => {
+      const ys = points.map((point) => point.clone().project(camera).y);
+      const clipping = Math.max(0, ...ys.map((y) => Math.abs(y) - 0.90));
+      const crowding = showEnvironment ? Math.max(0, Math.abs(ys[0] - ys[1]) - 1.3) : 0;
+      return sum + 2 * clipping + 1.35 * crowding;
+    }, 0) / Math.max(1, bodyLimits.length);
     return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
-      framingPenalty: facePenalty() + motionPenalty, obstructions: new Map(obstructions) };
+      framingPenalty: facePenalty() + motionPenalty + bodyPenalty, obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {
@@ -272,7 +287,9 @@ export function verifyDescriptionVisibility({
   if (baseline.lengthSq() < 0.01) baseline.set(0, 0, 1);
   const wide = Math.min(88, initialFov + Math.max(10, initialFov * 0.27));
   const motionAim = strideFloor && framedPoint(soloTraveler).clone().lerp(strideFloor, 0.47);
-  const aim = initialTarget.clone().lerp(motionAim || groupAim, foreground ? 0.28 : 0.72);
+  const bodyAim = bodyLimits.length > 0 && bodyLimits.reduce((center, [head, feet]) =>
+    center.add(head.clone().lerp(feet, 0.48)), new THREE.Vector3()).divideScalar(bodyLimits.length);
+  const aim = initialTarget.clone().lerp(motionAim || bodyAim || groupAim, foreground ? 0.28 : 0.72);
   const castCenter = requiredActors.length > 1 && !foreground && !pov
     ? requiredActors.reduce((center, entry) => center.add(
       framedPoint(entry).clone().lerp(entry.chestWorld || framedPoint(entry), 0.28)

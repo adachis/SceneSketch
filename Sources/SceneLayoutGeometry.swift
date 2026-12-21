@@ -495,9 +495,13 @@ struct LayoutVantage {
             .map { String(text[$0]) } ?? ""
         let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         let vehicle = set.id == "set.car_interior"
-        let vehicleSide = vehicle ? source.range(
-            of: #"\b(?:driver|passenger)(?:['’]s)?[- ](?:side|window)\b"#, options: .regularExpression
-        ).map { source[$0].hasPrefix("driver") ? "driver" : "passenger" } : nil
+        let sidePhrase = #"\b(?:driver|passenger)(?:['’]s)?[- ](?:side|window)\b"#
+        let vehicleSide: String? = if vehicle,
+            let match = source.range(of: sidePhrase, options: .regularExpression) {
+            source[match].hasPrefix("driver") ? "driver" : "passenger"
+        } else if vehicle, let match = text.range(of: sidePhrase + #"\s+(?:view|shot|close[- ]up)\b"#, options: .regularExpression) {
+            text[match].hasPrefix("driver") ? "driver" : "passenger"
+        } else { nil }
         var result: [Self] = []
         if let vehicleSide, let driver = set.openings?.first(where: { $0.id == "driver_window" }),
            let driverPoint = LayoutGeometry.vector(driver.outside?.position) {

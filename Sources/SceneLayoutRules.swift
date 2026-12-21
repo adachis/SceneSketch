@@ -345,7 +345,10 @@ enum SceneLayoutRules {
         let tableActivity = matches(#"\b(?:read\w*|work\w*|writ\w*|eat\w*|stud(?:y|ies|ying))\b"#, text) &&
             matches(#"\bat (?:[\p{L}’'-]+\s+){0,4}(?:desk|table)\b"#, text) &&
             !matches(#"\b(?:stand\w*|stood|walk\w*|pac\w*|lean\w*|ris\w*|rose)\b"#, text)
-        return posture || tableActivity
+        let seatActivity = matches(#"\b(?:read\w*|write\w*|eat\w*|wait\w*|watch\w*)\b"#, text) &&
+            matches(#"\b(?:on|in)\s+(?:(?:the|a|an|his|her|their)\s+)?(?:sofa|couch|armchair|chair|booth|bench)\b"#, text) &&
+            !matches(#"\b(?:stand\w*|stood|walk\w*|lies|lie|lying|lay|reclin\w*|ris\w*|rose)\b"#, text)
+        return posture || tableActivity || seatActivity
     }
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
