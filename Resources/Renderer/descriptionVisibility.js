@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three/build/three.module.js';
 import { isTransparentOrGlassMesh } from './normalize.js';
-import { clampInsideRoom, fovDegToLensMm, isBehindForeground } from './cameraResolver.js';
+import { cameraOpening, cameraSide, clampInsideRoom, fovDegToLensMm, isBehindForeground } from './cameraResolver.js';
 import { cameraObstacles, isCameraClear } from './cameraClearance.js';
 
 const up = new THREE.Vector3(0, 1, 0);
@@ -55,7 +55,7 @@ export function verifyDescriptionVisibility({
   const focus = castList.find((entry) => entry.id === focusID);
   const windowObserver = castList.find((entry) => entry.id === camSpec.from?.behind && entry.spec?.facing?.through);
   const exteriorID = camSpec.vantage_opening || camSpec.outside_opening;
-  const opening = setSpec.openings?.find((value) => value.id === exteriorID);
+  const opening = cameraOpening(setSpec, exteriorID);
   const constrained = Boolean(camSpec.vantage || opening || foreground || pov);
   const preferFaces = camSpec.prefer_visible_faces && !constrained;
   const angled = ['low', 'high'].includes(camSpec.from?.height);
@@ -101,7 +101,8 @@ export function verifyDescriptionVisibility({
     .map((wall) => ({ ...wall, kind: 'set' }));
   const requiredObjects = [...requiredFurniture, ...requiredStaticProps, ...measuredProps, ...requiredSetParts];
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
-  const requiredActors = castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
+  const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const soloTraveler = !close && !constrained && requiredActors.length === 1 && camSpec.from?.front
     ? requiredActors.find((entry) => entry.poseEntry?.group === 'locomotion' && entry.spec?.facing?.toward === 'camera')
     : null;
@@ -185,7 +186,7 @@ export function verifyDescriptionVisibility({
         : headSamples.visible * 0.55 + (close && !torsoSamples.inFrustum ? headSamples.visible : torsoSamples.visible) * 0.45;
       const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
       const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
-      const supportInFrame = floor == null || inView(floor, camera);
+    const supportInFrame = close || floor == null || inView(floor, camera);
       subjectCoverage.set(entry.id, { headVisible: headSamples.visible, torsoVisible: torsoSamples.visible });
       return { id: entry.id, kind: 'cast', inFrustum: inFrustum && supportInFrame, visible };
     };
@@ -245,12 +246,14 @@ export function verifyDescriptionVisibility({
     setCamera(position, target, fov);
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
-    const score = evaluation.deficit + evaluation.framingPenalty + penalty;
+    const side = tightSubject && cameraSide(position, camSpec, new Map([[tightSubject.id, tightSubject]]), setSpec);
+    const changedSide = side && side.requestedSide && side.side !== side.requestedSide;
+    const score = evaluation.deficit + evaluation.framingPenalty + penalty + (changedSide ? 0.8 : 0);
     if (!best || evaluation.passingCount > best.evaluation.passingCount ||
         (evaluation.passingCount === best.evaluation.passingCount && score < best.score)) {
       best = { position, target, fov, evaluation, score };
     }
-    return evaluation.passing && evaluation.framingPenalty <= 0.035;
+    return evaluation.passing && !changedSide && evaluation.framingPenalty <= 0.035;
   }
 
   const baseline = initialPosition.clone().sub(initialTarget).setY(0);

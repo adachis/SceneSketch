@@ -13,7 +13,7 @@ const WARM_LAMP_MODES = new Set([
 
 function isNightTime(timeVal) {
   const t = String(timeVal || 'night').toLowerCase().trim();
-  return t === 'night' || t === 'evening' || t === 'dusk' || t === 'midnight';
+  return ['night', 'evening', 'dusk', 'dawn', 'midnight'].includes(t);
 }
 
 function disableCeilingShadowCast(setGroup) {
@@ -36,7 +36,12 @@ function disableCeilingShadowCast(setGroup) {
  */
 export function setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode, { setGroup = null, cameraPos = null } = {}) {
   const night = isNightTime(setCfg?.time);
-  const evening = String(setCfg?.time || '').toLowerCase().trim() === 'evening';
+  const time = String(setCfg?.time || '').toLowerCase().trim();
+  const twilight = {
+    dawn: { background: '#7c829b', ambient: '#a4b9f1', key: '#ffe2bc', position: [7, 2.4, -6] },
+    dusk: { background: '#524569', ambient: '#9298cc', key: '#ffc291', position: [-7, 2.1, -6] },
+    evening: { background: '#30405e', ambient: '#7fa6e4', key: '#accbff' },
+  }[time];
   const lampsOn = WARM_LAMP_MODES.has(setCfg?.lights);
   const isTransparent = backgroundMode === 'transparent';
 
@@ -85,7 +90,7 @@ export function setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode
   // Night / evening lighting: keep sky dark and key cool, but floor cast illumination.
   disableCeilingShadowCast(setGroup);
 
-  const bgHex = evening ? '#30405e' : (nightCfg?.background || '#1d2b44');
+  const bgHex = twilight?.background || nightCfg?.background || '#1d2b44';
   if (!isTransparent) {
     scene.background = new THREE.Color(bgHex);
     if (!setSpec?.interior) {
@@ -105,15 +110,15 @@ export function setupSceneLighting(scene, setCfg, lamps, setSpec, backgroundMode
     dayAmbInt * (hasInteriorLamps ? 0.44 : 0.62),
     hasInteriorLamps ? 0.38 : 0.56
   );
-  scene.add(new THREE.HemisphereLight('#7fa6e4', '#46546b', nightAmbInt));
+  scene.add(new THREE.HemisphereLight(twilight?.ambient || '#7fa6e4', '#46546b', nightAmbInt));
 
-  const keyPos = nightCfg?.key?.position || [-4.5, 8.5, -9.0];
+  const keyPos = twilight?.position || nightCfg?.key?.position || [-4.5, 8.5, -9.0];
   const nightKeyInt = Math.max(
     nightCfg?.key?.intensity ?? 1.05,
     dayKeyInt * (hasInteriorLamps ? 0.60 : 0.78),
     hasInteriorLamps ? 0.86 : 1.10
   );
-  const key = new THREE.DirectionalLight('#accbff', nightKeyInt);
+  const key = new THREE.DirectionalLight(twilight?.key || '#accbff', nightKeyInt);
   key.position.set(keyPos[0], keyPos[1], keyPos[2]);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);

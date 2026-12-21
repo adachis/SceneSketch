@@ -489,12 +489,24 @@ struct LayoutVantage {
             .flatMap { range in text[range].range(of: #"\b(?:from|through|looking past)\s+[^,.;!?]+"#, options: .regularExpression) }
             .map { String(text[$0]) } ?? ""
         let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
+        let vehicle = set.id == "set.car_interior"
+        let vehicleSide = vehicle ? source.range(
+            of: #"\b(?:driver|passenger)(?:['’]s)?[- ](?:side|window)\b"#, options: .regularExpression
+        ).map { source[$0].hasPrefix("driver") ? "driver" : "passenger" } : nil
         var result: [Self] = []
+        if let vehicleSide, let driver = set.openings?.first(where: { $0.id == "driver_window" }),
+           let driverPoint = LayoutGeometry.vector(driver.outside?.position) {
+            let openingID = vehicleSide + "_window"
+            let sidePoint = LayoutGeometry.vector(set.openings?.first { $0.id == openingID }?.outside?.position)
+                ?? SIMD3(-driverPoint.x, driverPoint.y, driverPoint.z)
+            result.append(Self(id: "vantage:outside:" + openingID, label: "outside the \(vehicleSide) side of the cabin",
+                               preference: 27, point: sidePoint, outsideOpening: openingID))
+        }
         for opening in set.openings ?? [] {
             let noun = Scene3DHelper.humanLabel(opening.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)).lowercased()
             let named = LayoutGeometry.mentions(noun, in: source)
                 || (opening.kind == "door" && SceneLayoutRules.matches(#"\b(?:doorway|entrance|threshold)\b"#, source))
-                || (opening.kind == "window" && SceneLayoutRules.matches(#"\bwindow\b"#, source))
+                || (vehicleSide == nil && opening.kind == "window" && SceneLayoutRules.matches(#"\bwindow\b"#, source))
                 || (opening.id == "windshield" && SceneLayoutRules.matches(#"\b(?:hood|windscreen)\b"#, source))
             let position = LayoutGeometry.vector(opening.position)
             let spot = set.spots?.first { $0.id == opening.id }
@@ -502,7 +514,9 @@ struct LayoutVantage {
                 let outside = side == "outside"
                 if outside && !through { continue }
                 guard let point = LayoutGeometry.vector(anchor?.position) ?? (outside ? nil : position) else { continue }
-                result.append(Self(id: "vantage:\(side):\(opening.id)",
+                let id = "vantage:\(side):\(opening.id)"
+                guard !result.contains(where: { $0.id == id }) else { continue }
+                result.append(Self(id: id,
                                    label: "from \(side) the \(noun), looking in",
                                    preference: named ? (outside == through ? 15 : 5) : -2,
                                    point: point, outsideOpening: outside ? opening.id : nil))
@@ -548,7 +562,12 @@ struct LayoutVantage {
             let ceiling = set.size.flatMap { $0.count == 3 ? $0[1] : nil } ?? 3
             let fullHeight = height == "high" ? (set.interior == true ? ceiling - 0.25 : 3.3)
                 : height == "low" ? 0.55 : 1.5
-            let y = set.interior == true && outsideOpening == nil ? min(ceiling - 0.15, fullHeight) : fullHeight
+            let y: Double
+            if set.id == "set.car_interior", outsideOpening != nil {
+                y = height == "low" ? ceiling * 0.51 : height == "high" ? ceiling * 0.97 : ceiling * 0.72
+            } else {
+                y = set.interior == true && outsideOpening == nil ? min(ceiling - 0.15, fullHeight) : fullHeight
+            }
             camera["from"] = .object(["position": .array([.double(point.x), .double(y), .double(point.z)]),
                                       "height": .string(height)])
             camera["vantage"] = .string(id)

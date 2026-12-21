@@ -95,6 +95,91 @@ enum DescriptionCast {
         return matches.compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
     }
 
+    private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?)"#
+    private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+
+    private static func roleMentions(in action: String) -> [DescriptionPerson] {
+        let modifiers = #"(?:young|little|older|old|elderly|small|tall|seated|standing|front|rear|back[- ]seat)"#
+        let article = "(?:a|an|the|his|her|their|my|your|" + numberWords.joined(separator: "|") + "|[2-9]|1[0-2])"
+        let pattern = "(?i)\\b(" + article + ")\\s+((?:" + modifiers + "\\s+){0,3}" + personRoles + ")\\b(?!['’]s)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var seen = Set<String>()
+        return regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match in
+            guard let phrase = Range(match.range, in: action), let determiner = Range(match.range(at: 1), in: action),
+                  let role = Range(match.range(at: 2), in: action), isVisible(phrase, in: action) else { return nil }
+            let key = roleKey(String(action[role]))
+            guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+            let quantifier = action[determiner].lowercased()
+            let count = Int(quantifier) ?? numberWords.firstIndex(of: quantifier).map { $0 + 1 }
+            return DescriptionPerson(mention: String(action[phrase]), count: count ?? 1, appearance: nil)
+        }
+    }
+
+    private static func roleKey(_ text: String) -> String {
+        let text = text.lowercased().replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression)
+        guard let match = text.range(of: "\\b" + personRoles + "\\b$", options: .regularExpression) else { return "" }
+        let role = String(text[match])
+        return switch role {
+        case "women": "woman"
+        case "men": "man"
+        case "children": "child"
+        case "people": "person"
+        case "wives": "wife"
+        case "babies": "baby"
+        default: role.hasSuffix("s") ? String(role.dropLast()) : role
+        }
+    }
+
+    private static func isVisible(_ mention: Range<String.Index>, in action: String) -> Bool {
+        let prefix = String(action[..<mention.lowerBound].suffix(75)).lowercased()
+        let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
+        let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere|on the phone)"#
+        return !SceneLayoutRules.matches(
+            #"\b(?:without|no|(?:hears?|mentions?|remembers?|misses?|describes?)|(?:talks?|asks?|reads?|thinks?) about|(?:photo|picture|portrait|memory|voice) of)\s+(?:(?:the|a|an|his|her|their)\s+)?$"#,
+            prefix
+        ) && !SceneLayoutRules.matches(#"\b"# + unseen + #"\s*[:,—-]?\s*$"#, prefix)
+          && !SceneLayoutRules.matches(#"^\s*(?:\(\s*|,\s*|\s+)(?:(?:is|are|remains?|stays?|speaks?|answers?)\s+)?"# + unseen + #"\b"#, suffix)
+    }
+
+    private static func completeMentions(in action: String, detected: [DescriptionPerson],
+                                         known: [StoryEntity]) -> [DescriptionPerson] {
+        var people = detected.filter { person in
+            presentMention(of: person.mention, in: action).map { isVisible($0, in: action) } == true
+        }
+        for candidate in roleMentions(in: action) {
+            let key = roleKey(candidate.mention)
+            let required = candidate.count ?? 1
+            let existing = people.firstIndex { roleKey($0.mention) == key }
+            if let existing {
+                let person = people[existing]
+                if (person.count ?? 1) < required {
+                    people[existing] = DescriptionPerson(mention: candidate.mention, count: required, appearance: person.appearance)
+                }
+            } else if !known.contains(where: { roleKey($0.name) == key }),
+                      !people.contains(where: { person in
+                          // The role may introduce a name already identified by the model.
+                          let name = SceneLayoutRules.namePattern(person.mention, among: [])
+                          let role = NSRegularExpression.escapedPattern(for: candidate.mention.lowercased())
+                          return SceneLayoutRules.matches(role + #"\s+(?:named\s+)?(?:,\s*)?"# + name, action.lowercased())
+                      }) {
+                people.append(candidate)
+            }
+        }
+        let countPattern = #"(?i)\b(?:the\s+)?(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[2-9]|1[0-2])\s+of them\b"#
+        if let phrase = action.range(of: countPattern, options: .regularExpression),
+           isVisible(phrase, in: action) {
+            let quantity = action[phrase].lowercased().split(separator: " ").dropLast(2).last.map(String.init) ?? ""
+            let count = Int(quantity) ?? numberWords.firstIndex(of: quantity).map { $0 + 1 } ?? 0
+            let represented = known.count + people.reduce(0) { total, person in
+                total + (known.contains { isAlias(person.mention.normalizedName, for: $0.name.normalizedName) } ? 0 : person.count ?? 1)
+            }
+            if count > represented {
+                people.append(DescriptionPerson(mention: "them", count: count - represented, appearance: nil))
+            }
+        }
+        return people
+    }
+
     static func characters(
         in action: String, detected: [DescriptionPerson], known: [StoryEntity], group: UUID
     ) -> [StoryEntity] {
@@ -102,7 +187,7 @@ enum DescriptionCast {
         var seen = Set(known.map { $0.name.normalizedName })
         let trimmed = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
         let viewpoints = viewpointMentions(in: action).map { DescriptionPerson(mention: $0, count: 1, appearance: nil) }
-        for person in detected + viewpoints {
+        for person in completeMentions(in: action, detected: detected, known: known) + viewpoints {
             guard characters.count < 12 else { break }
             let mention = person.mention.trimmingCharacters(in: trimmed)
             let name = mention.replacingOccurrences(of: #"(?i)^(?:a|an|the|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[1-9][0-9]?)\s+"#,
@@ -164,8 +249,9 @@ enum DescriptionCast {
         return matches.lazy.compactMap { Range($0.range, in: action) }.first { range in
             let following = String(action[range.upperBound...].prefix(40))
             // A possessive can identify an actor's body or viewpoint, but a neighbor's yard does not show the neighbor.
-            return !SceneLayoutRules.matches(#"(?i)^['’]s\b"#, following)
-                || SceneLayoutRules.matches(#"(?i)^['’]s\s+(?:eyes?|face|head|hands?|arms?|shoulders?|backs?|feet|legs?|body|silhouette|point of view|pov)\b"#, following)
+            return isVisible(range, in: action) &&
+                (!SceneLayoutRules.matches(#"(?i)^['’]s\b"#, following)
+                || SceneLayoutRules.matches(#"(?i)^['’]s\s+(?:eyes?|face|head|hands?|arms?|shoulders?|backs?|feet|legs?|body|silhouette|point of view|pov)\b"#, following))
         }
     }
 

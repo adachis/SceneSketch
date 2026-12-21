@@ -84,8 +84,10 @@ enum SceneLayoutRules {
         let text = action.lowercased()
         let needsBed = matches(#"\b(?:on|in|onto|beside|at the (?:foot|side|head) of|by)\s+(?:(?:the|a|an|his|her|their|hospital|patient['’]s)\s+){0,3}bed\b"#, text)
         let naturalExterior = matches(#"\b(?:at|on|along|from|by|down|through)\s+(?:[\p{L}-]+\s+){0,5}(?:dock|pier|beach|riverbank|lakeshore|shoreline|creek|clearing)\b"#, text)
-        let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel)\b"#, text)
+        let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel|at the wheel|parked car interior)\b"#, text)
         let waitingArea = matches(#"\bwaiting (?:room|area|lounge)\b"#, text)
+        let namedHospital = matches(#"\b(?:hospital|clinic)\s+(?:reception|corridor|hallway|entrance|waiting)\b"#, text)
+        let namedBedroom = matches(#"\bbedroom\s+(?:desk|bed|window|door|doorway|dresser)\b"#, text)
         let placeTerms: [(String, String)] = [
             (#"\b(?:hallways?|halls?|lockers?|corridors?|lobb(?:y|ies))\b"#, "corridor"),
             (#"\b(?:porch|stoop|front steps|back steps)\b"#, "porch"),
@@ -122,6 +124,8 @@ enum SceneLayoutRules {
             }
             if vehicleInterior, (set.spots ?? []).contains(where: { $0.id == "driver_seat" }) { score += 5 }
             if waitingArea, set.interior == true, (set.spots ?? []).contains(where: { $0.id.hasPrefix("bench_") }) { score += 5 }
+            if namedHospital && setting.contains("hospital") { score += 12 }
+            if namedBedroom && setting.contains("bedroom") { score += 10 }
             return (set.id, score)
         })
     }
@@ -178,15 +182,46 @@ enum SceneLayoutRules {
 
     static func vehicleSeat(for name: String, activity: String) -> String? {
         let text = activity.lowercased()
-        if matches(#"^driver$"#, name.lowercased()) ||
-            matches(#"\b(?:driv(?:e|es|ing|en)|drove|steer\w*|at the (?:steering )?wheel|behind the wheel)\b"#, text) {
-            return "driver_seat"
+        let role = name.lowercased()
+        if matches(#"\b(?:back|rear)(?:[- ]seat)?\s+passenger\b"#, role) ||
+            matches(#"\b(?:sits?|sat|seated|rides?|riding|waits?|in)\s+(?:in\s+)?(?:the\s+)?(?:back|rear)(?:[- ]seats?)?\b"#, text) {
+            if matches(#"\b(?:left|behind the driver)\b"#, text) { return "rear_left" }
+            return "rear_right"
         }
-        if matches(#"^passenger$"#, name.lowercased()) ||
-            matches(#"\b(?:in (?:the |a )?passenger seat|(?:beside|next to|alongside) (?:the |a )?driver)\b"#, text) {
+        if matches(#"^(?:front )?passenger$"#, role) ||
+            matches(#"\b(?:(?:in|occup\w*) (?:the |a )?(?:front )?passenger(?:'s)? seat|(?:beside|next to|alongside) (?:the |a )?driver)\b"#, text) {
             return "passenger_seat"
         }
+        if matches(#"(?:^| )driver$"#, role) ||
+            matches(#"\b(?:driv(?:e|es|ing|en)|drove|steer\w*|at the (?:steering )?wheel|behind the wheel|in (?:the |a )?driver['’]s seat)\b"#, text) {
+            return "driver_seat"
+        }
         return nil
+    }
+
+    static func vehicleSeats(names: [String], activities: [String], action: String) -> [String?] {
+        let text = action.lowercased()
+        let patterns = names.map { namePattern($0, among: names) }
+        let seatedAfterMention = #"^\s*(?:(?:,|who|is|was|sits?|sat|seated|rides?|riding|waits?|remains?)\s*){0,3}(?:at (?:the )?(?:steering )?wheel|behind (?:the )?wheel|in (?:the |a )?(?:(?:front )?passenger(?:['’]s)? seat|driver['’]s seat|(?:back|rear)(?:[- ]seat)?))\b"#
+        let seats = names.indices.map { index -> String? in
+            let relevant = patterns[index] + #"(?!['’]s)"#
+            if let regex = try? NSRegularExpression(pattern: relevant) {
+                for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                    guard let mention = Range(match.range, in: text),
+                          let cue = text[mention.upperBound...].range(of: seatedAfterMention, options: .regularExpression)
+                    else { continue }
+                    if let seat = vehicleSeat(for: names[index], activity: String(text[cue])) { return seat }
+                }
+            }
+            return vehicleSeat(for: names[index], activity: activities[index])
+        }
+        guard names.count == 2, let driver = seats.firstIndex(of: "driver_seat"),
+              seats[1 - driver] == nil,
+              matches(#"\b(?:riding (?:with|beside|next to)|(?:sits?|seated) beside|front seats?|front occupants?|both (?:sit|up front))\b"#, text)
+        else { return seats }
+        var completed = seats
+        completed[1 - driver] = "passenger_seat"
+        return completed
     }
 
     struct CameraCue {
@@ -267,8 +302,8 @@ enum SceneLayoutRules {
     }
 
     static func cameraHeight(in action: String) -> String? {
-        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on)|street level|from below|from ground level|looking up at)\b"#, action) { return "low" }
-        if matches(#"\b(?:high[- ]angle|high (?:shot|view)|from (?:high )?above|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
+        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on)|close,\s*low shot|(?:street|ground|floor)[- ]level|from (?:just )?below|from (?:just )?above (?:the )?(?:ground|floor|road)|from (?:the )?floor|looking up at)\b"#, action) { return "low" }
+        if matches(#"\b(?:high[- ]angle|high (?:shot|view|above)|from (?:high )?above|from high (?:at|by|beside)|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
         return nil
     }
 
@@ -276,7 +311,7 @@ enum SceneLayoutRules {
         let sizes: [(String, CameraShot)] = [
             (#"\b(?:extreme|tight) close[- ]up\b"#, .extremeClose),
             (#"\bmedium close[- ]up\b"#, .mediumClose),
-            (#"\b(?:close[- ]up|close on|tight (?:shot|view))\b"#, .close),
+            (#"\b(?:close[- ]up|close on|close(?:,\s*low)? (?:shot|view)|tight (?:on|from|shot|view|framing))\b"#, .close),
             (#"\b(?:extreme|very) wide (?:shot|view|angle)\b"#, .extremeWide),
             (#"\bwide (?:shot|view|angle)\b"#, .wide),
             (#"\bmedium (?:shot|view|angle)\b"#, .medium),
@@ -484,7 +519,10 @@ enum SceneLayoutRules {
             if matches(#"^\s*(?:\([^()]*\)\s*)?(?:stand(?:s|ing)|seated|sits?|sitting|lying|asleep|sleep\w*|doz\w*|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#, String(tail)) {
                 return true
             }
-            return descriptionDriven && matches(#"^\s*(?:on|in) (?:an? |the )?(?:stool|seat|chair|bench|booth)\b"#, String(tail))
+            return descriptionDriven && matches(
+                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*)\b"#,
+                String(tail)
+            )
         }
         for clause in clauses {
             let found = mentions(in: clause)

@@ -483,7 +483,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
   function applyEditorLighting(setCfg, force = false) {
     if (!setSpec) return;
     const nextBase = `${setSpec.id}|${setCfg?.time || 'night'}|${setCfg?.lights || ''}`;
-    const isNight = ['night', 'evening', 'dusk', 'midnight'].includes(
+    const isNight = ['night', 'evening', 'dusk', 'dawn', 'midnight'].includes(
       String(setCfg?.time || 'night').toLowerCase().trim()
     );
     const camMoved = lastLightCamPos.distanceToSquared(camera.position) > 1e-6;

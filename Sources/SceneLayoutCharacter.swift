@@ -17,7 +17,8 @@ extension SceneLayout {
     func characterChoices(
         action: String, characters: [StoryEntity], codes: [String], set: CatalogSetInfo,
         poses: [CatalogPoseInfo], props: [CatalogPropInfo],
-        priorCast: [String: JSONValue], actorActions: [String], roles: [DescriptionBlocking.Role]? = nil
+        priorCast: [String: JSONValue], actorActions: [String], roles: [DescriptionBlocking.Role]? = nil,
+        namedVehicleSeats: [String?]? = nil
     ) async throws -> [SceneLayoutCharacter] {
         let shotText = String(action.prefix(1100))
         let mentions = SceneLayoutRules.propCandidates(in: shotText, catalog: props)
@@ -93,9 +94,9 @@ extension SceneLayout {
             let instruments = descriptionDriven
                 ? SceneLayoutRules.propCandidates(in: activity, catalog: props, asInstruments: true).map(\.id) : []
             let vehicleSeat = descriptionDriven && insideVehicle
-                ? SceneLayoutRules.vehicleSeat(for: character.name, activity: activity) : nil
+                ? (namedVehicleSeats?[index] ?? SceneLayoutRules.vehicleSeat(for: character.name, activity: activity)) : nil
             let driver = vehicleSeat == "driver_seat"
-            let passenger = vehicleSeat == "passenger_seat" || (descriptionDriven && insideVehicle &&
+            let passenger = vehicleSeat != nil && !driver || (descriptionDriven && insideVehicle &&
                 SceneLayoutRules.matches(#"\b(?:rid(?:es|ing)|rode|sit(?:s|ting)?|sat)\s+(?:beside|next to|alongside)\b"#, activity))
             let seatCue = passenger || SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
             let postureClause = activity.range(
@@ -167,8 +168,14 @@ extension SceneLayout {
             }
             let sleep = descriptionDriven && SceneLayoutRules.matches(#"\b(?:asleep|sleep\w*|snooz\w*|doz\w*|nap\w*)\b"#, activity)
             let seatSleep = sleep && SceneLayoutRules.matches(#"\b(?:seat|chair|stool)\b"#, activity)
+            let describedPosture: LayoutPosture? = if descriptionDriven && SceneLayoutRules.matches(
+                #"\b(?:seated|sitting)\s+"# + namedActor, lowerAction
+            ) { .sitting } else if descriptionDriven && SceneLayoutRules.matches(
+                #"\b(?:standing|upright)\s+"# + namedActor, lowerAction
+            ) { .standing } else { nil }
             let favored: LayoutPosture? = if let posture = role.posture { posture }
                 else if driver || passenger { .sitting }
+                else if let describedPosture { describedPosture }
                 else if let firstActionPose, [.kneeling, .crouching].contains(firstActionPose.layoutPosture) { firstActionPose.layoutPosture }
                 else if explicitSeat && !upwardCue { .sitting }
                 else if let firstActionPose { firstActionPose.layoutPosture }
@@ -191,7 +198,7 @@ extension SceneLayout {
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
             if let favored {
-                posture.preferences[favored.rawValue] = passenger || driver || upright || explicitSeat || firstActionPose != nil ? 11
+                posture.preferences[favored.rawValue] = passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ? 11
                     : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [
@@ -442,7 +449,13 @@ extension SceneLayout {
                 ? props.first { $0.id == "prop.smartphone" && $0.isHoldable } : nil
             let drink = descriptionDriven && (pose.id == "pose.drink_cup" || upperPose == "pose.drink_cup")
                 ? props.first { $0.id == "prop.cup" && $0.isHoldable } : nil
-            let attached = phone ?? usedInstrument ?? chosen ?? implied ?? drink
+            let activity = actorActions[index].lowercased()
+            let holding = descriptionDriven && SceneLayoutRules.matches(
+                #"\b(?:hold\w*|held|carr(?:y|ies|ying|ied)|rais\w*|clutch\w*|grip\w*|in (?:his|her|their|both) hands?)\b"#, activity
+            ) && !SceneLayoutRules.matches(#"\b(?:puts?|sets?|lays?|drops?|releases?)\s+[^.!?;]{0,55}\b(?:down|on|onto)\b"#, activity)
+            let handProps = holding ? Set(SceneLayoutRules.propCandidates(in: activity, catalog: props).map(\.id)) : []
+            let namedHeld = handProps.count == 1 ? props.first { handProps.contains($0.id) && $0.isHoldable } : nil
+            let attached = phone ?? usedInstrument ?? namedHeld ?? chosen ?? implied ?? drink
             guard let movement = LayoutMovement(rawValue: selected[0]) else { throw SceneLayoutError.invalidChoices }
             decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, upperPose: upperPose, facing: selected[3], movement: movement))
         }

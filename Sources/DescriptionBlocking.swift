@@ -89,4 +89,53 @@ enum DescriptionBlocking {
         if SceneLayoutRules.matches(#"\b(?:walkers?|hikers?|cyclists?|cross(?:es|ed|ing))\b"#, text) { return "pose.walk_casual" }
         return nil
     }
+
+    static func interactionPartners(in action: String, names: [String], activities: [String],
+                                    roles: [Role]) -> [Int: Int] {
+        let text = action.lowercased()
+        let patterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
+        let interaction = #"(?:talk\w*|speak\w*|spoke|chat\w*|argu\w*|bicker\w*|convers\w*|whisper\w*|hug\w*|embrac\w*|kiss\w*|fac(?:e|es|ing)\s+off)"#
+        var partners: [Int: Int] = [:]
+        for index in names.indices {
+            let local = activities[index].lowercased()
+            let partner = roles[index].peer ?? names.indices.first { peer in
+                guard index != peer else { return false }
+                let mention = #"(?:(?:a|an|the|his|her|their)\s+)?"# + patterns[peer] + #"(?!['’]s)"#
+                return SceneLayoutRules.matches(
+                    "\\b" + interaction + #"\s+(?:(?:to|with|at)\s+)?"# + mention, local
+                ) || SceneLayoutRules.matches(
+                    #"\b(?:hands?|passes?|gives?|offers?)\s+[^.!?;]{0,55}\bto\s+"# + mention, local
+                )
+            }
+            if let partner {
+                partners[index] = partner
+                if partners[partner] == nil { partners[partner] = index }
+            }
+        }
+        if names.count == 2 {
+            let reciprocal = #"\b(?:each other|one another|face[ -]to[ -]face|face off)\b"#
+            let joined = patterns[0] + #"\s+and\s+(?:(?:the|a|an|his|her|their)\s+)?"# + patterns[1]
+            let together = "(?:" + joined + #"\b|\bboth\b|\bthey\b)[^.!?;]{0,55}\b"# + interaction + "\\b"
+            let phone = SceneLayoutRules.matches(#"\b(?:on the phone|phone to (?:his|her|their) ear|on a call)\b"#, text)
+            if SceneLayoutRules.matches(reciprocal, text) || !phone &&
+                (SceneLayoutRules.matches(together, text) || SceneLayoutRules.matches("\\b" + interaction + "\\s+(?:across|opposite)\\b", text)) {
+                partners[0] = 1
+                partners[1] = 0
+            }
+        }
+        return partners
+    }
+
+    static func sharedFacingSpot(in action: String, activities: [String], spots: [CatalogSpotInfo]) -> String? {
+        let text = action.lowercased()
+        if SceneLayoutRules.matches(
+            #"\b(?:watch\w*|look\w* at|fac(?:e|es|ing))\s+(?:(?:the|a|an)\s+)?(?:television|tv|screen)\b"#, text
+        ) {
+            return spots.first { $0.id.hasPrefix("tv_") || $0.id.contains("screen") }?.id
+        }
+        if SceneLayoutRules.matches(#"\b(?:side by side|together|both)\b"#, text) {
+            return activities.compactMap { SceneLayoutBlocking.destination(in: $0, spots: spots) }.first
+        }
+        return nil
+    }
 }

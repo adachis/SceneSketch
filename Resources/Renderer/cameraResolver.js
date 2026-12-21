@@ -1361,6 +1361,21 @@ export function cameraSide(position, spec, castMap, setSpec) {
   };
 }
 
+export function cameraOpening(setSpec, id) {
+  const opening = setSpec?.openings?.find((entry) => entry.id === id);
+  if (opening || setSpec?.id !== 'set.car_interior' || id !== 'passenger_window') return opening;
+  const driverWindow = setSpec.openings?.find((entry) => entry.id === 'driver_window');
+  if (!driverWindow?.position || !driverWindow.through_dir) return null;
+  const mirror = ([x, y, z]) => [-x, y, z];
+  return {
+    ...driverWindow,
+    id,
+    wall: 'wall_right',
+    position: mirror(driverWindow.position),
+    through_dir: mirror(driverWindow.through_dir),
+  };
+}
+
 export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   const safeCastMap = castMap instanceof Map ? castMap : new Map();
   const width = options.width || 1024;
@@ -1670,7 +1685,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
   }
 
   if (!isPinned) {
-    const opening = setSpec?.openings?.find((entry) => entry.id === spec.outside_opening);
+    const opening = cameraOpening(setSpec, spec.outside_opening);
     if (opening?.position && opening.through_dir) {
       const center = new THREE.Vector3(...opening.position);
       const direction = new THREE.Vector3(...opening.through_dir);
