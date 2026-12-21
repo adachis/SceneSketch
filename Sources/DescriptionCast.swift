@@ -79,6 +79,15 @@ enum DescriptionCast {
         }
     }
 
+    static func sentenceSubjects(in action: String) -> [String] {
+        let pattern = #"(?:^|[.!?;]\s+)(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2})(?=[ \t]+\p{Ll})"#
+        let regex = try! NSRegularExpression(pattern: pattern)
+        var seen = Set<String>()
+        return regex.matches(in: action, range: NSRange(action.startIndex..., in: action))
+            .compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
+            .filter { seen.insert($0.normalizedName).inserted }
+    }
+
     static func companionMentions(in action: String) -> [String] {
         let pattern = #"(?i)\b(?:while|as|watching|and)\s+((?:a|an|the|their|her|his)\s+(?:[\p{L}-]+\s+){0,2}?[\p{L}-]+)(?=\s+(?:who\s+)?(?:stands?|sits?|speaks?|shows?|waves?|talks?|waits?|brings?|watches|walks?|listens?)\b)"#
         let matches = try! NSRegularExpression(pattern: pattern).matches(in: action, range: NSRange(action.startIndex..., in: action))

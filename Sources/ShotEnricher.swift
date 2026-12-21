@@ -156,7 +156,9 @@ enum ShotEnricher {
                         SceneLayoutRules.matches(#"(?i)^\s*(?:her|him|them)\s*$"#, person.mention)
                     }
                     if attempt > 0 {
-                        return people.isEmpty ? firstValid ?? people : people
+                        if !people.isEmpty { return people }
+                        if let firstValid, !firstValid.isEmpty { return firstValid }
+                        return try await verifySentenceSubjects(in: shot, with: container)
                     }
                     if !people.isEmpty && !ambiguousReference { return people }
                     firstValid = people
@@ -165,6 +167,20 @@ enum ShotEnricher {
             }
             if let firstValid { return firstValid }
             throw SceneLayoutError.invalidChoices
+        }
+
+        private func verifySentenceSubjects(in shot: String, with container: ModelContainer) async throws -> [DescriptionPerson] {
+            let subjects = Array(DescriptionCast.sentenceSubjects(in: shot).prefix(12))
+            guard !subjects.isEmpty else { return [] }
+            let slots = subjects.map { LayoutSlot("Is \($0) a person visible in the shot?", ["absent", "present"]) }
+            let context = """
+            Decide which possible subjects are people physically present in the shot.  A name or pronoun that performs an action in the shot can be present.  Ignore words that name locations, objects, or people elsewhere.
+            Shot: \(shot)
+            """
+            let choices = try await SceneLayoutModel.choose(with: container, context: context, slots: slots, scratchpad: false)
+            return zip(subjects, choices).compactMap { subject, choice in
+                choice == "present" ? DescriptionPerson(mention: subject, count: 1, appearance: nil) : nil
+            }
         }
 
         func enrichShot(

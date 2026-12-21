@@ -295,13 +295,15 @@ extension SceneLayout {
                 movementText)
             let enters = SceneLayoutRules.matches(
                 #"\b(?:arriv\w*|enter\w*|emerg\w*|bursts? (?:in|out)|comes? in|return\w*|steps? (?:in|into|inside))\b"#, movementText)
+            let retreats = travel != nil && SceneLayoutRules.matches(#"\baway from\b"#, movementText)
+                && !SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, movementText)
             var possibleMovement: [LayoutMovement] = [.staying]
             if !silent {
                 if follows { possibleMovement.append(.following) }
                 if passes { possibleMovement.append(.passing) }
                 possibleMovement.append(.approaching)
                 if enters { possibleMovement.append(.arriving) }
-                if exits || escapes { possibleMovement += [.withdrawing, .leaving] }
+                if exits || escapes || retreats { possibleMovement += [.withdrawing, .leaving] }
                 if escapes { possibleMovement.append(.fleeing) }
             }
             var movement = LayoutSlot("How does \(label) travel in this shot?", possibleMovement.map(\.rawValue))
@@ -315,7 +317,8 @@ extension SceneLayout {
                 "passing": "moves ahead of another person or leads them in the same direction",
                 "fleeing": "runs away from danger or pursuit",
             ]
-            if travel != nil && travel != "pose.sit_drive" { movement.preferences["approaching"] = 2 }
+            if retreats { movement.preferences["withdrawing"] = 5 }
+            else if travel != nil && travel != "pose.sit_drive" { movement.preferences["approaching"] = 2 }
             if role.peer != nil && travel == nil { movement.preferences["staying"] = 4 }
             let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
                 follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""
