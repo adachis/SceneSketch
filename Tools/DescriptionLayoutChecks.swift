@@ -20,8 +20,12 @@ enum DescriptionLayoutChecks {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let service = RenderService()
         var failures: [String] = []
-        for scheme in [ColorScheme.light, .dark] {
-            if (mode == "fallback" || mode == "no-catalog" || mode == "legacy") && scheme == .dark { break }
+        let themes: [ColorScheme] = switch ProcessInfo.processInfo.environment["SCENESKETCH_CHECK_THEME"] {
+        case "light": [.light]
+        case "dark": [.dark]
+        default: mode == "fallback" || mode == "no-catalog" || mode == "legacy" ? [.light] : [.light, .dark]
+        }
+        for scheme in themes {
             do {
                 try await run(mode: mode, scheme: scheme, output: output, service: service)
             } catch {
