@@ -148,14 +148,34 @@ enum SceneLayoutBlocking {
     }
 
     static func beside(_ point: SIMD3<Double>, in set: CatalogSetInfo, avoiding supports: [CatalogSpotInfo]) -> [JSONValue] {
-        let obstacles = supports.compactMap { position(.object(["spot": .string($0.id)]), in: supports) }
+        var obstacles: [(point: SIMD3<Double>, clearance: Double)] = []
+        for support in supports {
+            let mark = JSONValue.object(["spot": .string(support.id)])
+            guard let seat = position(mark, in: supports) else { continue }
+            obstacles.append((seat, 0.65))
+            // A table or desk can sit in front of its catalog seat mark.
+            // Keep the approach on its side, outside the tabletop footprint.
+            if support.kind == "seat",
+               support.id.hasPrefix("table_") || support.id.hasPrefix("booth_") || support.id == "desk_chair",
+               let yaw = support.yaw {
+                let depth = support.id.hasPrefix("booth_") ? 0.56 : 0.8
+                let angle = yaw * .pi / 180
+                let furniture = seat + SIMD3(-sin(angle) * depth, 0, -cos(angle) * depth)
+                obstacles.append((furniture, 0.78))
+                if set.id == "set.bar" {
+                    let opposite = sharedSeatOffsets(spot: support.id).last?[2] ?? 0
+                    let second = seat + SIMD3(sin(angle) * opposite, 0, cos(angle) * opposite)
+                    obstacles.append((second, 0.65))
+                }
+            }
+        }
         let offsets: [(Double, Double)] = [(0, 0.9), (0, -0.9), (-0.9, 0), (0.9, 0),
                                           (-0.75, 0.65), (0.75, 0.65), (-0.75, -0.65), (0.75, -0.65)]
         let width = (set.size?.first ?? 8) / 2 - 0.25
         let depth = (set.size?.last ?? 8) / 2 - 0.25
         return offsets.map { point + SIMD3($0.0, 0, $0.1) }.filter { candidate in
             abs(candidate.x) <= width && abs(candidate.z) <= depth &&
-                obstacles.allSatisfy { hypot($0.x - candidate.x, $0.z - candidate.z) > 0.65 }
+                obstacles.allSatisfy { hypot($0.point.x - candidate.x, $0.point.z - candidate.z) > $0.clearance }
         }.map(at)
     }
 
