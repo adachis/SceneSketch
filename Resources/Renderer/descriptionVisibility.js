@@ -6,16 +6,18 @@ import { cameraObstacles, isCameraClear } from './cameraClearance.js';
 const up = new THREE.Vector3(0, 1, 0);
 const degrees = Math.PI / 180;
 
-function meshesFor(node) {
+function meshesFor(node, includeTransparent = false) {
   const meshes = [];
   node?.traverseVisible((object) => {
-    if (object.isMesh && !object.userData.isOutline && !isTransparentOrGlassMesh(object)) meshes.push(object);
+    if (object.isMesh && !object.userData.isOutline && (includeTransparent || !isTransparentOrGlassMesh(object))) {
+      meshes.push(object);
+    }
   });
   return meshes;
 }
 
 function measureObject(node, id, kind, owner = null) {
-  const meshes = meshesFor(node);
+  const meshes = meshesFor(node, kind === 'prop');
   if (!meshes.length) return null;
   const bounds = new THREE.Box3();
   for (const mesh of meshes) {
@@ -43,7 +45,7 @@ function inView(point, camera) {
 
 // Search with the original lens first. The second pass widens by one lens step.
 export function verifyDescriptionVisibility({
-  camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec, checkOnly = false,
+  camera, finalCam, camSpec, castList, candidates, setGroup, staticPropGroups = [], walls, setSpec, checkOnly = false,
 }) {
   const pov = camSpec.side_intent === 'pov' || /^pov$/i.test(camSpec.shot);
   const close = /close-up/i.test(camSpec.shot) || String(camSpec.look_at).endsWith('.hands');
@@ -76,7 +78,7 @@ export function verifyDescriptionVisibility({
       if (!id || !node.name.startsWith('held_')) return;
       const held = measureObject(node, id, 'prop', entry);
       if (held) {
-        heldObjects.push(held);
+        heldObjects.push({ ...held, meshes: meshesFor(node) });
         if (propIDs.has(id)) measuredProps.push(held);
       }
     });
@@ -85,11 +87,16 @@ export function verifyDescriptionVisibility({
       meshes: meshesFor(entry.charRoot).filter((mesh) => !heldObjects.some((held) => held.meshes.includes(mesh))),
     };
   });
-  const requiredObjects = candidates.flatMap((candidate) => {
-    if (!furniture.has(candidate.reportId) && !(candidate.isStaticProp && propIDs.has(candidate.reportId))) return [];
-    const target = measureObject(candidate.node, candidate.reportId, candidate.isStaticProp ? 'prop' : 'furniture');
+  const requiredFurniture = candidates.flatMap((candidate) => {
+    if (candidate.isStaticProp || !furniture.has(candidate.reportId)) return [];
+    const target = measureObject(candidate.node, candidate.reportId, 'furniture');
     return target ? [target] : [];
-  }).concat(measuredProps);
+  });
+  const requiredStaticProps = staticPropGroups.filter((node) => propIDs.has(node.name))
+    .map((node) => measureObject(node, node.name, 'prop')).filter(Boolean);
+  const requiredSetParts = wallObjects.filter((wall) => furniture.has(wall.id))
+    .map((wall) => ({ ...wall, kind: 'set' }));
+  const requiredObjects = [...requiredFurniture, ...requiredStaticProps, ...measuredProps, ...requiredSetParts];
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const requiredActors = castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const blockers = candidates.concat(wallObjects, heldObjects, actorObjects).filter((item) => item.bounds || item.box);
@@ -109,9 +116,10 @@ export function verifyDescriptionVisibility({
     ray.near = camera.near;
     ray.far = distance - 0.045;
     for (const blocker of blockers) {
+      const bounds = blocker.bounds || blocker.box;
       if (blocker.node === item || (owner && !includeOwner && blocker.owner === owner) ||
-          !blocker.node?.visible || !ray.ray.intersectBox(blocker.bounds || blocker.box, hitPoint) ||
-          hitPoint.distanceTo(camera.position) > ray.far) continue;
+          !blocker.node?.visible || !ray.ray.intersectBox(bounds, hitPoint) ||
+          (!bounds.containsPoint(camera.position) && hitPoint.distanceTo(camera.position) > ray.far)) continue;
       intersections.length = 0;
       ray.intersectObjects(blocker.meshes, false, intersections);
       if (intersections.length) {

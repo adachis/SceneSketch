@@ -128,6 +128,38 @@ const { SceneSketchRenderer } = await import('../renderer.js');
   console.log('PASS: generated marks, eye position, named opening aim, and action framing');
 }
 
+{
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const wall = new THREE.Group();
+  for (const [x, z] of [[2, -1], [0, 0.5], [2, 3]]) {
+    const section = new THREE.Mesh(new THREE.BoxGeometry(1, 2.8, 0.05), new THREE.MeshBasicMaterial());
+    section.position.set(x, 1.4, z);
+    wall.add(section);
+  }
+  const setGroup = new THREE.Group().add(wall);
+  setGroup.updateMatrixWorld(true);
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, 0.02),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.4 }));
+  glass.name = 'prop.glass';
+  glass.position.set(0, 1.43, 0.3);
+  glass.updateMatrixWorld(true);
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.45, 0);
+  const head = new THREE.Vector3(0, 1.5, 1.4);
+  const actor = { id: 'actor', position: new THREE.Vector3(0, 0, 1.4), headWorld: head };
+  const result = verifyDescriptionVisibility({
+    camera, finalCam: { position: camera.position.clone(), target: head.clone() },
+    camSpec: { shot: 'medium', required_props: [glass.name] }, castList: [actor], candidates: [],
+    setGroup, staticPropGroups: [glass],
+    walls: new Map([['wall', wall]]), setSpec: { interior: true, size: [6, 3, 8] }, checkOnly: true,
+  });
+  const [visibility, propVisibility] = result.requiredVisibility;
+  assert.equal(visibility.inFrustum, true);
+  assert.equal(visibility.visible, 0, 'a wall section can occlude a ray whose origin is inside the wall group bounds');
+  assert.equal(propVisibility.visible, 1, 'required transparent props are measured even when they cannot block sightlines');
+  console.log('PASS: sightlines intersect wall sections when the camera is inside the wall group bounds');
+}
+
 // --- Fix 6: Pinned camera test (reviewer script + OTS + behind-subject) ---
 {
   const setSpec = {

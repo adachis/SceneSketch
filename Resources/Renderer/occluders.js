@@ -612,7 +612,9 @@ export function resolveCameraAndHideOccluders({
   const candById = new Map(candidates.map((c) => [c.id, c]));
   if (!checkOnly) for (const c of candidates) c.node.visible = true;
   if (camSpec?.verify_visibility && !camSpec.pinned) {
-    return verifyDescriptionVisibility({ camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec, checkOnly });
+    return verifyDescriptionVisibility({
+      camera, finalCam, camSpec, castList, candidates, setGroup, staticPropGroups, walls, setSpec, checkOnly,
+    });
   }
 
   const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
