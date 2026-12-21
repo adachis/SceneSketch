@@ -1393,6 +1393,7 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
 
   const lookAt = spec.look_at ?? spec.target;
   const target = resolveLookAtPoint(lookAt, safeCastMap, setSpec);
+  if (spec.vantage && !lookAt && safeCastMap.size === 0) target.y = 0.9;
   const shotLower = String(spec.shot || 'wide').toLowerCase().trim();
   if (spec.side_intent === 'pov' && anchorSubject && !Array.isArray(from.position)) {
     const eye = anchorSubject.eyeCenterWorld || anchorSubject.headWorld;
@@ -1683,7 +1684,12 @@ export function resolveCamera(cameraSpec, castMap, setSpec, options = {}) {
     }
   }
 
-  if (spec.frame_action && !isPinned && !setSpec?.interior) {
+  if (spec.verify_visibility && !isPinned && setSpec?.interior &&
+      !spec.outside_opening && !spec.vantage_opening) {
+    position.copy(clampInsideRoom(position, setSpec, 0.14, true));
+  }
+
+  if (spec.frame_action && !isPinned && !setSpec?.interior && !spec.vantage_opening) {
     // Exterior locations with building facades still define which side is outdoors.
     position.copy(clampInsideRoom(position, { ...setSpec, interior: true }, 0.06));
   }

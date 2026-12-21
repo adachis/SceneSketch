@@ -1,0 +1,411 @@
+import Foundation
+import simd
+
+struct LayoutBounds: Equatable, Sendable {
+    var min: SIMD3<Double>
+    var max: SIMD3<Double>
+
+    var center: SIMD3<Double> { (min + max) / 2 }
+
+    func union(_ other: Self) -> Self {
+        Self(min: simd_min(min, other.min), max: simd_max(max, other.max))
+    }
+
+    func distance(to point: SIMD3<Double>) -> Double {
+        let delta = simd_max(simd_max(min - point, point - max), .zero)
+        return hypot(delta.x, delta.z)
+    }
+
+    func overlapsBody(at point: SIMD3<Double>, radius: Double) -> Bool {
+        max.y > point.y + 0.12 && min.y < point.y + 1.65 && distance(to: point) < radius
+    }
+}
+
+struct LayoutGeometry: Equatable, Sendable {
+    struct Feature: Equatable, Sendable {
+        let node: String
+        let label: String
+        let bounds: LayoutBounds
+        let spot: String?
+    }
+
+    struct Mark: Equatable, Sendable {
+        let id: String
+        let feature: String
+        let direction: String
+        let uses: Set<String>
+        let position: SIMD3<Double>
+        let yaw: Double
+
+        var label: String {
+            switch direction {
+            case "head", "foot": "at the \(direction) of the \(feature)"
+            case "service": "behind the \(feature), service side"
+            case "customer": "across the \(feature), customer side"
+            default: "beside the \(feature), \(direction) side"
+            }
+        }
+    }
+
+    let features: [Feature]
+    let marks: [Mark]
+    let limits: SIMD2<Double>
+
+    func isFree(_ point: SIMD3<Double>, radius: Double = 0.22) -> Bool {
+        Self.isFree(point, radius: radius, limits: limits, features: features)
+    }
+
+    private static func isFree(_ point: SIMD3<Double>, radius: Double, limits: SIMD2<Double>, features: [Feature]) -> Bool {
+        abs(point.x) + radius <= limits.x && abs(point.z) + radius <= limits.y &&
+            !features.contains { $0.bounds.overlapsBody(at: point, radius: radius) }
+    }
+
+    static func load(set: CatalogSetInfo, from url: URL) -> Self? {
+        guard let size = set.size, size.count == 3, let data = try? Data(contentsOf: url),
+              data.count >= 20, data.prefix(4) == Data([0x67, 0x6c, 0x54, 0x46]),
+              data[16..<20] == Data([0x4a, 0x53, 0x4f, 0x4e]) else { return nil }
+        let length = Int(data[12..<16].enumerated().reduce(UInt32(0)) { $0 | (UInt32($1.element) << ($1.offset * 8)) })
+        guard data.count >= 20 + length,
+              let scene = try? JSONDecoder().decode(LayoutGLTF.self, from: data[20..<(20 + length)]) else { return nil }
+
+        let spots = set.spots ?? []
+        let limits = SIMD2(size[0], size[2]) / 2 - SIMD2(repeating: set.interior == true ? 0.10 : 0)
+        let furniture = scene.furniture()
+        let features: [Feature] = furniture.map { node, bounds in
+            let label = featureName(node)
+            let matching = spots.filter { spot in
+                featureName(spot.id) == label || featureName(spot.id) == featureName(node, keepNumber: true) ||
+                (spot.kind == "counter" && label == "desk" && spot.id.contains("reception"))
+            }
+            let spot = matching.min {
+                bounds.distance(to: vector($0.position) ?? .zero) < bounds.distance(to: vector($1.position) ?? .zero)
+            }
+            return Feature(node: node, label: label, bounds: bounds, spot: spot?.id)
+        }
+        let seats = spots.filter { $0.kind == "seat" }.compactMap { vector($0.position) }
+        var marks: [Mark] = []
+        for feature in features {
+            let box = feature.bounds
+            guard box.min.y < 0.25, box.max.y > 0.26,
+                  feature.spot != nil || matchesFurniture(feature.label) else { continue }
+            let spot = spots.first { $0.id == feature.spot }
+            let yaw = (spot?.yaw ?? 0) * .pi / 180
+            let front = SIMD3(-sin(yaw), 0, -cos(yaw))
+            let right = SIMD3(-front.z, 0, front.x)
+            let directions = [("front", front), ("back", -front), ("left", -right), ("right", right)]
+            let isBed = feature.label == "bed"
+            let isCounter = feature.label.contains("counter") || feature.label == "desk" || feature.label == "bar"
+            let span = box.max - box.min
+            let alongX = span.x >= span.z
+            let customer = (alongX ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(1, 0, 0))
+            let nearbySeats = seats.filter { box.distance(to: $0) < 1.65 }
+            let roomSide = nearbySeats.isEmpty ? -box.center :
+                nearbySeats.reduce(.zero, +) / Double(nearbySeats.count) - box.center
+            let customerDirection = simd_dot(customer, roomSide) >= 0 ? customer : -customer
+            for (direction, normal) in directions {
+                var uses: Set<String> = [direction]
+                if isBed && abs(simd_dot(front, normal)) > 0.9 {
+                    uses.insert(direction == "front" ? "foot" : "head")
+                }
+                if isCounter && abs(simd_dot(customerDirection, normal)) > 0.9 {
+                    uses.insert(simd_dot(customerDirection, normal) > 0 ? "customer" : "service")
+                }
+                let edge = abs(normal.x) * span.x / 2 + abs(normal.z) * span.z / 2
+                let tangent = SIMD3(-normal.z, 0, normal.x)
+                let reach = abs(tangent.x) * span.x / 2 + abs(tangent.z) * span.z / 2
+                let center = SIMD3(box.center.x, 0, box.center.z)
+                for (index, offset) in [0, -reach * 0.55, reach * 0.55].enumerated() {
+                    if index > 0 && reach < 0.48 { continue }
+                    let point = center + normal * (edge + 0.28) + tangent * offset
+                    guard isFree(point, radius: 0.22, limits: limits, features: features) else { continue }
+                    let label = ["service", "customer", "head", "foot"].first { uses.contains($0) } ?? direction
+                    let face = atan2(normal.x, normal.z) * 180 / .pi
+                    marks.append(Mark(id: "side:\(feature.node):\(direction):\(index)", feature: feature.label,
+                                      direction: label, uses: uses, position: point, yaw: face))
+                    if index == 0 { break }
+                }
+            }
+        }
+        return Self(features: features, marks: marks, limits: limits)
+    }
+
+    static func vector(_ values: [Double]?) -> SIMD3<Double>? {
+        guard let values, values.count == 3, values.allSatisfy(\.isFinite) else { return nil }
+        return SIMD3(values[0], values[1], values[2])
+    }
+
+    static func featureName(_ name: String, keepNumber: Bool = false) -> String {
+        var words = name.lowercased().split(separator: "_").map(String.init)
+        words.removeAll { ["mesh", "body", "main", "single", "office", "kitchen", "front", "apron"].contains($0) }
+        if !keepNumber { words.removeAll { Int($0) != nil } }
+        let joined = words.joined(separator: " ")
+        if joined.hasPrefix("bar top") { return "bar counter" }
+        if joined.hasPrefix("reception") && (joined.contains("desk") || joined.contains("counter")) { return "reception counter" }
+        if joined == "desk chair" && name != "desk_chair_mesh" && name != "desk_chair" { return "desk" }
+        if joined.hasPrefix("counter") { return "counter" }
+        if joined.hasPrefix("bar stool") { return "stool" }
+        if joined.hasPrefix("bar table") { return "table" }
+        if joined.hasPrefix("booth") && !joined.contains("mug") { return "booth" }
+        if joined == "waiting bench" || joined == "street bench" { return "bench" }
+        return joined
+    }
+
+    private static func matchesFurniture(_ label: String) -> Bool {
+        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|boulder)\b"#, label)
+    }
+
+    static func mentions(_ feature: String, in text: String) -> Bool {
+        let words: String
+        switch feature {
+        case "bed": words = "bed|mattress"
+        case "couch": words = "couch|sofa"
+        case "stove": words = "stove|oven|range"
+        case "desk": words = "desk|workstation"
+        case "reception counter": words = "reception (?:counter|desk)|counter"
+        case "bar counter": words = "bar counter|counter|bar"
+        case "porch steps": words = "porch|steps|stairs"
+        case "boulder overlook": words = "boulder|rock"
+        default: words = NSRegularExpression.escapedPattern(for: feature)
+        }
+        return !feature.isEmpty && SceneLayoutRules.matches("\\b(?:" + words + ")s?\\b", text.lowercased())
+    }
+
+    func sideOptions(for activity: String, pose: CatalogPoseInfo) -> [(mark: Mark, preference: Float)] {
+        guard [.standing, .kneeling, .crouching].contains(pose.layoutPosture) else { return [] }
+        let text = activity.lowercased()
+        var directions: [(String, String)] = []
+        directions.append((#"\b(?:behind|back of|service side)\b"#, "service"))
+        directions.append((#"\b(?:across|in front of|customer side|front of)\b"#, "customer"))
+        directions.append((#"\b(?:behind|back of)\b"#, "back"))
+        directions.append((#"\b(?:in front of|front side|front of)\b"#, "front"))
+        for side in ["left", "right", "head", "foot"] { directions.append(("\\b" + side + "\\b", side)) }
+        let requested = directions.filter { SceneLayoutRules.matches($0.0, text) }.map(\.1)
+        let near = SceneLayoutRules.matches(#"\b(?:beside|next to|near|by|at|along|lean\w*|against|opposite|side of|end of)\b"#, text)
+        let hits = marks.filter { mark in
+            if pose.id == "pose.lean_counter" && !mark.feature.contains("counter") && mark.feature != "desk" { return false }
+            return Self.mentions(mark.feature, in: text)
+        }
+        return hits.map { mark in
+            let match = requested.firstIndex { mark.uses.contains($0) }
+            var score: Float = near ? 5 : 1
+            if let match { score += max(3, 10 - Float(match) * 2) }
+            if pose.id == "pose.lean_counter" { score += 5 }
+            if mark.id.hasSuffix(":0") { score += 1 }
+            return (mark, score)
+        }.sorted { $0.1 > $1.1 }
+    }
+}
+
+private struct LayoutGLTF: Decodable {
+    struct Node: Decodable {
+        let name: String?
+        let matrix: [Double]?
+        let translation: [Double]?
+        let rotation: [Double]?
+        let scale: [Double]?
+        let children: [Int]?
+        let mesh: Int?
+
+        var transform: simd_double4x4 {
+            if let m = matrix, m.count == 16 {
+                return simd_double4x4(columns: (SIMD4(m[0], m[1], m[2], m[3]), SIMD4(m[4], m[5], m[6], m[7]),
+                                                SIMD4(m[8], m[9], m[10], m[11]), SIMD4(m[12], m[13], m[14], m[15])))
+            }
+            let q = rotation.flatMap { $0.count == 4 ? simd_quatd(ix: $0[0], iy: $0[1], iz: $0[2], r: $0[3]) : nil }
+            var m = q.map { simd_double4x4($0) } ?? matrix_identity_double4x4
+            let s = LayoutGeometry.vector(scale) ?? SIMD3(repeating: 1)
+            m.columns.0 *= s.x
+            m.columns.1 *= s.y
+            m.columns.2 *= s.z
+            let t = LayoutGeometry.vector(translation) ?? .zero
+            m.columns.3 = SIMD4(t.x, t.y, t.z, 1)
+            return m
+        }
+    }
+
+    struct Mesh: Decodable {
+        struct Primitive: Decodable { let attributes: [String: Int] }
+        let primitives: [Primitive]
+    }
+
+    struct Accessor: Decodable {
+        let min: [Double]?
+        let max: [Double]?
+    }
+
+    let nodes: [Node]
+    let meshes: [Mesh]
+    let accessors: [Accessor]
+
+    func furniture() -> [(String, LayoutBounds)] {
+        guard let group = nodes.first(where: { $0.name == "furniture" }) else { return [] }
+        return (group.children ?? []).compactMap { index in
+            guard nodes.indices.contains(index), let name = nodes[index].name,
+                  let bounds = bounds(of: index, parent: group.transform, depth: 0) else { return nil }
+            return (name, bounds)
+        }
+    }
+
+    private func bounds(of index: Int, parent: simd_double4x4, depth: Int) -> LayoutBounds? {
+        guard nodes.indices.contains(index), depth < 64 else { return nil }
+        let node = nodes[index]
+        let transform = parent * node.transform
+        var result: LayoutBounds?
+        func include(_ box: LayoutBounds) { result = result.map { $0.union(box) } ?? box }
+        if let index = node.mesh, meshes.indices.contains(index) {
+            for primitive in meshes[index].primitives {
+                guard let position = primitive.attributes["POSITION"], accessors.indices.contains(position),
+                      let min = LayoutGeometry.vector(accessors[position].min),
+                      let max = LayoutGeometry.vector(accessors[position].max) else { continue }
+                for x in [min.x, max.x] {
+                    for y in [min.y, max.y] {
+                        for z in [min.z, max.z] {
+                            let world = transform * SIMD4(x, y, z, 1)
+                            let corner = SIMD3(world.x, world.y, world.z)
+                            include(LayoutBounds(min: corner, max: corner))
+                        }
+                    }
+                }
+            }
+        }
+        for child in node.children ?? [] {
+            if let box = bounds(of: child, parent: transform, depth: depth + 1) { include(box) }
+        }
+        return result
+    }
+}
+
+enum LayoutRelation: String, CaseIterable {
+    case across, beside, behind, front, facing
+
+    var phrase: String {
+        switch self {
+        case .across: "across from"
+        case .beside: "beside"
+        case .behind: "behind"
+        case .front: "in front of"
+        case .facing: "facing"
+        }
+    }
+
+    static func match(in text: String, toward peer: String) -> Self? {
+        let prefixes: [(Self, String)] = [
+            (.across, #"\b(?:across from|opposite)\s+"#),
+            (.beside, #"\b(?:beside|next to|alongside|side by side with)\s+"#),
+            (.behind, #"\bbehind\s+"#),
+            (.front, #"\bin front of\s+"#),
+            (.facing, #"\b(?:fac(?:e|es|ing)|turned toward)\s+"#),
+        ]
+        return prefixes.first {
+            SceneLayoutRules.matches($0.1 + #"(?:the\s+)?"# + peer + #"(?!['’]s)"#, text.lowercased())
+        }?.0
+    }
+
+    func placements(relativeTo peer: JSONValue, in set: CatalogSetInfo, activity: String) -> [JSONValue] {
+        guard let geometry = set.geometry,
+              let point = SceneLayoutBlocking.position(peer["at"], in: set.spots ?? []) else { return [] }
+        let support = (set.spots ?? []).first { $0.id == peer["at"]?["spot"]?.stringValue }
+        let yaw = (peer["facing"]?["yaw"]?.doubleValue ?? support?.yaw ?? 0) * .pi / 180
+        let forward = SIMD3(-sin(yaw), 0, -cos(yaw))
+        let right = SIMD3(-forward.z, 0, forward.x)
+        let nearbySurface = geometry.features
+            .filter { ($0.label.contains("table") || $0.label == "desk" || $0.label.contains("counter")) &&
+                $0.bounds.distance(to: point) < 0.85 &&
+                (Self.across == self || LayoutGeometry.mentions($0.label, in: activity)) }
+            .min { $0.bounds.distance(to: point) < $1.bounds.distance(to: point) }
+        if self == .across, let surface = nearbySurface {
+            let fromCenter = point - surface.bounds.center
+            let marks = geometry.marks.filter {
+                $0.id.hasPrefix("side:" + surface.node + ":") &&
+                    simd_dot($0.position - surface.bounds.center, SIMD3(fromCenter.x, 0, fromCenter.z)) < -0.1
+            }
+            if !marks.isEmpty { return marks.map { SceneLayoutBlocking.at($0.position) } }
+        }
+        let directions: [SIMD3<Double>] = switch self {
+        case .across, .front, .facing: [forward, (forward + right) / 1.414, (forward - right) / 1.414]
+        case .behind: [-forward, (-forward + right) / 1.414, (-forward - right) / 1.414]
+        case .beside: [right, -right, forward, -forward]
+        }
+        return directions.flatMap { direction in
+            [0.78, 1.08, 1.38].compactMap { distance in
+                let candidate = SIMD3(point.x, 0, point.z) + direction * distance
+                return geometry.isFree(candidate) ? SceneLayoutBlocking.at(candidate) : nil
+            }
+        }
+    }
+}
+
+struct LayoutVantage {
+    let id: String
+    let label: String
+    let preference: Float
+    var point: SIMD3<Double>? = nil
+    var outsideOpening: String? = nil
+
+    static func options(in set: CatalogSetInfo, description: String, names: [String], codes: [String]) -> [Self] {
+        let text = description.lowercased()
+        let source = text.range(of: #"\b(?:from|through|view(?:ed)? (?:past|over)|looking past)\s+[^,.;]+"#, options: .regularExpression)
+            .map { String(text[$0]) } ?? ""
+        let through = SceneLayoutRules.matches(#"\b(?:through|outside|from the hood)\b"#, source)
+        var result: [Self] = []
+        for opening in set.openings ?? [] {
+            let noun = Scene3DHelper.humanLabel(opening.id.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)).lowercased()
+            let named = LayoutGeometry.mentions(noun, in: source)
+                || (opening.kind == "door" && SceneLayoutRules.matches(#"\b(?:doorway|entrance|threshold)\b"#, source))
+                || (opening.kind == "window" && SceneLayoutRules.matches(#"\bwindow\b"#, source))
+                || (opening.id == "windshield" && SceneLayoutRules.matches(#"\b(?:hood|windscreen)\b"#, source))
+            let position = LayoutGeometry.vector(opening.position)
+            let spot = set.spots?.first { $0.id == opening.id }
+            for (side, anchor) in [("inside", opening.inside ?? spot?.inside), ("outside", opening.outside ?? spot?.outside)] {
+                let outside = side == "outside"
+                if outside && !through { continue }
+                guard let point = LayoutGeometry.vector(anchor?.position) ?? (outside ? nil : position) else { continue }
+                result.append(Self(id: "vantage:\(side):\(opening.id)",
+                                   label: "from \(side) the \(noun), looking in",
+                                   preference: named ? (outside == through ? 15 : 5) : -2,
+                                   point: point, outsideOpening: outside ? opening.id : nil))
+            }
+        }
+
+        for spot in set.spots ?? [] {
+            guard let point = LayoutGeometry.vector(spot.position) else { continue }
+            let feature = LayoutGeometry.featureName(spot.id)
+            let named = LayoutGeometry.mentions(feature, in: source)
+                || (spot.id.contains("porch") && source.contains("porch"))
+                || (spot.id.hasPrefix("rear_") && SceneLayoutRules.matches(#"\b(?:rear|back) seat\b"#, source))
+                || (spot.id == "passenger_seat" && source.contains("passenger"))
+            result.append(Self(id: "vantage:spot:" + spot.id,
+                               label: "from beside the " + Scene3DHelper.humanLabel(spot.id).lowercased(),
+                               preference: named ? 10 : -3, point: point))
+        }
+        for mark in set.geometry?.marks ?? [] where !source.isEmpty && LayoutGeometry.mentions(mark.feature, in: source) {
+            let matchesSide = mark.uses.contains { source.contains($0) } ||
+                (mark.uses.contains("service") && source.contains("behind")) ||
+                (mark.uses.contains("customer") && source.contains("across"))
+            result.append(Self(id: "vantage:" + mark.id, label: "from " + mark.label,
+                               preference: matchesSide ? 16 : 7, point: mark.position))
+        }
+        for (name, code) in zip(names, codes) {
+            let named = SceneLayoutRules.matches(#"\bbehind\s+(?:the\s+)?"# + SceneLayoutRules.namePattern(name, among: names), source)
+            result.append(Self(id: "behind_person:" + code, label: "from behind " + name,
+                               preference: named ? 14 : -2))
+        }
+        return result.sorted { $0.preference == $1.preference ? $0.id < $1.id : $0.preference > $1.preference }
+    }
+
+    func configure(_ camera: inout [String: JSONValue], set: CatalogSetInfo, height: String, anchor: String?) {
+        if let point {
+            let ceiling = set.size.flatMap { $0.count == 3 ? $0[1] : nil } ?? 3
+            let fullHeight = height == "high" ? (set.interior == true ? ceiling - 0.25 : 3.3)
+                : height == "low" ? 0.55 : 1.5
+            let y = set.interior == true && outsideOpening == nil ? min(ceiling - 0.15, fullHeight) : fullHeight
+            camera["from"] = .object(["position": .array([.double(point.x), .double(y), .double(point.z)]),
+                                      "height": .string(height)])
+            camera["vantage"] = .string(id)
+            if let outsideOpening { camera["vantage_opening"] = .string(outsideOpening) }
+        } else if let anchor {
+            camera["from"] = .object(["behind": .string(anchor), "distance": .double(2.4), "height": .string(height)])
+            camera["vantage"] = .string(id)
+        }
+    }
+}

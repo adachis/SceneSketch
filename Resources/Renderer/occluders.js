@@ -1,4 +1,5 @@
 import './detmath.js';
+import { verifyDescriptionVisibility } from './descriptionVisibility.js';
 import * as THREE from './vendor/three/build/three.module.js';
 import { clampInsideRoom, isBehindForeground, fovDegToLensMm, gridPos, gridScore, hideOccludingWalls } from './cameraResolver.js';
 import { cameraObstacles, clearCameraPosition, isCameraClear } from './cameraClearance.js';
@@ -609,6 +610,9 @@ export function resolveCameraAndHideOccluders({
   const candidates = collectCandidateOccluders(setGroup, staticPropGroups, castList, setSpec);
   const candById = new Map(candidates.map((c) => [c.id, c]));
   for (const c of candidates) c.node.visible = true;
+  if (camSpec?.verify_visibility && !camSpec.pinned) {
+    return verifyDescriptionVisibility({ camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec });
+  }
 
   const shotLower = String(camSpec?.shot || '').toLowerCase().trim();
   const isPOV = shotLower === 'pov' || camSpec?.side_intent === 'pov';

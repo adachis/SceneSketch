@@ -211,6 +211,15 @@ function normalizeCamera(rawCam, warnings) {
   if (ownProp(rawCam, 'frame_action') === true) out.frame_action = true;
   if (ownProp(rawCam, 'readable_cast') === true) out.readable_cast = true;
   if (ownProp(rawCam, 'geometry_clearance') === true) out.geometry_clearance = true;
+  if (ownProp(rawCam, 'verify_visibility') === true) out.verify_visibility = true;
+  for (const key of ['vantage', 'vantage_opening']) {
+    const value = ownProp(rawCam, key);
+    if (typeof value === 'string' && value) out[key] = value;
+  }
+  for (const key of ['required_furniture', 'required_props']) {
+    const value = ownProp(rawCam, key);
+    if (Array.isArray(value)) out[key] = value.filter((id) => typeof id === 'string' && id);
+  }
   if (ownProp(rawCam, 'inside_vehicle') === true) out.inside_vehicle = true;
   const throughOpening = ownProp(rawCam, 'through_opening');
   if (typeof throughOpening === 'string' && throughOpening) out.through_opening = throughOpening;

@@ -586,7 +586,7 @@ export async function render(sceneInput, options = {}) {
   camera.updateMatrixWorld(true);
 
   const beforeOcclusionRecovery = camera.position.clone();
-  const { hiddenWalls, hiddenObjects, subjectCoverage } = resolveCameraAndHideOccluders({
+  const { hiddenWalls, hiddenObjects, subjectCoverage, requiredVisibility } = resolveCameraAndHideOccluders({
     camera,
     finalCam,
     camSpec,
@@ -617,9 +617,10 @@ export async function render(sceneInput, options = {}) {
   // Diagnostics.
   const castDiagnostics = castList.map((entry) => {
     const screenBox = projectScreenBox(entry.charRoot, camera, width, height);
-    const inFrustum = isScreenBoxInFrustum(screenBox, width, height);
+    const verified = requiredVisibility?.find((item) => item.kind === 'cast' && item.id === entry.id);
+    const inFrustum = verified?.inFrustum ?? isScreenBoxInFrustum(screenBox, width, height);
     const cov = subjectCoverage.get(entry.id) || { headVisible: inFrustum ? 1 : 0, torsoVisible: inFrustum ? 1 : 0 };
-    const occluded = inFrustum && cov.headVisible < 0.85 && cov.torsoVisible < 0.85;
+    const occluded = inFrustum && (verified ? verified.visible < 0.6 : cov.headVisible < 0.85 && cov.torsoVisible < 0.85);
 
     const yawRad = entry.yaw * DEG2RAD;
     const charFwdXZ = new THREE.Vector2(-Math.sin(yawRad), -Math.cos(yawRad)).normalize();
@@ -632,6 +633,7 @@ export async function render(sceneInput, options = {}) {
       id: entry.id,
       inFrustum,
       occluded,
+      occlusionFraction: verified ? 1 - verified.visible : undefined,
       screenBox,
       facingCamera,
       headVisible: cov.headVisible,
@@ -652,6 +654,7 @@ export async function render(sceneInput, options = {}) {
       cast: castDiagnostics,
       hiddenWalls,
       hiddenObjects,
+      requiredVisibility,
       settled,
       camera: {
         position: camera.position.toArray(),

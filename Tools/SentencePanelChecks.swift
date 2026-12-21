@@ -82,6 +82,10 @@ enum SentencePanelChecks {
                          + "\(mark) at \(position ?? "unknown"), held \(props.isEmpty ? "none" : props.joined(separator: ", "))"
                          + framing)
         }
+        for item in diagnostics?.requiredVisibility ?? [] where item.kind != "cast" {
+            let percent = Int((item.visible * 100).rounded())
+            lines.append("Required \(item.kind) \(item.id): in frame \(item.inFrustum), visible \(percent)%")
+        }
         let camera = diagnostics?.camera
         let position = camera?.position?.map { String(format: "%.2f", $0) }.joined(separator: ", ") ?? "unknown"
         lines.append("Camera: \(scene["camera"]?["shot"]?.stringValue ?? "unknown"), "

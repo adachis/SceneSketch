@@ -127,6 +127,9 @@ extension SceneLayout {
             \(postureNote) \(gazeNote)
             """
 
+            let actionPoses: [String] = descriptionDriven
+                ? SceneLayoutRules.actionPoses(in: activity, insideVehicle: insideVehicle) : []
+            let firstActionPose = actionPoses.lazy.compactMap { id in possiblePoses.first { $0.id == id } }.first
             let hasInstrumentPose = possiblePoses.contains { pose in
                 pose.requiredProp.map { requirement in
                     instruments.contains { $0 == requirement || $0 == "prop." + requirement || $0.hasPrefix("prop." + requirement + "_") }
@@ -135,7 +138,8 @@ extension SceneLayout {
             let sleep = descriptionDriven && SceneLayoutRules.matches(#"\b(?:asleep|sleep\w*|snooz\w*|doz\w*|nap\w*)\b"#, activity)
             let seatSleep = sleep && SceneLayoutRules.matches(#"\b(?:seat|chair|stool)\b"#, activity)
             let favored: LayoutPosture? = if let posture = role.posture { posture }
-                else if hasInstrumentPose { .standing }
+                else if let firstActionPose { firstActionPose.layoutPosture }
+                else if hasInstrumentPose && !seatCue { .standing }
                 else if seatSleep { .sitting }
                 else if sleep && SceneLayoutRules.matches(#"\b(?:bed|couch|bench|sofa)\b"#, activity) { .lying }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:one|both) knees)\b"#, activity) { .kneeling }
@@ -154,7 +158,7 @@ extension SceneLayout {
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
             if let favored {
-                posture.preferences[favored.rawValue] = passenger ? 10
+                posture.preferences[favored.rawValue] = passenger || firstActionPose != nil ? 11
                     : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [
@@ -206,7 +210,9 @@ extension SceneLayout {
                     descriptionDriven || $0 != "pose.sit_floor" || floorMentioned || !hasSeat || earlier == "pose.sit_floor"
                 })
                 let restPose = sleep && stance == .sitting ? ["pose.sit_slumped"] : []
-                for id in instrumentPoses { posePreferences[id] = 8 }
+                let exact = actionPoses.filter { id in compatible.contains { $0.id == id } }
+                for (index, id) in exact.enumerated() { posePreferences[id] = max(8, 14 - Float(index) * 3) }
+                for id in instrumentPoses { posePreferences[id, default: 0] += 8 }
                 for id in restPose { posePreferences[id] = 5 }
                 if let travel { posePreferences[travel] = 5 }
                 if passenger {
@@ -233,7 +239,7 @@ extension SceneLayout {
                 }
                 if descriptionDriven, let match = ranked.first { posePreferences[match, default: 0] += 1 }
                 let tail = descriptionDriven ? compatible.map(\.id) : compatible.prefix(4).map(\.id)
-                let options = (instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
+                let options = (exact + instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
                                + [earlier].compactMap { $0 } + ranked + usual + tail)
                     .filter { valid.contains($0) && seen.insert($0).inserted }
                 optionsByPosture[stance.rawValue] = (silent && !descriptionDriven ? earlier.map { [$0] } : nil)
@@ -348,7 +354,7 @@ extension SceneLayout {
                     in: actorActions[index], catalog: props, asInstruments: true
                 ).contains(where: { $0.id == prop.id }) ? prop : nil
             }
-            let attached = usedInstrument ?? chosen ?? implied
+            let attached = usedInstrument ?? (descriptionDriven && pose.id == "pose.talk_phone" ? implied : nil) ?? chosen ?? implied
             guard let movement = LayoutMovement(rawValue: selected[0]) else { throw SceneLayoutError.invalidChoices }
             decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, facing: selected[3], movement: movement))
         }

@@ -1,0 +1,245 @@
+import * as THREE from './vendor/three/build/three.module.js';
+import { isTransparentOrGlassMesh } from './normalize.js';
+import { clampInsideRoom, fovDegToLensMm, isBehindForeground } from './cameraResolver.js';
+import { cameraObstacles, isCameraClear } from './cameraClearance.js';
+
+const up = new THREE.Vector3(0, 1, 0);
+const degrees = Math.PI / 180;
+
+function meshesFor(node) {
+  const meshes = [];
+  node?.traverseVisible((object) => {
+    if (object.isMesh && !object.userData.isOutline && !isTransparentOrGlassMesh(object)) meshes.push(object);
+  });
+  return meshes;
+}
+
+function measureObject(node, id, kind, owner = null) {
+  const meshes = meshesFor(node);
+  if (!meshes.length) return null;
+  const bounds = new THREE.Box3();
+  for (const mesh of meshes) {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    bounds.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
+  }
+  if (bounds.isEmpty()) return null;
+  const center = bounds.getCenter(new THREE.Vector3());
+  const size = bounds.getSize(new THREE.Vector3());
+  const points = [center];
+  for (const x of [-0.32, 0.32]) {
+    for (const y of [-0.26, 0.26]) {
+      for (const z of [-0.32, 0.32]) {
+        points.push(center.clone().add(new THREE.Vector3(x, y, z).multiply(size)));
+      }
+    }
+  }
+  return { id, kind, owner, node, bounds, meshes, points, center };
+}
+
+function inView(point, camera) {
+  const p = point.clone().project(camera);
+  return Math.abs(p.x) < 0.98 && Math.abs(p.y) < 0.98 && p.z > -1 && p.z < 1;
+}
+
+// Search with the original lens first. The second pass widens by one lens step.
+export function verifyDescriptionVisibility({
+  camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec,
+}) {
+  const pov = camSpec.side_intent === 'pov' || /^pov$/i.test(camSpec.shot);
+  const foreground = camSpec.side_intent === 'over_shoulder'
+    ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
+  const focusID = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
+  const focus = castList.find((entry) => entry.id === focusID);
+  const exteriorID = camSpec.vantage_opening || camSpec.outside_opening;
+  const opening = setSpec.openings?.find((value) => value.id === exteriorID);
+  const constrained = Boolean(camSpec.vantage || opening || foreground || pov);
+  const angled = ['low', 'high'].includes(camSpec.from?.height);
+  const initialPosition = camera.position.clone();
+  const initialTarget = finalCam.target.clone();
+  const initialFov = camera.fov;
+  const exterior = Boolean(opening?.position && opening?.through_dir);
+  const wallPoint = exterior ? new THREE.Vector3(...opening.position) : null;
+  const normal = exterior ? new THREE.Vector3(...opening.through_dir).normalize() : null;
+  const interior = setSpec.interior === true;
+  const obstacles = cameraObstacles(setGroup, candidates.filter((candidate) => candidate.isStaticProp).map((candidate) => candidate.node));
+  const wallObjects = [...walls.values()].map((node) => measureObject(node, node.name, 'wall')).filter(Boolean);
+  const furniture = new Set(camSpec.required_furniture || []);
+  const propIDs = new Set(camSpec.required_props || []);
+  const measuredProps = [];
+  const heldObjects = [];
+  const actorObjects = castList.map((entry) => {
+    entry.charRoot?.traverseVisible((node) => {
+      const info = node.userData.pickInfo;
+      const id = info?.heldPropId || (info?.kind === 'prop' ? info.id : null);
+      if (!id || !node.name.startsWith('held_')) return;
+      const held = measureObject(node, id, 'prop', entry);
+      if (held) {
+        heldObjects.push(held);
+        if (propIDs.has(id)) measuredProps.push(held);
+      }
+    });
+    return {
+      owner: entry, node: entry.charRoot, bounds: entry.bounds,
+      meshes: meshesFor(entry.charRoot).filter((mesh) => !heldObjects.some((held) => held.meshes.includes(mesh))),
+    };
+  });
+  const requiredObjects = candidates.flatMap((candidate) => {
+    if (!furniture.has(candidate.reportId) && !(candidate.isStaticProp && propIDs.has(candidate.reportId))) return [];
+    const target = measureObject(candidate.node, candidate.reportId, candidate.isStaticProp ? 'prop' : 'furniture');
+    return target ? [target] : [];
+  }).concat(measuredProps);
+  const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
+  const requiredActors = castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const blockers = candidates.concat(wallObjects, heldObjects, actorObjects).filter((item) => item.bounds || item.box);
+  const ray = new THREE.Raycaster();
+  const direction = new THREE.Vector3();
+  const hitPoint = new THREE.Vector3();
+  const intersections = [];
+
+  function blocked(point, item, owner) {
+    direction.copy(point).sub(camera.position);
+    const distance = direction.length();
+    if (distance < 0.12) return false;
+    ray.set(camera.position, direction.divideScalar(distance));
+    ray.near = camera.near;
+    ray.far = distance - 0.045;
+    for (const blocker of blockers) {
+      if (blocker.node === item || (owner && blocker.owner === owner) ||
+          !blocker.node?.visible || !ray.ray.intersectBox(blocker.bounds || blocker.box, hitPoint) ||
+          hitPoint.distanceTo(camera.position) > ray.far) continue;
+      intersections.length = 0;
+      ray.intersectObjects(blocker.meshes, false, intersections);
+      if (intersections.length) return true;
+    }
+    return false;
+  }
+
+  function samples(points, node, owner) {
+    const framed = points.filter((point) => inView(point, camera));
+    const seen = framed.filter((point) => !blocked(point, node, owner)).length;
+    return { inFrustum: framed.length / points.length >= 0.6, visible: seen / Math.max(1, framed.length) };
+  }
+
+  const framedPoint = (entry) => entry.headWorld || entry.position;
+  function evaluate() {
+    const subjectCoverage = new Map();
+    const visibility = [];
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const measureActor = (entry) => {
+      const head = framedPoint(entry);
+      const hip = entry.hipsWorld || entry.position;
+      const chest = entry.chestWorld || head.clone().lerp(hip, 0.3);
+      const offsets = (point, width) => [-width, 0, width].map((offset) => point.clone().addScaledVector(right, offset));
+      const headSamples = samples(offsets(head, 0.055), entry.charRoot, entry);
+      const torsoSamples = samples([...offsets(chest, 0.09), ...offsets(chest.clone().lerp(hip, 0.45), 0.11)],
+                                   entry.charRoot, entry);
+      const shoulder = entry === foreground;
+      const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
+      const visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
+        : headSamples.visible * 0.65 + (torsoSamples.inFrustum ? torsoSamples.visible : headSamples.visible) * 0.35;
+      const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
+      const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
+      const supportInFrame = floor == null || inView(floor, camera);
+      subjectCoverage.set(entry.id, { headVisible: headSamples.visible, torsoVisible: torsoSamples.visible });
+      return { id: entry.id, kind: 'cast', inFrustum: inFrustum && supportInFrame, visible };
+    };
+    requiredActors.forEach((entry) => visibility.push(measureActor(entry)));
+    for (const object of requiredObjects) {
+      const result = samples(object.points, object.node, object.owner);
+      visibility.push({ id: object.id, kind: object.kind, ...result });
+    }
+    const passing = (item) => item.inFrustum && item.visible >= 0.6;
+    const deficit = visibility.reduce((sum, item) => sum +
+      (item.inFrustum ? 0 : 1) + Math.max(0, 0.6 - item.visible), 0);
+    return { visibility, subjectCoverage, passing: visibility.every(passing), deficit };
+  }
+
+  function setCamera(position, target, fov) {
+    camera.position.copy(position);
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+  }
+
+  function positionAllowed(position) {
+    if (wallPoint && position.clone().sub(wallPoint).dot(normal) < 0.15) return false;
+    if (foreground && focus && focus !== foreground &&
+        !isBehindForeground(position, framedPoint(foreground), framedPoint(focus), foreground.yaw)) return false;
+    return isCameraClear(position, camera, obstacles);
+  }
+
+  const groupAim = new THREE.Vector3();
+  const points = requiredActors.map(framedPoint).concat(requiredObjects.map((item) => item.center));
+  for (const point of points) groupAim.add(point);
+  if (points.length) groupAim.divideScalar(points.length);
+  else groupAim.copy(initialTarget);
+
+  let best = null;
+  const seen = new Set();
+  function tryView(position, target, fov, penalty) {
+    if (interior && !exterior) position = clampInsideRoom(position, setSpec, pov ? 0.055 : 0.14, true);
+    const key = [...position.toArray(), ...target.toArray(), fov].map((n) => Math.round(n * 100)).join(',');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    setCamera(position, target, fov);
+    if (!positionAllowed(position)) return false;
+    const evaluation = evaluate();
+    const score = evaluation.deficit + penalty;
+    if (!best || score < best.score) best = { position, target, fov, evaluation, score };
+    return evaluation.passing;
+  }
+
+  const baseline = initialPosition.clone().sub(initialTarget).setY(0);
+  if (baseline.lengthSq() < 0.01) baseline.set(0, 0, 1);
+  const wide = Math.min(88, initialFov + Math.max(10, initialFov * 0.27));
+  const aim = initialTarget.clone().lerp(groupAim, foreground ? 0.28 : 0.72);
+  const radial = baseline.clone().normalize();
+  const truck = radial.clone().cross(up);
+  const nearby = [
+    [0, 0, 0], [0.35, 0, 0], [0, 0.25, 0], [0, -0.25, 0], [0.55, 0.25, 0], [0.55, -0.25, 0],
+    [0, 0, 0.28], [0.3, 0.2, 0.28], [0.3, -0.2, 0.28], [0, 0, -0.2], [-0.45, 0, 0],
+  ];
+  const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
+  search: for (const fov of [initialFov, wide]) {
+    if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
+    if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
+    if (pov) continue;
+    for (const [dolly, slide, rise] of nearby) {
+      const position = initialPosition.clone().addScaledVector(radial, dolly).addScaledVector(truck, slide);
+      position.y = Math.max(0.32, position.y + (angled ? 0 : rise));
+      if (tryView(position, aim, fov, 0.09 + position.distanceTo(initialPosition) * 0.14)) break search;
+    }
+    if (constrained) continue;
+    for (const angle of angles) {
+      const position = aim.clone().add(baseline.clone().applyAxisAngle(up, angle * degrees).multiplyScalar(1.12));
+      position.y = initialPosition.y;
+      if (tryView(position, aim, fov, 0.22 + Math.abs(angle) * 0.001)) break search;
+      if (angled) continue;
+      position.y += 0.3;
+      if (tryView(position, aim, fov, 0.25 + Math.abs(angle) * 0.001)) break search;
+    }
+  }
+
+  if (!best) {
+    const center = interior && !exterior ? clampInsideRoom(initialPosition, setSpec, 0.14, true) : initialPosition;
+    const position = center.clone();
+    for (const offset of [0.2, -0.2, 0.42, -0.42, 0.65, -0.65]) {
+      if (tryView(center.clone().addScaledVector(truck, offset), aim, wide, 0.5)) break;
+    }
+    if (!best) {
+      setCamera(position, initialTarget, initialFov);
+      best = { position, target: initialTarget, fov: initialFov, evaluation: evaluate() };
+    }
+  }
+  setCamera(best.position, best.target, best.fov);
+  finalCam.position.copy(best.position);
+  finalCam.target.copy(best.target);
+  finalCam.fov = best.fov;
+  finalCam.lens_mm = Math.round(100 * fovDegToLensMm(best.fov)) / 100;
+  const requiredVisibility = best.evaluation.visibility.concat(missing.map((id) => ({
+    id, kind: propIDs.has(id) ? 'prop' : 'furniture', inFrustum: false, visible: 0,
+  })));
+  return { hiddenWalls: [], hiddenObjects: [], subjectCoverage: best.evaluation.subjectCoverage,
+    target: best.target, requiredVisibility };
+}

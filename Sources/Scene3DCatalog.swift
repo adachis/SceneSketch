@@ -26,6 +26,8 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
         let id: String
         let kind: String?
         let position: [Double]?
+        var inside: CatalogSpotInfo.Side? = nil
+        var outside: CatalogSpotInfo.Side? = nil
     }
 
     let id: String
@@ -36,6 +38,12 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
     var size: [Double]? = nil
     var openings: [Opening]? = nil
     var description: String? = nil
+    var file: String? = nil
+    var geometry: LayoutGeometry? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, interior, tags, spots, size, openings, description, file
+    }
 
     var layoutDescription: String {
         let setting = interior == true ? "interior" : "outdoors"
@@ -81,6 +89,7 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
         case "pose.fight_block": return "shield"
         case "pose.sit_read", "pose.stand_read": return "book"
         case "pose.carry_box": return "box"
+        case "pose.talk_phone": return "smartphone"
         case "pose.hold_out_give": return "any"
         case "pose.smoke", "pose.stand_smoke", "pose.sit_smoke": return "cigarette"
         case "pose.lean_binoculars", "pose.look_binoculars": return "binoculars"
@@ -215,7 +224,12 @@ final class Scene3DCatalogStore {
             invalidate()
         }
         let decoder = JSONDecoder()
-        let sets = (try? decoder.decode([CatalogSetInfo].self, from: Data(contentsOf: root.appendingPathComponent("sets/manifest.json")))) ?? []
+        var sets = (try? decoder.decode([CatalogSetInfo].self, from: Data(contentsOf: root.appendingPathComponent("sets/manifest.json")))) ?? []
+        for index in sets.indices {
+            guard let file = sets[index].file, URL(fileURLWithPath: file).lastPathComponent == file else { continue }
+            let url = root.appendingPathComponent("sets").appendingPathComponent(file)
+            sets[index].geometry = LayoutGeometry.load(set: sets[index], from: url)
+        }
         let poses = (try? decoder.decode([CatalogPoseInfo].self, from: Data(contentsOf: root.appendingPathComponent("poses/manifest.json")))) ?? []
         let props = (try? decoder.decode([CatalogPropInfo].self, from: Data(contentsOf: root.appendingPathComponent("props/manifest.json")))) ?? []
         let cast = (try? decoder.decode([CatalogCastEntry].self, from: Data(contentsOf: root.appendingPathComponent("cast/manifest.json")))) ?? []
@@ -259,6 +273,13 @@ struct Scene3DDiagnostics: Codable, Equatable, Sendable {
         var torsoVisible: Double? = nil
     }
 
+    struct RequiredElement: Codable, Equatable, Sendable {
+        let id: String
+        let kind: String
+        let inFrustum: Bool
+        let visible: Double
+    }
+
     struct Camera: Codable, Equatable, Sendable {
         let side: String?
         let requestedSide: String?
@@ -272,6 +293,7 @@ struct Scene3DDiagnostics: Codable, Equatable, Sendable {
     let cast: [CastMember]?
     let hiddenWalls: [String]?
     let warnings: [String]?
+    var requiredVisibility: [RequiredElement]? = nil
 }
 
 enum Scene3DHelper {

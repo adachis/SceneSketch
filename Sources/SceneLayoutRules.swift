@@ -247,8 +247,8 @@ enum SceneLayoutRules {
     static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
 
     static func cameraHeight(in action: String) -> String? {
-        if matches(#"\b(?:low[- ]angle|from below|from ground level|looking up at)\b"#, action) { return "low" }
-        if matches(#"\b(?:high[- ]angle|from above|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
+        if matches(#"\b(?:low[- ]angle|low (?:shot|view)|street level|from below|from ground level|looking up at)\b"#, action) { return "low" }
+        if matches(#"\b(?:high[- ]angle|high (?:shot|view)|from (?:high )?above|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
         return nil
     }
 
@@ -256,7 +256,7 @@ enum SceneLayoutRules {
         let sizes: [(String, CameraShot)] = [
             (#"\b(?:extreme|tight) close[- ]up\b"#, .extremeClose),
             (#"\bmedium close[- ]up\b"#, .mediumClose),
-            (#"\b(?:close[- ]up|close on)\b"#, .close),
+            (#"\b(?:close[- ]up|close on|tight (?:shot|view))\b"#, .close),
             (#"\b(?:extreme|very) wide (?:shot|view|angle)\b"#, .extremeWide),
             (#"\bwide (?:shot|view|angle)\b"#, .wide),
             (#"\bmedium (?:shot|view|angle)\b"#, .medium),
@@ -264,6 +264,22 @@ enum SceneLayoutRules {
             (#"\bover[- ]the[- ]shoulder\b"#, .shoulder),
         ]
         return sizes.first { matches($0.0, action) }?.1
+    }
+
+    static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
+        let seated = matches(#"\b(?:sit(?:s|ting)?|sat|seated)\b"#, text)
+        let actions: [(String, String)] = [
+            (#"\b(?:on both knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
+            (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
+            (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
+            (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),
+            (#"\b(?:phone\b[^.!?]{0,32}\bear|(?:talk\w* on|answer\w*|listen\w* (?:on|to))[^.!?]{0,28}\bphone|on the phone)\b"#, "pose.talk_phone"),
+            (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
+        ]
+        let exact = actions.compactMap { pattern, pose in
+            matches(pattern, text) && !(pose == "pose.talk_phone" && (seated || insideVehicle)) ? pose : nil
+        }
+        return exact + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
     struct PropMention {
