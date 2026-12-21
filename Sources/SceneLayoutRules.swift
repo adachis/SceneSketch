@@ -258,7 +258,7 @@ enum SceneLayoutRules {
 
     static let towardViewer = #"\b(?:toward(?:s)?|at|straight at|coming at) (?:us|the (?:viewer|lens|camera))\b"#
     static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
-    static let gazeToward = #"\b(?:look\w*|glanc\w*|turn\w*|star(?:e\w*|ing)|gaz\w*|fac(?:e\w*|ing)|watch\w*|peer\w*)\s+(?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
+    static let gazeToward = #"\b(?:(?:eyes|gaze)\s+(?:follow\w*|track\w*)|look\w*|glanc\w*|turn\w*|star(?:e\w*|ing)|gaz\w*|fac(?:e\w*|ing)|watch\w*|peer\w*)\s+(?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
 
     static func readsAsTravelAway(_ action: String) -> Bool {
         matches(awayFromViewer, action) || matches(

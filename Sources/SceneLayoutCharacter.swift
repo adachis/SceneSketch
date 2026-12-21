@@ -332,8 +332,9 @@ extension SceneLayout {
                 let namedView = facingHint.hasPrefix("window:") && SceneLayoutRules.matches(
                     #"\b(?:look\w*|peer\w*|watch\w*|gaz\w*|star\w*)\b"#, activity
                 )
-                facing.preferences[facingHint] = namedView || facingHint == shoulderFacing ||
-                    (descriptionDriven && facingHint == peerGaze) ? 6 : 2
+                facing.preferences[facingHint] = if facingHint == peerGaze { 11 }
+                    else if namedView || facingHint == shoulderFacing { 6 }
+                    else { 2 }
             }
             if descriptionDriven && names.count == 1 && SceneLayoutRules.cameraHeight(in: lowerAction) != nil,
                peerGaze == nil && possibleAim == nil {

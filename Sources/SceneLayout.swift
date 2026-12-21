@@ -446,8 +446,12 @@ struct SceneLayout: Sendable {
         let outsideView = SceneLayoutRules.matches(#"\b(?:from|viewed from) outside\b"#, lowerAction)
             && SceneLayoutRules.matches(#"\bwindow\b"#, lowerAction)
         let lookingOut = actorActions.indices.map { index in
-            decisions[index].facing.hasPrefix("window:")
-                && SceneLayoutRules.matches(lookOutPattern, actorActions[index].lowercased())
+            let facing = decisions[index].facing
+            let matchesOpening = descriptionDriven && set.openings?.contains {
+                $0.kind == "window" && facing == "opening:" + $0.id
+            } == true
+            return (facing.hasPrefix("window:") || matchesOpening) &&
+                SceneLayoutRules.matches(lookOutPattern, actorActions[index].lowercased())
         }
         let movements = decisions.map(\.movement)
         let motionActions = actorActions.map { $0.isEmpty && characters.count == 1 ? lowerAction : $0.lowercased() }
