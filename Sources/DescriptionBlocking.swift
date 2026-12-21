@@ -140,4 +140,14 @@ enum DescriptionBlocking {
         }
         return nil
     }
+
+    static func groupTarget(for index: Int, names: [String], activity: String) -> [Int] {
+        let cue = #"\b(?:speak\w*|talk\w*|chat\w*|whisper\w*|look\w*|turn\w*|wav\w*|shows?|showing|stands?|sits?|kneels?)\b[^.!?;]{0,55}\bthem\b"#
+        guard SceneLayoutRules.matches(cue, activity.lowercased()) else { return [] }
+        let groups = Dictionary(grouping: names.indices.filter { $0 != index }) { peer in
+            names[peer].replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression)
+        }
+        let candidates = groups.values.filter { $0.count > 1 }
+        return candidates.count == 1 ? candidates[0] : []
+    }
 }

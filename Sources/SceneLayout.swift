@@ -535,6 +535,9 @@ struct SceneLayout: Sendable {
             options: .regularExpression
         ).flatMap { lowerAction[$0].split(separator: " ").last }.map(String.init) : nil
         let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
+        let groupTargets = descriptionDriven ? actorActions.enumerated().map {
+            DescriptionBlocking.groupTarget(for: $0.offset, names: names, activity: $0.element)
+        } : names.map { _ in [Int]() }
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
         var formationActors = Set<Int>()
         for (index, character) in characters.enumerated() {
@@ -590,6 +593,7 @@ struct SceneLayout: Sendable {
             let relationToPair: (LayoutRelation, Int)? = if let giver, roles[giver].peer == index { (.across, giver) }
                 else if pairedAcross && index == 1 { (.across, 0) }
                 else if sideBySide && index > 0 { (.beside, index - 1) }
+                else if let group = groupTargets[index].first { (.beside, group) }
                 else if index > 0 && names.count == 2 && SceneLayoutRules.matches(#"\b(?:stands?|kneels?|crouches?) nearby\b|\b(?:arm|hands?) (?:on|around) (?:his|her|their) (?:shoulder|waist|back|arm)\b"#, lowerAction) {
                     (.beside, 0)
                 } else if let sameGroup { (.beside, sameGroup) }
@@ -606,6 +610,9 @@ struct SceneLayout: Sendable {
                     jointRelations.append(.init(actor: index, peer: peer, kind: relation,
                                                 surfaces: relation == .across ? dividingSurfaces : [],
                                                 weight: relationToPair == nil ? 0.65 : 1))
+                }
+                for peer in groupTargets[index].dropFirst() {
+                    jointRelations.append(.init(actor: index, peer: peer, kind: .beside, weight: 0.65))
                 }
             }
             let helper: String? = if let (relation, peer) = relative,
@@ -1589,12 +1596,12 @@ struct SceneLayout: Sendable {
             }
         }
         let observed = codes.firstIndex(of: subject) ?? (cast.isEmpty ? nil : 0)
-        if side == "follow_behind" || towardView && side == "front" {
+        if side == "follow_behind" || descriptionDriven && (followView || towardView) {
             let directed: Set<Int> = descriptionDriven && !travelers.isEmpty ? travelers : Set([observed].compactMap { $0 })
-            let orientation = side == "follow_behind" ? "away_from_camera" : "camera"
+            let orientation = side == "follow_behind" || followView ? "away_from_camera" : "camera"
             for index in directed {
                 guard var fields = cast[index].objectValue, fields["pinned"] != .bool(true) else { continue }
-                if descriptionDriven && side == "follow_behind", motionActions.indices.contains(index),
+                if descriptionDriven && orientation == "away_from_camera", motionActions.indices.contains(index),
                     !SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, motionActions[index]),
                    let source = fields["leaving_from"]?.stringValue, source != "set" { continue }
                 fields["facing"] = .object(["toward": .string(orientation)])
@@ -1604,8 +1611,7 @@ struct SceneLayout: Sendable {
         if descriptionDriven, let anchor = chosenAnchor, let observed, anchor != observed,
            [.pov, .shoulder].contains(requestedSize), var fields = cast[anchor].objectValue,
            fields["pinned"] != .bool(true), let target = cast[observed]["id"],
-           let facing = fields["facing"]?["toward"]?.stringValue,
-           ["camera", "away_from_camera"].contains(facing) {
+           cue?.explicit == true || ["camera", "away_from_camera"].contains(fields["facing"]?["toward"]?.stringValue ?? "") {
             fields["facing"] = .object(["toward": target])
             cast[anchor] = .object(fields)
         }
@@ -1631,11 +1637,14 @@ struct SceneLayout: Sendable {
                       fields["leaving_from"] == nil else { continue }
                 if let peer = partners[index], let target = cast[peer]["id"] {
                     fields["facing"] = .object(["toward": target])
+                } else if let peer = groupTargets[index].first, let target = cast[peer]["id"] {
+                    fields["facing"] = .object(["toward": target])
                 } else if let acrossRoad, let point = SceneLayoutBlocking.position(fields["at"], in: spots),
                           let direction = SceneLayoutBlocking.direction(from: point, to: acrossRoad) {
                     fields["facing"] = SceneLayoutBlocking.facing(direction)
-                } else if let sharedTarget, (partners.isEmpty && travelers.contains(index)) ||
-                    SceneLayoutRules.matches(#"\b(?:watch\w*|look\w* at)\b"#, motionActions[index]) {
+                } else if let sharedTarget, !followView, !towardView,
+                          (partners.isEmpty && travelers.contains(index)) ||
+                          SceneLayoutRules.matches(#"\b(?:watch\w*|look\w* at)\b"#, motionActions[index]) {
                     fields["facing"] = .object(["toward": .string("spot:" + sharedTarget)])
                 }
                 cast[index] = .object(fields)
