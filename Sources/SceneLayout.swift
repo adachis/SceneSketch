@@ -629,7 +629,8 @@ struct SceneLayout: Sendable {
                 if let specificSpot { spotSlot.preferences[specificSpot] = vehicleSeat == nil ? 4 : 14 }
                 if let helper, let (relation, peer) = relative {
                     spotSlot.labels[helper] = relation.phrase + " " + names[peer]
-                    spotSlot.preferences[helper] = explicitRelations.isEmpty && relationToPair == nil ? 9 : 12
+                    let handContact = relation == .beside && roles[index].peer == peer && roles[index].gesture != nil
+                    spotSlot.preferences[helper] = handContact ? 16 : explicitRelations.isEmpty && relationToPair == nil ? 9 : 12
                 }
                 if pairedAcross, index == 0, seated, let geometry {
                     for seat in availableSeats {
@@ -1142,7 +1143,7 @@ struct SceneLayout: Sendable {
                 guard parts.count == 3, parts[0] == "relative", let relation = LayoutRelation(rawValue: String(parts[1])),
                       let peer = id(for: String(parts[2])) else { return nil as (LayoutRelation, String)? }
                 return (relation, peer)
-            }(), relation == .facing || relation == .across {
+            }(), relation == .facing || relation == .across || (relation == .beside && roles[index].gesture != nil) {
                 facing = ["toward": .string(peer)]
             }
             if through { facing["through"] = .bool(true) }
