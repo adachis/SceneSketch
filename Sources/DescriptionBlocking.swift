@@ -82,6 +82,10 @@ enum DescriptionBlocking {
             (#"\b(?:walk(?:s|ed|ing)?|strid(?:e|es|ing)|strode|pac(?:es|ed|ing)|march(?:es|ed|ing)?|hurr(?:y|ies|ied|ying))\b"#, "pose.walk_casual"),
         ]
         guard !insideVehicle else { return nil }
-        return motion.first { SceneLayoutRules.matches($0.0, text) }?.1
+        if let exact = motion.first(where: { SceneLayoutRules.matches($0.0, text) }) { return exact.1 }
+        guard SceneLayoutRules.matches(#"\b(?:head\w*|mov\w*|cross\w*|approach\w*|travel\w*)\b"#, text) else { return nil }
+        if SceneLayoutRules.matches(#"\b(?:runners?|sprinters?|joggers?)\b"#, text) { return "pose.run_sprint" }
+        if SceneLayoutRules.matches(#"\b(?:walkers?|hikers?|cyclists?|cross(?:es|ed|ing))\b"#, text) { return "pose.walk_casual" }
+        return nil
     }
 }

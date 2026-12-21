@@ -95,7 +95,7 @@ enum SceneLayoutRules {
         let places = placeTerms.filter { matches($0.0, text) }.map(\.1)
         let furniture = DescriptionBlocking.furnitureMention(in: text)
         let roomAndPassage = places.contains("corridor")
-        let outsideEntrance = matches(#"\b(?:front door|entrance|steps|doorway)\s+(?:to|of)\s+(?:a |the )?(?:house|home)\b"#, text)
+        let outsideEntrance = matches(#"\b(?:front door|entrance|steps|doorway)\s+(?:to|of)\s+(?:a |the )?(?:house|home)\b|\b(?:outside|up to|in front of)\s+(?:of )?(?:a |the |their |his |her )?(?:house|home)\b"#, text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
             var score: Float = namedRooms.contains(set.id) ? 6 : 0
             let spots = set.spots ?? []
@@ -258,6 +258,12 @@ enum SceneLayoutRules {
 
     static let towardViewer = #"\b(?:toward(?:s)?|at|straight at|coming at) (?:us|the (?:viewer|lens|camera))\b"#
     static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
+
+    static func readsAsTravelAway(_ action: String) -> Bool {
+        matches(awayFromViewer, action) || matches(
+            #"\b(?:walk|run|head|move|stride|jog|drive|march|step|hurr|sprint)\w*\s+(?:straight\s+)?away\b(?!\s+from\b)"#, action
+        )
+    }
 
     static func cameraHeight(in action: String) -> String? {
         if matches(#"\b(?:low[- ]angle|low (?:shot|view|on)|street level|from below|from ground level|looking up at)\b"#, action) { return "low" }
@@ -444,6 +450,12 @@ enum SceneLayoutRules {
             guard let suffix = lower.range(of: #" #[0-9]+$"#, options: .regularExpression) else { return nil }
             return String(lower[..<suffix.lowerBound])
         })
+        func startsSecondaryAction(_ tail: Substring) -> Bool {
+            if matches(#"^\s*(?:\([^()]*\)\s*)?(?:stand(?:s|ing)|seated|sits?|sitting|lying|asleep|sleep\w*|doz\w*|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#, String(tail)) {
+                return true
+            }
+            return descriptionDriven && matches(#"^\s*(?:on|in) (?:an? |the )?(?:stool|seat|chair|bench|booth)\b"#, String(tail))
+        }
         for clause in clauses {
             let found = mentions(in: clause)
             if matches(#"^\s*(?:his|her|their) (?:eyes?|gaze)\b"#, clause), !active.isEmpty {
@@ -484,14 +496,23 @@ enum SceneLayoutRules {
             }
             let groupFirst = !descriptionDriven || grouped.contains(mainNames.first?.index ?? -1)
             if !grouped.isEmpty && groupFirst {
-                let singledOut = descriptionDriven ? main.range(
+                let independent = descriptionDriven ? mainNames.first {
+                    !grouped.contains($0.index) && startsSecondaryAction(main[$0.range.upperBound...])
+                } : nil
+                let shared = independent.map { String(main[..<$0.range.upperBound]) } ?? main
+                let singledOut = descriptionDriven ? shared.range(
                     of: #"(?:,\s*|\band\s+)one(?: of them)?\s+(?=with\b|hold\w*\b|carr\w*\b|wear\w*\b|speak\w*\b|look\w*\b)"#,
                     options: .regularExpression
                 ) : nil
                 for (offset, index) in grouped.enumerated() {
-                    actions[index].append(offset > 0 ? singledOut.map { String(main[..<$0.lowerBound]) } ?? main : main)
+                    actions[index].append(offset > 0 ? singledOut.map { String(shared[..<$0.lowerBound]) } ?? shared : shared)
                 }
-                active = grouped
+                if let independent {
+                    actions[independent.index].append(String(main[independent.range.lowerBound...]))
+                    active = [independent.index]
+                } else {
+                    active = grouped
+                }
             } else if let first = mainNames.first {
                 var owners = [first.index]
                 var end = first.range.upperBound
@@ -502,15 +523,19 @@ enum SceneLayoutRules {
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
-                    } else if matches(#"^\s*(?:\([^()]*\)\s*)?(?:standing|seated|sitting|lying|asleep|sleep\w*|doz\w*|facing|hold\w*|walk\w*|run\w*|lagg?ing|following|trailing|behind [^,.;]{1,35} (?:in |giving )?(?:close )?pursuit)\b"#,
-                                      String(main[next.range.upperBound...])) ||
-                        (descriptionDriven && matches(#"^\s*(?:on|in) (?:an? |the )?(?:stool|seat|chair|bench|booth)\b"#,
-                                                      String(main[next.range.upperBound...]))) {
+                    } else if startsSecondaryAction(main[next.range.upperBound...]) {
                         independent = next
                         break
                     }
                 }
-                let endOfAction = independent?.range.lowerBound ?? main.endIndex
+                let endOfAction: String.Index
+                if let independent, descriptionDriven,
+                   matches(#"\b(?:beside|next to|near|across from|opposite|behind|in front of|facing|looking at)\s+(?:the |a |an |his |her |their )?(?:seated |standing )?$"#,
+                           String(main[..<independent.range.lowerBound])) {
+                    endOfAction = independent.range.upperBound
+                } else {
+                    endOfAction = independent?.range.lowerBound ?? main.endIndex
+                }
                 let owned = main[..<endOfAction]
                 let otherDetails = mainNames.compactMap { reference -> Range<String.Index>? in
                     guard !owners.contains(reference.index) || owners.count > 1,

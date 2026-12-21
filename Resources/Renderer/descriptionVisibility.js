@@ -188,8 +188,10 @@ export function verifyDescriptionVisibility({
       const ahead = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       if (position.clone().sub(windowObserver.position).dot(ahead) > -0.09) return false;
     }
-    if (requiredActors.some((entry) =>
-      position.distanceTo(framedPoint(entry)) < 0.28 || entry.bounds?.containsPoint(position))) return false;
+    if (requiredActors.some((entry) => {
+      const clearance = close || entry === foreground ? 0.28 : 0.65;
+      return position.distanceTo(framedPoint(entry)) < clearance || entry.bounds?.containsPoint(position);
+    })) return false;
     return isCameraClear(position, camera, obstacles);
   }
 

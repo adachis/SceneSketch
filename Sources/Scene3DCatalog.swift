@@ -30,6 +30,13 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
         var outside: CatalogSpotInfo.Side? = nil
     }
 
+    struct Wall: Codable, Equatable, Sendable {
+        let id: String
+        let node: String?
+        let center: [Double]?
+        let normal: [Double]?
+    }
+
     let id: String
     let name: String
     let interior: Bool?
@@ -37,12 +44,13 @@ struct CatalogSetInfo: Codable, Equatable, Identifiable, Sendable {
     let spots: [CatalogSpotInfo]?
     var size: [Double]? = nil
     var openings: [Opening]? = nil
+    var walls: [Wall]? = nil
     var description: String? = nil
     var file: String? = nil
     var geometry: LayoutGeometry? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, interior, tags, spots, size, openings, description, file
+        case id, name, interior, tags, spots, size, openings, walls, description, file
     }
 
     var layoutDescription: String {

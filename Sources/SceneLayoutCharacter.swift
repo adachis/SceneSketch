@@ -144,8 +144,11 @@ extension SceneLayout {
             \(postureNote) \(gazeNote)
             """
 
-            let actionPoses: [String] = descriptionDriven
+            var actionPoses: [String] = descriptionDriven
                 ? SceneLayoutRules.actionPoses(in: postureClause, insideVehicle: insideVehicle) : []
+            if phoneAtEar && !explicitSeat && !insideVehicle && !actionPoses.contains("pose.talk_phone") {
+                actionPoses.append("pose.talk_phone")
+            }
             let firstActionPose = actionPoses.lazy.compactMap { id in possiblePoses.first { $0.id == id } }.first
             let hasInstrumentPose = possiblePoses.contains { pose in
                 pose.requiredProp.map { requirement in
@@ -310,7 +313,7 @@ extension SceneLayout {
             }
             if descriptionDriven && travel != nil {
                 if SceneLayoutRules.matches(SceneLayoutRules.towardViewer, activity) { facing.preferences["camera"] = 7 }
-                if SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, activity) { facing.preferences["away_from_camera"] = 7 }
+                if SceneLayoutRules.readsAsTravelAway(activity) { facing.preferences["away_from_camera"] = 8 }
             }
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
@@ -358,6 +361,8 @@ extension SceneLayout {
                 "passing": "moves ahead of another person or leads them in the same direction",
                 "fleeing": "runs away from danger or pursuit",
             ]
+            if follows { movement.preferences["following"] = 9 }
+            if passes { movement.preferences["passing"] = 8 }
             if retreats { movement.preferences["withdrawing"] = 5 }
             else if travel != nil && travel != "pose.sit_drive" { movement.preferences["approaching"] = 2 }
             if role.peer != nil && travel == nil { movement.preferences["staying"] = 4 }

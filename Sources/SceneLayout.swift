@@ -471,11 +471,14 @@ struct SceneLayout: Sendable {
             return supportMarks.filter { $0.id.contains(furniture) || $0.kind == furniture }
         }
         let pairedAcross = characters.count == 2 && SceneLayoutRules.matches(
-            #"\b(?:across from|opposite) (?:one another|each other)\b"#, lowerAction
+            #"\b(?:(?:across from|opposite) (?:one another|each other)|opposite ends)\b"#, lowerAction
         )
         let sideBySide = characters.count > 1 && SceneLayoutRules.matches(
             #"\b(?:side by side|walk\w* together|run\w* together|stand\w* together)\b"#, lowerAction
         )
+        let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
+        let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
+        var formationActors = Set<Int>()
         for (index, character) in characters.enumerated() {
             let code = codes[index]
             let localAction = actorActions[index]
@@ -494,21 +497,38 @@ struct SceneLayout: Sendable {
             let furniture = roles[index].furniture ?? DescriptionBlocking.furnitureMention(in: lowerAction)
             let namedFurniture = descriptionDriven ? furnitureMarks(furniture) : []
             let grounded = [.standing, .kneeling, .crouching].contains(decision.posture)
-            let sideMarks = geometry?.sideOptions(for: lowerAction, pose: decision.pose) ?? []
+            let sideRequest: String
+            if SceneLayoutRules.matches(
+                #"\b(?:beside|behind|near|next to|in front of|across from) (?:it|that|the same one)\b"#, lowerAction
+            ), let geometry {
+                let references = Set(geometry.features.filter { LayoutGeometry.mentions($0.label, in: action) }.map(\.label))
+                sideRequest = references.count == 1 ? lowerAction + " " + (references.first ?? "") : lowerAction
+            } else { sideRequest = lowerAction }
+            let sideMarks = geometry?.sideOptions(for: sideRequest, pose: decision.pose) ?? []
             let explicitRelations = names.indices.filter { $0 != index }.compactMap { peer -> (LayoutRelation, Int)? in
                 let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
                 return LayoutRelation.match(in: lowerAction, toward: target).map { ($0, peer) }
             }
+            let sameGroup = travelers.contains(index) ? names.indices[..<index].first {
+                travelers.contains($0) && groupNames[$0] == groupNames[index]
+            } : nil
             let relationToPair: (LayoutRelation, Int)? = if pairedAcross && index == 1 { (.across, 0) }
                 else if sideBySide && index > 0 { (.beside, index - 1) }
-                else if index > 0 && names.count == 2 && SceneLayoutRules.matches(#"\b(?:stands?|kneels?|crouches?) nearby\b"#, lowerAction) {
+                else if index > 0 && names.count == 2 && SceneLayoutRules.matches(#"\b(?:stands?|kneels?|crouches?) nearby\b|\b(?:arm|hands?) (?:on|around) (?:his|her|their) (?:shoulder|waist|back|arm)\b"#, lowerAction) {
                     (.beside, 0)
-                } else { nil }
+                } else if let sameGroup { (.beside, sameGroup) }
+                else { nil }
             let relative = explicitRelations.first ?? relationToPair ?? roles[index].peer.map { (LayoutRelation.beside, $0) }
             let helper: String? = if let (relation, peer) = relative, grounded || (seated && relation == .across) {
                 "relative:" + relation.rawValue + ":" + codes[peer]
             } else { nil }
-            if helper != nil, let (_, peer) = relative { spatialRelations[index] = peer }
+            if helper != nil, let (relation, peer) = relative {
+                spatialRelations[index] = peer
+                if relation == .beside && (sideBySide || sameGroup != nil) && travelers.contains(peer) && travelers.contains(index) {
+                    formationActors.insert(peer)
+                    formationActors.insert(index)
+                }
+            }
             let nearFurniture = helper == nil ? [] : namedFurniture.map { "near:" + $0.id }
             let onBed = (decision.posture == .lying && !SceneLayoutRules.matches(#"\b(?:floor|ground)\b"#, lowerAction)) ||
                 (seated && (decision.pose.id == "pose.sit_bed_edge" || previousSpot?.kind == "bed"))
@@ -687,7 +707,8 @@ struct SceneLayout: Sendable {
             cue?.size != .pov && !lookingOutWindshield &&
             (SceneLayoutRules.matches(windshieldPhrase, lowered) ||
              descriptionDriven && SceneLayoutRules.matches(frontOfVehicle, lowered))
-        let followView = SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, lowered)
+        let followView = descriptionDriven ? SceneLayoutRules.readsAsTravelAway(lowered)
+            : SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, lowered)
         let towardView = descriptionDriven && SceneLayoutRules.matches(SceneLayoutRules.towardViewer, lowered)
         let angle = descriptionDriven ? SceneLayoutRules.cameraHeight(in: lowered) : nil
         let closeFace = descriptionDriven && SceneLayoutRules.matches(#"\b(?:close on|face|head and shoulders)\b"#, lowered) &&
@@ -745,8 +766,8 @@ struct SceneLayout: Sendable {
         }
         let timeCues: [(String, String)] = [
             (#"\b(?:at night|nighttime|midnight|after dark|moonlight)\b"#, "night"),
-            (#"\b(?:at dawn|at sunrise|in the morning)\b"#, "dawn"),
-            (#"\b(?:at dusk|at sunset|in the evening)\b"#, "dusk"),
+            (#"\b(?:at dawn|at sunrise|at dusk|at sunset|in the evening)\b"#, "evening"),
+            (#"\bin the morning\b"#, "day"),
         ]
         let timeCue = descriptionDriven ? timeCues.first { SceneLayoutRules.matches($0.0, lowered) }?.1 : nil
         let heightIndex = slots.count
@@ -755,7 +776,11 @@ struct SceneLayout: Sendable {
             height.preferences[angle] = 7
             slots.append(height)
         }
-        if let timeCue { slots.append(LayoutSlot("lighting time of day", [timeCue, "day", "night", "dawn", "dusk"])) }
+        if let timeCue {
+            var lighting = LayoutSlot("lighting time of day", [timeCue] + ["day", "evening", "night"].filter { $0 != timeCue })
+            lighting.preferences[timeCue] = 10
+            slots.append(lighting)
+        }
         slots += [
             LayoutSlot("camera shot size", sizes.map { Scene3DHelper.sceneShotString(for: $0) }),
             LayoutSlot("camera subject", codes + ["set"] + codes.map { $0 + ".hands" } + spotIDs.map { "spot:" + $0 }),
@@ -777,7 +802,7 @@ struct SceneLayout: Sendable {
             }
             slots[slots.count - 2] = subjectSlot
             if exteriorWindshield { slots[slots.count - 1].preferences["outside_window:windshield"] = 8 }
-            if followView { slots[slots.count - 1].preferences["follow_behind"] = 8 }
+            if followView { slots[slots.count - 1].preferences["follow_behind"] = 13 }
             if !exteriorWindshield && !outsideView {
                 for window in windows { slots[slots.count - 1].preferences["outside_window:" + window] = -3 }
                 slots[slots.count - 1].preferences["front"] = towardView || angle != nil || closeFace ? 6 : 1.5
@@ -876,19 +901,37 @@ struct SceneLayout: Sendable {
             occupiedPlacements.append(placement)
             if keepsPins || descriptionDriven, let point = SceneLayoutBlocking.position(placement, in: spots) { reservedPoints.append(point) }
         }
-        func freePosition(index: Int, spacing: Double) -> JSONValue {
+        func floorIsClear(_ placement: JSONValue, for pose: CatalogPoseInfo) -> Bool {
+            guard let geometry, let point = SceneLayoutBlocking.position(placement, in: spots) else { return true }
+            let support = spots.first { $0.id == placement["spot"]?.stringValue }
+            if placement["side"] == .string("outside") { return true }
+            if pose.id == "pose.lean_window" || pose.id == "pose.lean_doorway_peer" ||
+                (pose.id == "pose.lean_counter" && support != nil) { return true }
+            if [.sitting, .lying].contains(pose.layoutPosture),
+               support.map({ $0.kind == "seat" || $0.kind == "bed" || $0.affordances?.contains("sit") == true }) == true {
+                return true
+            }
+            return geometry.isFree(point, radius: 0.19)
+        }
+        func freePosition(index: Int, spacing: Double, for pose: CatalogPoseInfo? = nil) -> JSONValue {
             let width = max(0.3, (set.size?.first ?? 8) / 2 - 0.25)
             let depth = max(0.3, (set.size?.last ?? 8) / 2 - 0.25)
             let x = Double(index) * spacing
             let origin = SceneLayoutBlocking.at(SIMD3(descriptionDriven ? min(width, x) : x, 0, 0))
-            guard keepsPins || descriptionDriven, !isFree(origin) else { return origin }
+            func usable(_ mark: JSONValue) -> Bool {
+                isFree(mark) && (pose.map { floorIsClear(mark, for: $0) } ?? true)
+            }
+            guard keepsPins || descriptionDriven, !usable(origin) else { return origin }
+            var candidates: [SIMD3<Double>] = []
             for x in stride(from: -width, through: width, by: 0.6) {
                 for z in stride(from: -depth, through: depth, by: 0.6) {
-                    let point = SceneLayoutBlocking.at(SIMD3(x, 0, z))
-                    if isFree(point) { return point }
+                    candidates.append(SIMD3(x, 0, z))
                 }
             }
-            return origin
+            if descriptionDriven, let center = SceneLayoutBlocking.position(origin, in: spots) {
+                candidates.sort { hypot($0.x - center.x, $0.z) < hypot($1.x - center.x, $1.z) }
+            }
+            return candidates.lazy.map(SceneLayoutBlocking.at).first(where: usable) ?? origin
         }
         func placementCandidates(_ token: String, for pose: CatalogPoseInfo) -> [JSONValue] {
             if token.hasPrefix("relative:") {
@@ -958,7 +1001,8 @@ struct SceneLayout: Sendable {
             let placement: JSONValue
             if values[0] == "keep", let priorAt = priorCast[key]?["at"],
                let priorPoint = SceneLayoutBlocking.position(priorAt, in: spots),
-               !descriptionDriven || (isFree(priorAt) && supportIsFree(priorAt, for: physicalPose.layoutPosture)),
+               !descriptionDriven || (isFree(priorAt) && supportIsFree(priorAt, for: physicalPose.layoutPosture) &&
+                   floorIsClear(priorAt, for: physicalPose)),
                pinnedPoints.allSatisfy({ hypot(priorPoint.x - $0.x, priorPoint.z - $0.z) >= 0.55 }) {
                 placement = priorAt
             }
@@ -978,7 +1022,8 @@ struct SceneLayout: Sendable {
                 let shared = [sharedMarks[index]].compactMap { $0 }
                 let choices = (values[0].hasPrefix("relative:") ? [values[0]] + shared : shared + [values[0]]) + actorSpots[index]
                 if let match = choices.flatMap({ candidates(for: $0, pose: decision.pose) })
-                    .first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) }) {
+                    .first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) &&
+                        floorIsClear($0, for: physicalPose) }) {
                     placement = match
                 } else if needsSeat, let ordinarySeat = validPoses.first(where: { $0.id == "pose.sit_chair" }),
                           let freeSeat = preferred.filter({ SceneLayoutBlocking.supports(ordinarySeat, at: $0, floor: false, in: set) })
@@ -992,7 +1037,7 @@ struct SceneLayout: Sendable {
                        let upright = validPoses.first(where: { $0.id == "pose.stand_neutral" }) {
                         physicalPose = upright
                     }
-                    placement = freePosition(index: index, spacing: 0.75)
+                    placement = freePosition(index: index, spacing: 0.75, for: physicalPose)
                 }
             } else if let spot = chosenSpot {
                 locked.remove(key)
@@ -1187,12 +1232,23 @@ struct SceneLayout: Sendable {
                   pose.layoutPosture == .sitting || pose.layoutPosture == .lying else { return nil }
             return id
         }) : []
-        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported))
+        let keptFormation = descriptionDriven ? Set(formationActors.compactMap { index in
+            all[index * 3].hasPrefix("relative:") ||
+                formationActors.contains(where: { spatialRelations[$0] == index && all[$0 * 3].hasPrefix("relative:") })
+                ? cast[index]["id"]?.stringValue : nil
+        }) : []
+        SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported).union(keptFormation))
         if descriptionDriven {
             for index in cast.indices {
                 guard let id = cast[index]["id"]?.stringValue, supported.contains(id),
                       var member = cast[index].objectValue else { continue }
                 member["facing"] = originalCast[index]["facing"]
+                cast[index] = .object(member)
+            }
+            for index in cast.indices where cast[index]["at"] != originalCast[index]["at"] {
+                guard let placement = cast[index]["at"], let pose = validPoses.first(where: { $0.id == cast[index]["pose"]?.stringValue }),
+                      !floorIsClear(placement, for: pose), var member = cast[index].objectValue else { continue }
+                member["at"] = originalCast[index]["at"]
                 cast[index] = .object(member)
             }
             let points = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
@@ -1208,10 +1264,14 @@ struct SceneLayout: Sendable {
             }
         }
         let observed = codes.firstIndex(of: subject) ?? (cast.isEmpty ? nil : 0)
-        if (side == "follow_behind" || towardView && side == "front"), let observed, var fields = cast[observed].objectValue,
-           fields["pinned"] != .bool(true) {
-            fields["facing"] = .object(["toward": .string(side == "follow_behind" ? "away_from_camera" : "camera")])
-            cast[observed] = .object(fields)
+        if side == "follow_behind" || towardView && side == "front" {
+            let directed: Set<Int> = descriptionDriven && !travelers.isEmpty ? travelers : Set([observed].compactMap { $0 })
+            let orientation = side == "follow_behind" ? "away_from_camera" : "camera"
+            for index in directed {
+                guard var fields = cast[index].objectValue, fields["pinned"] != .bool(true) else { continue }
+                fields["facing"] = .object(["toward": .string(orientation)])
+                cast[index] = .object(fields)
+            }
         }
         if descriptionDriven, let anchor = chosenAnchor, let observed, anchor != observed,
            [.pov, .shoulder].contains(requestedSize), var fields = cast[anchor].objectValue,

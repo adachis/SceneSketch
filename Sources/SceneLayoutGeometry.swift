@@ -50,6 +50,7 @@ struct LayoutGeometry: Equatable, Sendable {
     let features: [Feature]
     let marks: [Mark]
     let walls: [LayoutBounds]
+    let road: LayoutBounds?
     let limits: SIMD2<Double>
 
     func isFree(_ point: SIMD3<Double>, radius: Double = 0.22) -> Bool {
@@ -73,12 +74,18 @@ struct LayoutGeometry: Equatable, Sendable {
 
         let spots = set.spots ?? []
         let limits = SIMD2(size[0], size[2]) / 2 - SIMD2(repeating: set.interior == true ? 0.10 : 0)
-        let exterior = scene.bounds(in: "floor_and_exterior").filter {
+        let exterior = scene.bounds(in: "floor_and_exterior")
+        let exteriorFeatures = exterior.filter {
             let label = featureName($0.0)
             return label.contains("porch") || label.contains("fence")
         }
-        let furniture = scene.bounds(in: "furniture") + exterior
-        let walls = scene.bounds(in: "walls").map(\.1)
+        let wallNodes = scene.bounds(in: "walls")
+        let facade = set.interior == true ? [] : wallNodes.filter { !$0.0.contains("roof") }
+        let furniture = scene.bounds(in: "furniture") + exteriorFeatures + facade
+        let road = exterior.filter { $0.0.hasPrefix("road_") }.map(\.1).reduce(nil as LayoutBounds?) { extent, segment in
+            extent.map { $0.union(segment) } ?? segment
+        }
+        let walls = wallNodes.map(\.1)
         let features: [Feature] = furniture.map { node, bounds in
             let label = featureName(node)
             let matching = spots.filter { spot in
@@ -97,7 +104,10 @@ struct LayoutGeometry: Equatable, Sendable {
             guard box.min.y < 0.25, box.max.y > 0.26,
                   feature.spot != nil || matchesFurniture(feature.label) else { continue }
             let spot = spots.first { $0.id == feature.spot }
-            let yaw = (spot?.yaw ?? 0) * .pi / 180
+            let wall = set.walls?.first { ($0.node ?? $0.id) == feature.node }
+            let wallFacing = wall.flatMap { vector($0.normal) }
+            let wallYaw = wallFacing.map { atan2(-$0.x, -$0.z) * 180 / .pi }
+            let yaw = (spot?.yaw ?? wallYaw ?? 0) * .pi / 180
             let front = SIMD3(-sin(yaw), 0, -cos(yaw))
             let right = SIMD3(-front.z, 0, front.x)
             let directions = [("front", front), ("back", -front), ("left", -right), ("right", right)]
@@ -111,7 +121,9 @@ struct LayoutGeometry: Equatable, Sendable {
                 nearbySeats.reduce(.zero, +) / Double(nearbySeats.count) - box.center
             let customerDirection = simd_dot(customer, roomSide) >= 0 ? customer : -customer
             for (direction, normal) in directions {
+                if let wallFacing, simd_dot(wallFacing, normal) < 0.85 { continue }
                 var uses: Set<String> = [direction]
+                if abs(alongX ? normal.x : normal.z) > 0.85 { uses.insert("end") }
                 if isBed && abs(simd_dot(front, normal)) > 0.9 {
                     uses.insert(direction == "front" ? "foot" : "head")
                 }
@@ -122,7 +134,7 @@ struct LayoutGeometry: Equatable, Sendable {
                 let tangent = SIMD3(-normal.z, 0, normal.x)
                 let reach = abs(tangent.x) * span.x / 2 + abs(tangent.z) * span.z / 2
                 let center = SIMD3(box.center.x, 0, box.center.z)
-                for (index, offset) in [0, -reach * 0.55, reach * 0.55].enumerated() {
+                for (index, offset) in [0, -reach * 0.55, reach * 0.55, -reach - 0.20, reach + 0.20].enumerated() {
                     if index > 0 && reach < 0.48 { continue }
                     let point = center + normal * (edge + 0.28) + tangent * offset
                     guard isFree(point, radius: 0.22, limits: limits, features: features, walls: walls) else { continue }
@@ -134,7 +146,25 @@ struct LayoutGeometry: Equatable, Sendable {
                 }
             }
         }
-        return Self(features: features, marks: marks, walls: walls, limits: limits)
+        return Self(features: features, marks: marks, walls: walls, road: road, limits: limits)
+    }
+
+    func acrossRoad(in set: CatalogSetInfo) -> SIMD3<Double>? {
+        guard let road else { return nil }
+        let fronts = (set.walls ?? []).compactMap { wall -> (SIMD3<Double>, SIMD3<Double>)? in
+            guard let center = Self.vector(wall.center), let normal = Self.vector(wall.normal),
+                  abs(normal.y) < 0.1 && simd_length(normal) > 0.9 else { return nil }
+            return (center, simd_normalize(normal))
+        }.filter { simd_dot(road.center - $0.0, $0.1) > 0.5 }
+        guard let (facade, facing) = fronts.min(by: {
+            simd_distance($0.0, road.center) < simd_distance($1.0, road.center)
+        }) else { return nil }
+        let rim = SIMD3(facing.x >= 0 ? road.max.x : road.min.x, 0, facing.z >= 0 ? road.max.z : road.min.z)
+        let distance = simd_dot(rim - facade, facing) - 0.30
+        guard distance > 1 else { return nil }
+        let point = facade + facing * distance
+        return SIMD3(min(limits.x - 0.1, max(-limits.x + 0.1, point.x)), 0,
+                     min(limits.y - 0.1, max(-limits.y + 0.1, point.z)))
     }
 
     static func vector(_ values: [Double]?) -> SIMD3<Double>? {
@@ -144,9 +174,10 @@ struct LayoutGeometry: Equatable, Sendable {
 
     static func featureName(_ name: String, keepNumber: Bool = false) -> String {
         var words = name.lowercased().split(separator: "_").map(String.init)
-        words.removeAll { ["mesh", "body", "main", "single", "office", "kitchen", "front", "apron"].contains($0) }
+        words.removeAll { ["mesh", "body", "main", "single", "office", "kitchen", "front", "apron", "wall"].contains($0) }
         if !keepNumber { words.removeAll { Int($0) != nil } }
         let joined = words.joined(separator: " ")
+        if joined == "house back" { return "house exterior" }
         if joined == "porch step" { return "porch steps" }
         if joined.hasPrefix("fence ") { return "fence" }
         if joined.hasPrefix("bar top") { return "bar counter" }
@@ -161,7 +192,7 @@ struct LayoutGeometry: Equatable, Sendable {
     }
 
     private static func matchesFurniture(_ label: String) -> Bool {
-        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|boulder|porch|fence)\b"#, label)
+        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|boulder|porch|fence|storefront|exterior)\b"#, label)
     }
 
     static func mentions(_ feature: String, in text: String) -> Bool {
@@ -175,6 +206,8 @@ struct LayoutGeometry: Equatable, Sendable {
         case "bar counter": words = "bar counter|counter|bar"
         case "porch steps": words = "porch|steps|stairs"
         case "boulder overlook": words = "boulder|rock"
+        case "storefront": words = "storefront|store front|shop front"
+        case "house exterior": words = "house exterior|outside (?:the |a )?(?:house|home)|facade"
         default: words = NSRegularExpression.escapedPattern(for: feature)
         }
         return !feature.isEmpty && SceneLayoutRules.matches("\\b(?:" + words + ")s?\\b", text.lowercased())
@@ -235,6 +268,7 @@ struct LayoutGeometry: Equatable, Sendable {
         directions.append((#"\b(?:across|in front of|customer side|front of)\b"#, "customer"))
         directions.append((#"\b(?:behind|back of)\b"#, "back"))
         directions.append((#"\b(?:in front of|front side|front of)\b"#, "front"))
+        directions.append((#"\bends?(?: of|$)\b"#, "end"))
         for side in ["left", "right", "head", "foot"] { directions.append(("\\b" + side + "\\b", side)) }
         let requested = directions.filter { SceneLayoutRules.matches($0.0, text) }.map(\.1)
         let near = SceneLayoutRules.matches(#"\b(?:beside|next to|near|by|at|along|lean\w*|against|opposite|side of|end of)\b"#, text)
@@ -349,14 +383,18 @@ enum LayoutRelation: String, CaseIterable {
     static func match(in text: String, toward peer: String) -> Self? {
         let prefixes: [(Self, String)] = [
             (.across, #"\b(?:across from|opposite)\s+"#),
-            (.beside, #"\b(?:beside|next to|near|alongside|side by side with|close to)\s+"#),
+            (.beside, #"\b(?:beside|next to|near|alongside|side by side with|close to|(?:arm|hand|hands) (?:on|around))\s+"#),
             (.behind, #"\bbehind\s+"#),
             (.front, #"\bin front of\s+"#),
             (.facing, #"\b(?:fac(?:e|es|ing)|turned toward)\s+"#),
         ]
-        return prefixes.first {
+        let direct = prefixes.first {
             SceneLayoutRules.matches($0.1 + #"(?:the\s+)?"# + peer + #"(?!['’]s)"#, text.lowercased())
         }?.0
+        return direct ?? (SceneLayoutRules.matches(
+            #"\b(?:arm|hand|hands) (?:on|around) (?:the\s+)?"# + peer + #"(?:['’]s\b|\s+(?:shoulder|waist|back|arm)\b)"#,
+            text.lowercased()
+        ) ? .beside : nil)
     }
 
     func placements(relativeTo peer: JSONValue, in set: CatalogSetInfo, activity: String) -> [JSONValue] {
@@ -364,7 +402,11 @@ enum LayoutRelation: String, CaseIterable {
               let point = SceneLayoutBlocking.position(peer["at"], in: set.spots ?? []) else { return [] }
         let support = (set.spots ?? []).first { $0.id == peer["at"]?["spot"]?.stringValue }
         let yaw = (peer["facing"]?["yaw"]?.doubleValue ?? support?.yaw ?? 0) * .pi / 180
-        let forward = SIMD3(-sin(yaw), 0, -cos(yaw))
+        let destination = peer["moving_toward"]?.stringValue.flatMap {
+            SceneLayoutBlocking.position(.object(["spot": .string($0)]), in: set.spots ?? [])
+        }
+        let forward = destination.flatMap { SceneLayoutBlocking.direction(from: point, to: $0) } ??
+            SIMD3(-sin(yaw), 0, -cos(yaw))
         let right = SIMD3(-forward.z, 0, forward.x)
         let nearbySurface = geometry.features
             .filter { ($0.label.contains("table") || $0.label == "desk" || $0.label.contains("counter")) &&
@@ -377,7 +419,14 @@ enum LayoutRelation: String, CaseIterable {
                 $0.id.hasPrefix("side:" + surface.node + ":") &&
                     simd_dot($0.position - surface.bounds.center, SIMD3(fromCenter.x, 0, fromCenter.z)) < -0.1
             }
-            if !marks.isEmpty { return marks.map { SceneLayoutBlocking.at($0.position) } }
+            if !marks.isEmpty {
+                let atEnds = SceneLayoutRules.matches(#"\bopposite ends\b"#, activity)
+                return marks.sorted {
+                    if atEnds && $0.uses.contains("end") != $1.uses.contains("end") { return $0.uses.contains("end") }
+                    return simd_dot($0.position - surface.bounds.center, fromCenter) <
+                        simd_dot($1.position - surface.bounds.center, fromCenter)
+                }.map { SceneLayoutBlocking.at($0.position) }
+            }
         }
         let directions: [SIMD3<Double>] = switch self {
         case .across, .front, .facing: [forward, (forward + right) / 1.414, (forward - right) / 1.414]
@@ -425,6 +474,12 @@ struct LayoutVantage {
                                    preference: named ? (outside == through ? 15 : 5) : -2,
                                    point: point, outsideOpening: outside ? opening.id : nil))
             }
+        }
+
+        if SceneLayoutRules.matches(#"\bfrom across (?:the |a )?(?:road|street)\b"#, source),
+           let point = set.geometry?.acrossRoad(in: set) {
+            result.append(Self(id: "vantage:across_road", label: "from the far side of the road",
+                               preference: 18, point: point))
         }
 
         for spot in set.spots ?? [] {
