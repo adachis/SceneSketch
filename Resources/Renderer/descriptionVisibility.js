@@ -311,6 +311,33 @@ export function verifyDescriptionVisibility({
     }
   }
 
+  if (!checkOnly && !constrained && !close && castCenter && !best?.evaluation.passing) {
+    // Scale the recovery distance by the actual group rather than the distance
+    // to the originally selected actor. A single actor's view can start too close
+    // or between people on opposite ends of a set.
+    const radius = Math.max(...requiredActors.map((entry) =>
+      framedPoint(entry).clone().sub(castCenter).setY(0).length()));
+    const positions = [Math.max(1.55, radius * 0.85), Math.max(2.1, radius * 1.3), Math.max(2.75, radius * 1.75)];
+    const elevations = angled ? [initialPosition.y] : [
+      Math.max(initialPosition.y, castCenter.y + 0.25), castCenter.y + 0.75, castCenter.y + 1.15,
+    ];
+    groupSearch: for (const fov of [initialFov, wide]) {
+      for (const distance of positions) {
+        for (const angle of [0, 35, -35, 70, -70, 105, -105, 145, -145, 180]) {
+          const direction = radial.clone().applyAxisAngle(up, angle * degrees);
+          const base = castCenter.clone().addScaledVector(direction, distance);
+          for (const height of elevations) {
+            const position = base.clone().setY(height);
+            const penalty = 0.38 + Math.abs(angle) * 0.001 + 0.025 * position.distanceTo(initialPosition);
+            if (tryView(position, castCenter, fov, penalty) || tryView(position, aim, fov, penalty + 0.03)) {
+              break groupSearch;
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (!best) {
     const center = !checkOnly && interior && !exterior ? clampInsideRoom(initialPosition, setSpec, 0.14, true) : initialPosition;
     const position = center.clone();

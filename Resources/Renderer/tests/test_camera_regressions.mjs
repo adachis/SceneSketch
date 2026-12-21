@@ -81,6 +81,24 @@ function block(width, height, depth, z = 0) {
   return mesh;
 }
 
+test('description framing backs away from the group when an actor-centered view is too close', () => {
+  const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.05, 60);
+  const castList = [actor('a'), actor('b', -5), actor('c', 5)];
+  const target = castList[0].headWorld.clone();
+  camera.position.set(0, 1.5, 1.05);
+  camera.lookAt(target);
+  camera.updateMatrixWorld(true);
+  const finalCam = { position: camera.position.clone(), target, fov: camera.fov };
+  const { requiredVisibility } = resolveCameraAndHideOccluders({
+    camera, finalCam, castList,
+    camSpec: { shot: 'wide', from: { front: 'a' }, look_at: 'a.head', verify_visibility: true },
+    setGroup: new THREE.Group(), staticPropGroups: [], walls: new Map(),
+    setSpec: { interior: false, size: [24, 8, 24], spots: [] },
+  });
+  assert.equal(requiredVisibility.length, castList.length);
+  assert.ok(requiredVisibility.every(({ inFrustum, visible }) => inFrustum && visible >= 0.6));
+});
+
 test('a dragged cast pin stays visible when the rebuilt kitchen shot cannot use its requested side', () => {
   const setSpec = {
     id: 'set.kitchen', interior: true, size: [6, 2.7, 5],
