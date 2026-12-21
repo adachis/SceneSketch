@@ -366,6 +366,36 @@ enum SceneLayoutReviewChecks {
                 try expect(direct.options == choices && dependent.options(after: ["size": "wide"]) == choices,
                            "All unique candidates must survive slot construction")
             }),
+            ("22 joint staging uses opposite free marks", {
+                func mark(_ x: Double, score: Double) -> SceneLayoutJointStaging.Mark {
+                    let point = SIMD3(x, 0, 0)
+                    return .init(token: "floor", placement: SceneLayoutBlocking.at(point), point: point, yaw: 0,
+                                 support: nil, posture: .standing, score: score)
+                }
+                let divider = LayoutBounds(min: SIMD3(-0.5, 0, -0.5), max: SIMD3(0.5, 1, 0.5))
+                let relation = SceneLayoutJointStaging.Relation(actor: 0, peer: 1, kind: .across, surfaces: [divider])
+                let placement = SceneLayoutJointStaging.solve(
+                    [[mark(-1, score: 8), mark(1, score: 1)], [mark(-1.7, score: 8), mark(-1, score: 2)]],
+                    relations: [relation]
+                )
+                try expect(placement?[0]?.point.x == 1 && (placement?[1]?.point.x ?? 0) < -0.5,
+                           "The best pair moves the first actor to allow a divider between them")
+            }),
+            ("23 descriptions distinguish people from seat and window modifiers", {
+                let text = "Seen through the passenger window, a man with a book waves to his aunt. The guard is offscreen."
+                let detected = [
+                    DescriptionPerson(mention: "man with a book", count: 1, appearance: nil),
+                    DescriptionPerson(mention: "guard", count: 1, appearance: nil),
+                ]
+                let cast = DescriptionCast.characters(in: text, detected: detected, known: [], group: UUID())
+                try expect(cast.count == 2 && cast.contains { $0.name == "his aunt" },
+                           "The cast includes an implied relative and omits offscreen people and the window modifier")
+                let seatNames = ["Mina", "Luis"]
+                let carAction = "Mina in the front passenger seat and Luis at the wheel watch the road."
+                let seats = SceneLayoutRules.vehicleSeats(names: seatNames,
+                    activities: SceneLayoutRules.actorActions(seatNames, in: carAction, descriptionDriven: true), action: carAction)
+                try expect(seats == ["passenger_seat", "driver_seat"], "Named seats stay with the actors they describe")
+            }),
         ]
         var failures = 0
         for (name, check) in checks where filter.map({ name.hasPrefix($0) }) ?? true {

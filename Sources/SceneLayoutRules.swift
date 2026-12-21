@@ -98,6 +98,7 @@ enum SceneLayoutRules {
         let furniture = DescriptionBlocking.furnitureMention(in: text)
         let roomAndPassage = places.contains("corridor")
         let outsideEntrance = matches(#"\b(?:front door|entrance|steps|doorway)\s+(?:to|of)\s+(?:a |the )?(?:house|home)\b|\b(?:outside|up to|in front of)\s+(?:of )?(?:a |the |their |his |her )?(?:house|home)\b"#, text)
+        let houseApproach = matches(#"\b(?:up (?:the |a )?path (?:to|toward)|walk\w* (?:up to|toward)|approach\w*)\s+(?:a |the |their |his |her )?(?:house|home)\b"#, text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
             var score: Float = namedRooms.contains(set.id) ? 6 : 0
             let spots = set.spots ?? []
@@ -114,8 +115,8 @@ enum SceneLayoutRules {
                     score += 7
                 }
             }
-            if outsideEntrance && set.interior == false && (marks.contains("porch") || marks.contains("house")) {
-                score += 6
+            if (outsideEntrance || houseApproach) && set.interior == false && (marks.contains("porch") || marks.contains("house")) {
+                score += 10
             }
             if let furniture, (setting.contains(furniture) || marks.contains(furniture)) { score += 2.5 }
             if needsBed && (set.spots ?? []).contains(where: { $0.kind == "bed" }) { score += 4 }
@@ -222,6 +223,24 @@ enum SceneLayoutRules {
         var completed = seats
         completed[1 - driver] = "passenger_seat"
         return completed
+    }
+
+    static func cameraDepth(in action: String, names: [String]) -> (anchor: Int, target: Int)? {
+        let text = action.lowercased()
+        let patterns = names.map { namePattern($0, among: names) + #"(?!['’]s)"# }
+        let route = #"\b(?:down|along|toward the far end of)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|hall|corridor|path|trail|road|street)\b"#
+        for index in patterns.indices {
+            let source = #"\bfrom behind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + patterns[index]
+            guard let camera = text.range(of: source, options: .regularExpression) else { continue }
+            let tail = text[camera.upperBound...]
+            guard let axis = tail.range(of: route, options: .regularExpression) else { continue }
+            let target = patterns.indices.filter { $0 != index }.compactMap { candidate in
+                tail[axis.upperBound...].range(of: patterns[candidate], options: .regularExpression)
+                    .map { (candidate, $0.lowerBound) }
+            }.min { $0.1 < $1.1 }?.0
+            if let target { return (index, target) }
+        }
+        return nil
     }
 
     struct CameraCue {

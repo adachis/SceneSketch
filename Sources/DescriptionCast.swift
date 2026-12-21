@@ -117,7 +117,7 @@ enum DescriptionCast {
 
     private static func roleKey(_ text: String) -> String {
         let text = text.lowercased().replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression)
-        guard let match = text.range(of: "\\b" + personRoles + "\\b$", options: .regularExpression) else { return "" }
+        guard let match = text.range(of: "\\b" + personRoles + "\\b", options: .regularExpression) else { return "" }
         let role = String(text[match])
         return switch role {
         case "women": "woman"
@@ -134,6 +134,11 @@ enum DescriptionCast {
         let prefix = String(action[..<mention.lowerBound].suffix(75)).lowercased()
         let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
         let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere|on the phone)"#
+        let modifier = #"\b(?:driver|passenger|guard)\b$"#
+        let followedByObject = SceneLayoutRules.matches(
+            #"^\s+(?:side|seat|window|door|mirror|rail)\b"#, suffix
+        ) && SceneLayoutRules.matches(modifier, action[mention].lowercased())
+        if followedByObject { return false }
         return !SceneLayoutRules.matches(
             #"\b(?:without|no|(?:hears?|mentions?|remembers?|misses?|describes?)|(?:talks?|asks?|reads?|thinks?) about|(?:photo|picture|portrait|memory|voice) of)\s+(?:(?:the|a|an|his|her|their)\s+)?$"#,
             prefix
@@ -143,9 +148,7 @@ enum DescriptionCast {
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity]) -> [DescriptionPerson] {
-        var people = detected.filter { person in
-            presentMention(of: person.mention, in: action).map { isVisible($0, in: action) } == true
-        }
+        var people = detected.filter { presentMention(of: $0.mention, in: action) != nil }
         for candidate in roleMentions(in: action) {
             let key = roleKey(candidate.mention)
             let required = candidate.count ?? 1

@@ -188,6 +188,8 @@ struct LayoutGeometry: Equatable, Sendable {
         if joined.hasPrefix("reception") && (joined.contains("desk") || joined.contains("counter")) { return "reception counter" }
         if joined == "desk chair" && name != "desk_chair_mesh" && name != "desk_chair" { return "desk" }
         if joined.hasPrefix("counter") { return "counter" }
+        if joined.hasPrefix("chair ") { return "chair" }
+        if joined == "fridge" { return "refrigerator" }
         if joined.hasPrefix("bar stool") { return "stool" }
         if joined.hasPrefix("bar table") { return "table" }
         if joined.hasPrefix("booth") && !joined.contains("mug") { return "booth" }
@@ -205,6 +207,8 @@ struct LayoutGeometry: Equatable, Sendable {
         case "bed": words = "bed|mattress"
         case "couch": words = "couch|sofa"
         case "stove": words = "stove|oven|range"
+        case "refrigerator": words = "fridge|refrigerator"
+        case "chair": words = "chair|chairs"
         case "desk": words = "desk|workstation"
         case "reception counter": words = "reception (?:counter|desk)|counter"
         case "bar counter": words = #"bar counter|counter|bar(?!\s+(?:table|stool|chair|booth)\b)"#
@@ -212,6 +216,7 @@ struct LayoutGeometry: Equatable, Sendable {
         case "boulder overlook": words = "boulder|rock"
         case "storefront": words = "storefront|store front|shop front"
         case "house exterior": words = "house exterior|outside (?:the |a )?(?:house|home)|facade"
+        case "counter": words = "counter|countertop|(?:kitchen )?island"
         default: words = NSRegularExpression.escapedPattern(for: feature)
         }
         return !feature.isEmpty && SceneLayoutRules.matches("\\b(?:" + words + ")s?\\b", text.lowercased())
@@ -484,9 +489,9 @@ struct LayoutVantage {
 
     static func options(in set: CatalogSetInfo, description: String, names: [String], codes: [String]) -> [Self] {
         let text = description.lowercased()
-        let cue = #"(?:(?:^|[.!?;])\s*|\b(?:camera|shot|view|angle|seen|viewed|framed|close[- ]up)\s+(?:[\p{L}-]+\s+){0,5}?)(?:from|through|looking past)\s+[^,.;!?]+"#
+        let cue = #"(?:(?:^|[.!?;])\s*|\b(?:camera|shot|view|angle|seen|viewed|framed|close[- ]up)\s+(?:[\p{L}-]+\s+){0,5}?)(?:from|through|looking past|looking along)\s+[^,.;!?]+"#
         let source = text.range(of: cue, options: .regularExpression)
-            .flatMap { range in text[range].range(of: #"\b(?:from|through|looking past)\s+[^,.;!?]+"#, options: .regularExpression) }
+            .flatMap { range in text[range].range(of: #"\b(?:from|through|looking past|looking along)\s+[^,.;!?]+"#, options: .regularExpression) }
             .map { String(text[$0]) } ?? ""
         let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         let vehicle = set.id == "set.car_interior"
@@ -528,6 +533,15 @@ struct LayoutVantage {
             result.append(Self(id: "vantage:across_road", label: "from the far side of the road",
                                preference: 18, point: point))
         }
+        let alongRoute = SceneLayoutRules.matches(
+            #"\b(?:shot|view|camera|look\w*)\s+(?:straight\s+)?(?:along|down)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|corridor|hall|trail|path)\b"#, text
+        )
+        if alongRoute, !SceneLayoutRules.matches(#"\bfrom behind\b"#, source),
+           let start = set.spots?.first(where: { $0.id.hasSuffix("_start") || $0.id.contains("entrance") }),
+           let point = LayoutGeometry.vector(start.position) {
+            result.append(Self(id: "vantage:route_start", label: "looking down the route from its near end",
+                               preference: 18, point: point))
+        }
 
         for spot in set.spots ?? [] {
             guard let point = LayoutGeometry.vector(spot.position) else { continue }
@@ -550,7 +564,10 @@ struct LayoutVantage {
                                preference: named ? (matchesSide ? 16 : 7) : -5, point: mark.position))
         }
         for (name, code) in zip(names, codes) {
-            let named = SceneLayoutRules.matches(#"\bbehind\s+(?:the\s+)?"# + SceneLayoutRules.namePattern(name, among: names), source)
+            let named = SceneLayoutRules.matches(
+                #"\bbehind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + SceneLayoutRules.namePattern(name, among: names),
+                source
+            )
             result.append(Self(id: "behind_person:" + code, label: "from behind " + name,
                                preference: named ? 14 : -2))
         }
