@@ -6,6 +6,7 @@ enum DescriptionBlocking {
         var furniture: String?
         var peer: Int?
         var gesture: String?
+        var addressingGroup = false
     }
 
     // These are suggestions for the model's posture, pose, and blocking menus.

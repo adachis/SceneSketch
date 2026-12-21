@@ -133,11 +133,10 @@ enum DescriptionCast {
     private static func isVisible(_ mention: Range<String.Index>, in action: String) -> Bool {
         let prefix = String(action[..<mention.lowerBound].suffix(75)).lowercased()
         let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
-        let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere|on the phone)"#
-        let modifier = #"\b(?:driver|passenger|guard)\b$"#
+        let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere)"#
         let followedByObject = SceneLayoutRules.matches(
             #"^\s+(?:side|seat|window|door|mirror|rail)\b"#, suffix
-        ) && SceneLayoutRules.matches(modifier, action[mention].lowercased())
+        ) && !roleKey(String(action[mention])).isEmpty
         if followedByObject { return false }
         return !SceneLayoutRules.matches(
             #"\b(?:without|no|(?:hears?|mentions?|remembers?|misses?|describes?)|(?:talks?|asks?|reads?|thinks?) about|(?:photo|picture|portrait|memory|voice) of)\s+(?:(?:the|a|an|his|her|their)\s+)?$"#,
@@ -216,8 +215,12 @@ enum DescriptionCast {
             }
             let statedNumber = parenthetical.range(of: #"(?<=\()\s*[0-9]{1,2}(?=[, )])"#, options: .regularExpression)
                 .flatMap { Int(parenthetical[$0].trimmingCharacters(in: .whitespaces)) }
+            let inferredAge = AgeRemap.detectedAge(in: inferredLook) ?? ageCue(inferredLook)
+            let adult = SceneLayoutRules.matches(
+                #"(?i)\b(?:man|woman|gentleman|lady|adults?)\b"#, explicitLook
+            )
             let age = AgeRemap.detectedAge(in: explicitLook) ?? statedNumber ?? ageCue(explicitLook)
-                ?? AgeRemap.detectedAge(in: inferredLook) ?? ageCue(inferredLook)
+                ?? inferredAge.map { adult && $0 < 18 ? 35 : $0 }
             let clause = String(afterMention.prefix { !".!?;".contains($0) })
             let earlier = String(action[..<mentionRange.lowerBound].suffix(30))
             let isSubject = !SceneLayoutRules.matches(#"(?i)\b(?:to|at|beside|behind|with|past|sees?|watches)\s+(?:the\s+)?$"#, earlier)

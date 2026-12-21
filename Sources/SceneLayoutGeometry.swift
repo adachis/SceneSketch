@@ -244,6 +244,23 @@ struct LayoutGeometry: Equatable, Sendable {
         }
     }
 
+    func topPosition(on surface: Feature, avoiding occupants: [SIMD3<Double>]) -> SIMD3<Double> {
+        let center = surface.bounds.center
+        let width = surface.bounds.max.x - surface.bounds.min.x
+        let depth = surface.bounds.max.z - surface.bounds.min.z
+        let y = surface.bounds.max.y + 0.018
+        let positions = [0.0, -0.3, 0.3].flatMap { x in
+            [0.0, -0.25, 0.25].map { z in SIMD3(center.x + x * width, y, center.z + z * depth) }
+        }
+        return positions.first { point in
+            occupants.allSatisfy { hypot(point.x - $0.x, point.z - $0.z) > 0.5 } &&
+                !features.contains { feature in
+                    feature.node != surface.node && feature.bounds.min.y <= y + 0.2 &&
+                        feature.bounds.max.y >= y - 0.035 && feature.bounds.distance(to: point) < 0.19
+                }
+        } ?? SIMD3(center.x, y, center.z)
+    }
+
     func oppositeSeats(from point: SIMD3<Double>, pose: CatalogPoseInfo, activity: String,
                        in set: CatalogSetInfo) -> [JSONValue] {
         let spots = set.spots ?? []

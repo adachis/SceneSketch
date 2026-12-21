@@ -202,7 +202,8 @@ extension SceneLayout {
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
             if let favored {
-                posture.preferences[favored.rawValue] = passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ? 11
+                posture.preferences[favored.rawValue] = role.addressingGroup ? 17
+                    : passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ? 11
                     : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [

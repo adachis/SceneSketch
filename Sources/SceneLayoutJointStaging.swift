@@ -19,9 +19,21 @@ enum SceneLayoutJointStaging {
         let kind: LayoutRelation
         var surfaces: [LayoutBounds] = []
         var weight = 1.0
+        var viewpointRoom: LayoutGeometry? = nil
 
         func score(_ first: Mark, _ second: Mark) -> Double {
             let gap = hypot(first.point.x - second.point.x, first.point.z - second.point.z)
+            if let viewpointRoom {
+                guard let eyeline = SceneLayoutBlocking.direction(from: first.point, to: second.point) else { return -20 }
+                let right = SIMD3(-eyeline.z, 0, eyeline.x)
+                let shoulder = SIMD3(first.point.x, first.point.y + 1.45, first.point.z)
+                let roomBehind = [0.85, 1.15].contains { distance in
+                    [-0.38, 0.38].contains { slide in
+                        viewpointRoom.isFree(shoulder - eyeline * distance + right * slide, radius: 0.16)
+                    }
+                }
+                return (roomBehind ? 17 : -12) - abs(gap - 1.5) * 2
+            }
             let direction = SceneLayoutBlocking.direction(from: second.point, to: first.point) ?? .zero
             let yaw = second.yaw * .pi / 180
             let forward = simd_dot(direction, SIMD3(-sin(yaw), 0, -cos(yaw)))

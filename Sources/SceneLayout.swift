@@ -413,8 +413,19 @@ struct SceneLayout: Sendable {
         let names = characters.map(\.name)
         let sexes = characters.map { looks[$0.id]?["sex"]?.stringValue }
         let actorActions = SceneLayoutRules.actorActions(names, in: action, sexes: sexes, descriptionDriven: descriptionDriven)
-        let roles = descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
+        let groupTargets = descriptionDriven ? actorActions.enumerated().map {
+            DescriptionBlocking.groupTarget(for: $0.offset, names: names, activity: $0.element)
+        } : names.map { _ in [Int]() }
+        var roles = descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
             : names.map { _ in DescriptionBlocking.Role() }
+        for index in roles.indices where roles[index].posture == nil && !groupTargets[index].isEmpty {
+            let local = actorActions[index].lowercased()
+            if !SceneLayoutRules.seatedActivity(in: local) &&
+               !SceneLayoutRules.matches(#"\b(?:crouch\w*|kneel\w*|lying|lies|lay|reclin\w*)\b"#, local) {
+                roles[index].posture = .standing
+                roles[index].addressingGroup = true
+            }
+        }
         let vehicleSeats = descriptionDriven && spotIDs.contains("driver_seat")
             ? SceneLayoutRules.vehicleSeats(names: names, activities: actorActions, action: action) : nil
         let decisions = try await characterChoices(action: action, characters: characters, codes: codes, set: set,
@@ -535,9 +546,6 @@ struct SceneLayout: Sendable {
             options: .regularExpression
         ).flatMap { lowerAction[$0].split(separator: " ").last }.map(String.init) : nil
         let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
-        let groupTargets = descriptionDriven ? actorActions.enumerated().map {
-            DescriptionBlocking.groupTarget(for: $0.offset, names: names, activity: $0.element)
-        } : names.map { _ in [Int]() }
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
         var formationActors = Set<Int>()
         for (index, character) in characters.enumerated() {
@@ -565,7 +573,8 @@ struct SceneLayout: Sendable {
             let grounded = [.standing, .kneeling, .crouching].contains(decision.posture)
             let sideRequest: String
             if SceneLayoutRules.matches(
-                #"\b(?:beside|behind|near|next to|in front of|across from) (?:it|that|the same one)\b"#, lowerAction
+                #"\b(?:beside|behind|near|next to|in front of|across from) (?:it|that|the same one)\b|\b(?:on|to) (?:the )?(?:left|right)\b"#,
+                lowerAction
             ), let geometry {
                 let references = Set(geometry.features.filter { LayoutGeometry.mentions($0.label, in: action) }.map(\.label))
                 sideRequest = references.count == 1 ? lowerAction + " " + (references.first ?? "") : lowerAction
@@ -849,6 +858,10 @@ struct SceneLayout: Sendable {
         let cameraOutside = SceneLayoutRules.matches(#"\b(?:(?:from|viewed from) outside|outside (?:the house|the car).{0,100}looking inside)\b"#, lowered)
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
         let namedEyes = cue?.size == .pov ? cue?.anchor : nil
+        if descriptionDriven, let anchor = namedShoulder, cue?.explicit == true, let geometry,
+           let target = cue?.target ?? characters.indices.first(where: { $0 != anchor }) {
+            jointRelations.append(.init(actor: anchor, peer: target, kind: .facing, viewpointRoom: geometry))
+        }
         let pronounViewer: Int? = {
             let sex: String
             if SceneLayoutRules.matches(#"^\s*her (?:pov|point of view)\s*(?:--|—|:)"#, lowered) { sex = "female" }
@@ -1471,8 +1484,9 @@ struct SceneLayout: Sendable {
             guard spot != "omit" else { continue }
             let surface = namedSurfaces.first { "surface:" + $0.node == spot }
             let picked = surface.map {
-                let center = $0.bounds.center
-                return SceneLayoutBlocking.at(SIMD3(center.x, $0.bounds.max.y + 0.012, center.z))
+                let occupants = (cast + props).compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
+                let center = geometry?.topPosition(on: $0, avoiding: occupants) ?? $0.bounds.center
+                return SceneLayoutBlocking.at(SIMD3(center.x, $0.bounds.max.y + 0.018, center.z))
             } ?? spots.first { $0.id == spot }.map(at)
             let placement = picked.flatMap { !keepsPins || isFree($0) ? $0 : nil }
                 ?? freePosition(index: index, spacing: 0.35)
@@ -1625,6 +1639,17 @@ struct SceneLayout: Sendable {
         }
         if descriptionDriven {
             let partners = DescriptionBlocking.interactionPartners(in: action, names: names, activities: actorActions, roles: roles)
+            for relation in jointRelations where relation.kind == .behind || relation.kind == .front {
+                let index = relation.peer
+                guard partners[index] == nil, movements[index] == .staying, decisions[index].posture == .standing,
+                      !SceneLayoutRules.matches(#"\b(?:look\w*|gaz\w*|peer\w*|watch\w*|fac(?:e|es|ing))\b"#, motionActions[index]),
+                      var fields = cast[index].objectValue, fields["pinned"] != .bool(true),
+                      let peer = SceneLayoutBlocking.position(fields["at"], in: spots),
+                      let actor = SceneLayoutBlocking.position(cast[relation.actor]["at"], in: spots),
+                      let direction = SceneLayoutBlocking.direction(from: peer, to: actor) else { continue }
+                fields["facing"] = SceneLayoutBlocking.facing(relation.kind == .behind ? -direction : direction)
+                cast[index] = .object(fields)
+            }
             let sharedTarget = DescriptionBlocking.sharedFacingSpot(in: action, activities: motionActions, spots: spots)
             let acrossRoad = SceneLayoutRules.matches(
                 #"\b(?:look\w*|gaz\w*|watch\w*|fac(?:e|es|ing))\s+(?:straight\s+)?across (?:the |a )?(?:road|street)\b"#, lowered
