@@ -431,7 +431,11 @@ function recoverActionVisibility({
   const viewPoint = (person) => person.headWorld || person.position;
 
   function readableFrame(entry) {
-    if (entry === foreground) return inActionFrame(entry, camera, true);
+    if (entry === foreground) {
+      const shoulder = entry.chestWorld || viewPoint(entry).clone().lerp(entry.hipsWorld || entry.position, 0.29);
+      const projection = shoulder.clone().project(camera);
+      return Math.abs(projection.x) < 1.2 && Math.abs(projection.y) < 0.96 && Math.abs(projection.z) < 1;
+    }
     const points = [viewPoint(entry)];
     if (entry.hipsWorld) {
       points.push(tight ? viewPoint(entry).clone().lerp(entry.hipsWorld, 0.36) : entry.hipsWorld);
@@ -457,7 +461,8 @@ function recoverActionVisibility({
         return data && data.headVisible >= 0.85 && data.torsoVisible >= 0.65 && readableFrame(entry);
       }
       return data && (data.headVisible >= 0.85 || data.torsoVisible >= 0.85)
-        && inActionFrame(entry, camera, tight && entry.id !== primary.id);
+        && (readable && entry === foreground ? readableFrame(entry)
+          : inActionFrame(entry, camera, tight && entry.id !== primary.id));
     });
   }
 
@@ -499,7 +504,7 @@ function recoverActionVisibility({
   const aimChoices = keepShotSize ? [target, target.clone().lerp(groupAim, 0.25)]
     : [target, groupAim.clone().add(new THREE.Vector3(0, -0.16, 0))];
   const distances = isCar ? [1.0, 1.5] : [1.0, 1.35, 1.75];
-  const heights = angled ? [0] : headShot ? [0, 0.25, 0.5, -0.2]
+  const heights = angled ? [0] : foreground ? [0, -0.25] : headShot ? [0, 0.25, 0.5, -0.2]
     : isCar ? [0, 0.28, -0.2] : [0, 0.38, 0.75];
   const trialKeys = new Set();
   function validPosition(position) {
@@ -667,7 +672,8 @@ export function resolveCameraAndHideOccluders({
     const horiz = new THREE.Vector3(offset.x, 0, offset.z);
     const maxY = setSpec?.interior && setSpec?.size ? setSpec.size[1] - 0.25 : 5.0;
     const azDeltas = [18, -18, 36, -36, 56, -56, 82, -82, 110, -110, 140, -140, 170];
-    const dyList = ['low', 'high'].includes(camSpec.from?.height) ? [0] : [0, 0.28, 0.55, -0.15];
+    const dyList = ['low', 'high'].includes(camSpec.from?.height) ? [0]
+      : foreground && camSpec?.readable_cast ? [0, -0.15] : [0, 0.28, 0.55, -0.15];
     const distScales = hasSoftArcFlagged(evalRes.flagged) && !needStrict ? [1.0, 0.78, 1.25] : [1.0];
 
     let chosenPos = null;

@@ -116,6 +116,8 @@ extension SceneLayout {
                 return cue.target == index || characters.count == 2 ? "camera" : nil
             }
             let facingHint = peerGaze ?? possibleAim ?? role.peer.map { codes[$0] } ?? shoulderFacing ?? suggestedMarks.first
+            let backgroundForShoulder = shoulderFacing == "camera" && cameraCue?.anchor != index
+            let bodyTurn = SceneLayoutRules.matches(#"\b(?:glanc\w*|looks?|looked|looking|turn\w*)\s+back\b"#, activity)
             let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
@@ -202,6 +204,13 @@ extension SceneLayout {
                 for id in instrumentPoses { posePreferences[id] = 8 }
                 for id in restPose { posePreferences[id] = 5 }
                 if let travel { posePreferences[travel] = 5 }
+                if backgroundForShoulder && !bodyTurn {
+                    // The shoulder belongs to the foreground observer, not this performer.
+                    posePreferences["pose.look_back_shoulder", default: 0] -= 8
+                    if SceneLayoutRules.matches(#"\b(?:stands?|standing|waits?|waiting)\b"#, activity) {
+                        posePreferences["pose.stand_neutral", default: 0] += 3
+                    }
+                }
                 if let gesture = role.gesture {
                     for id in SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
                                                     action: gesture, limit: 3) {
