@@ -46,6 +46,7 @@ export function verifyDescriptionVisibility({
   camera, finalCam, camSpec, castList, candidates, setGroup, walls, setSpec, checkOnly = false,
 }) {
   const pov = camSpec.side_intent === 'pov' || /^pov$/i.test(camSpec.shot);
+  const close = /close-up/i.test(camSpec.shot) || String(camSpec.look_at).endsWith('.hands');
   const foreground = camSpec.side_intent === 'over_shoulder'
     ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
   const focusID = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
@@ -123,7 +124,7 @@ export function verifyDescriptionVisibility({
   function samples(points, node, owner, includeOwner = false) {
     const framed = points.filter((point) => inView(point, camera));
     const seen = framed.filter((point) => !blocked(point, node, owner, includeOwner)).length;
-    return { inFrustum: framed.length / points.length >= 0.6, visible: seen / Math.max(1, framed.length) };
+    return { inFrustum: framed.length / points.length >= 0.6, visible: seen / points.length };
   }
 
   const framedPoint = (entry) => entry.headWorld || entry.position;
@@ -143,7 +144,7 @@ export function verifyDescriptionVisibility({
       const shoulder = entry === foreground;
       const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
       const visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
-        : headSamples.visible * 0.65 + (torsoSamples.inFrustum ? torsoSamples.visible : headSamples.visible) * 0.35;
+        : headSamples.visible * 0.55 + (close && !torsoSamples.inFrustum ? headSamples.visible : torsoSamples.visible) * 0.45;
       const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
       const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
       const supportInFrame = floor == null || inView(floor, camera);
@@ -206,21 +207,29 @@ export function verifyDescriptionVisibility({
   if (baseline.lengthSq() < 0.01) baseline.set(0, 0, 1);
   const wide = Math.min(88, initialFov + Math.max(10, initialFov * 0.27));
   const aim = initialTarget.clone().lerp(groupAim, foreground ? 0.28 : 0.72);
+  const castCenter = requiredActors.length > 1 && !foreground && !pov
+    ? requiredActors.reduce((center, entry) => center.add(
+      framedPoint(entry).clone().lerp(entry.chestWorld || framedPoint(entry), 0.28)
+    ), new THREE.Vector3()).divideScalar(requiredActors.length) : null;
   const radial = baseline.clone().normalize();
   const truck = radial.clone().cross(up);
   const nearby = [
     [0, 0, 0], [0.35, 0, 0], [0, 0.25, 0], [0, -0.25, 0], [0.55, 0.25, 0], [0.55, -0.25, 0],
     [0, 0, 0.28], [0.3, 0.2, 0.28], [0.3, -0.2, 0.28], [0, 0, -0.2], [-0.45, 0, 0],
+    [0.30, 0, 0.58], [0.30, 0.25, 0.58], [0.30, -0.25, 0.58],
   ];
   const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
   search: for (const fov of checkOnly ? [] : [initialFov, wide]) {
     if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
     if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
+    if (castCenter && tryView(initialPosition, castCenter, fov, 0.085)) break;
     if (pov) continue;
     for (const [dolly, slide, rise] of nearby) {
       const position = initialPosition.clone().addScaledVector(radial, dolly).addScaledVector(truck, slide);
       position.y = Math.max(0.32, position.y + (angled ? 0 : rise));
-      if (tryView(position, aim, fov, 0.09 + position.distanceTo(initialPosition) * 0.14)) break search;
+      const penalty = 0.09 + position.distanceTo(initialPosition) * 0.14;
+      if (tryView(position, aim, fov, penalty) ||
+          (castCenter && tryView(position, castCenter, fov, penalty + 0.025))) break search;
     }
     if (constrained) continue;
     for (const angle of angles) {
