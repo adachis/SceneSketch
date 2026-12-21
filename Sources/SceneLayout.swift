@@ -550,7 +550,7 @@ struct SceneLayout: Sendable {
                 if let specificSpot { spotSlot.preferences[specificSpot] = 4 }
                 if let helper, let peer = roles[index].peer {
                     spotSlot.labels[helper] = "beside " + names[peer]
-                    spotSlot.preferences[helper] = 8
+                    spotSlot.preferences[helper] = 10
                 }
                 for mark in nearFurniture {
                     spotSlot.labels[mark] = "standing beside " + Scene3DHelper.humanLabel(String(mark.dropFirst(5)))
@@ -704,7 +704,12 @@ struct SceneLayout: Sendable {
             if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = 6 }
             slots[slots.count - 3] = sizeSlot
             var subjectSlot = slots[slots.count - 2]
-            if describedSize == nil || !SceneLayoutRules.matches(#"\b(?:hands?|insert)\b"#, lowered) {
+            if closeFace {
+                for code in codes {
+                    subjectSlot.preferences[code] = 6
+                    subjectSlot.preferences[code + ".hands"] = -5
+                }
+            } else if describedSize == nil || !SceneLayoutRules.matches(#"\b(?:hands?|insert)\b"#, lowered) {
                 subjectSlot.preferences = Dictionary(uniqueKeysWithValues: codes.map { ($0, Float(1.5)) })
             }
             slots[slots.count - 2] = subjectSlot

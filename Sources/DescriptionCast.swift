@@ -79,6 +79,12 @@ enum DescriptionCast {
         }
     }
 
+    static func companionMentions(in action: String) -> [String] {
+        let pattern = #"(?i)\b(?:while|as|watching|and)\s+((?:a|an|the|their|her|his)\s+(?:[\p{L}-]+\s+){0,2}?[\p{L}-]+)(?=\s+(?:who\s+)?(?:stands?|sits?|speaks?|shows?|waves?|talks?|waits?|brings?|watches|walks?|listens?)\b)"#
+        let matches = try! NSRegularExpression(pattern: pattern).matches(in: action, range: NSRange(action.startIndex..., in: action))
+        return matches.compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
+    }
+
     static func characters(
         in action: String, detected: [DescriptionPerson], known: [StoryEntity], group: UUID
     ) -> [StoryEntity] {

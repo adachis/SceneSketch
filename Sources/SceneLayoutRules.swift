@@ -94,6 +94,8 @@ enum SceneLayoutRules {
         ]
         let places = placeTerms.filter { matches($0.0, text) }.map(\.1)
         let furniture = DescriptionBlocking.furnitureMention(in: text)
+        let roomAndPassage = places.contains("corridor")
+        let outsideEntrance = matches(#"\b(?:front door|entrance|steps|doorway)\s+(?:to|of)\s+(?:a |the )?(?:house|home)\b"#, text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
             var score: Float = namedRooms.contains(set.id) ? 6 : 0
             let spots = set.spots ?? []
@@ -103,6 +105,15 @@ enum SceneLayoutRules {
             for place in places {
                 if setting.contains(place) { score += 4.5 }
                 else if marks.contains(place) { score += 3.5 }
+            }
+            if roomAndPassage {
+                let room = set.name.lowercased()
+                if set.interior == true && matches("\\b" + NSRegularExpression.escapedPattern(for: room) + "\\b", text) {
+                    score += 7
+                }
+            }
+            if outsideEntrance && set.interior == false && (marks.contains("porch") || marks.contains("house")) {
+                score += 6
             }
             if let furniture, (setting.contains(furniture) || marks.contains(furniture)) { score += 2.5 }
             if needsBed && (set.spots ?? []).contains(where: { $0.kind == "bed" }) { score += 4 }

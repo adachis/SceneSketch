@@ -90,7 +90,8 @@ extension SceneLayout {
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
             let seatNote = seatCue || previousStance == "sitting"
                 ? "Consider staying seated if \(character.name) keeps using the seat or is still driving." : ""
-            let postureNote = upwardCue ? "Consider standing if \(character.name) gets to their feet." : seatNote
+            let postureNote = upwardCue ? "Consider standing if \(character.name) gets to their feet."
+                : passenger ? "Consider a seated passenger posture while this person rides alongside the driver." : seatNote
             let peers = codes.indices.filter { $0 != index }
             let gaze = #"\b(?:looks?|looked|glanc\w*|turns?|stares?|gazes?|faces?|watches|peers?) (?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
             let peerGaze = peers.compactMap { peer -> (String, String.Index)? in
@@ -152,7 +153,10 @@ extension SceneLayout {
             let postureOptions = (silent && !descriptionDriven ? previousPose.map { [$0.layoutPosture.rawValue] } : nil)
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
-            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep || role.posture != nil || travel != nil || passenger ? 6 : 3 }
+            if let favored {
+                posture.preferences[favored.rawValue] = passenger ? 10
+                    : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
+            }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
                 "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",
@@ -168,6 +172,7 @@ extension SceneLayout {
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?", heldOptions)
             if descriptionDriven {
+                if (role.posture != nil || passenger) && localProps.isEmpty { held.preferences["none"] = 4 }
                 for instrument in instruments { held.preferences[instrument] = 6 }
                 if SceneLayoutRules.matches(#"\b(?:holds?|holding|carrying|clutches?|gripping|text\w*|pressed to)\b"#, activity) {
                     for local in localProps { held.preferences[local, default: 0] += 2 }
@@ -204,6 +209,11 @@ extension SceneLayout {
                 for id in instrumentPoses { posePreferences[id] = 8 }
                 for id in restPose { posePreferences[id] = 5 }
                 if let travel { posePreferences[travel] = 5 }
+                if role.posture != nil && localProps.isEmpty {
+                    for costumePose in compatible where costumePose.requiredProp != nil {
+                        posePreferences[costumePose.id, default: 0] -= 3
+                    }
+                }
                 if backgroundForShoulder && !bodyTurn {
                     // The shoulder belongs to the foreground observer, not this performer.
                     posePreferences["pose.look_back_shoulder", default: 0] -= 8
@@ -248,6 +258,10 @@ extension SceneLayout {
                     #"\b(?:look\w*|peer\w*|watch\w*|gaz\w*|star\w*)\b"#, activity
                 )
                 facing.preferences[facingHint] = namedView || facingHint == shoulderFacing ? 6 : 2
+            }
+            if descriptionDriven && names.count == 1 && SceneLayoutRules.cameraHeight(in: lowerAction) != nil,
+               peerGaze == nil && possibleAim == nil {
+                facing.preferences["camera", default: 0] += 6
             }
             if descriptionDriven && travel != nil {
                 if SceneLayoutRules.matches(SceneLayoutRules.towardViewer, activity) { facing.preferences["camera"] = 7 }
@@ -298,6 +312,7 @@ extension SceneLayout {
                 "fleeing": "runs away from danger or pursuit",
             ]
             if travel != nil && travel != "pose.sit_drive" { movement.preferences["approaching"] = 2 }
+            if role.peer != nil && travel == nil { movement.preferences["staying"] = 4 }
             let motionNote = passes ? "\nConsider passing if this actor moves in front of another person traveling in the same direction." :
                 follows ? "\nConsider following if this actor moves behind another person traveling in the same direction." : ""
             groups.append(LayoutQuestionGroup(context: priorContext + motionNote, slots: [movement, posture, held, facing, pose]))

@@ -141,17 +141,26 @@ enum ShotEnricher {
                 ". For a visible group with a stated number, copy the entire group phrase and use that number for count. A couple of people has count 2."
             let observers = DescriptionCast.viewpointMentions(in: shot)
             let viewpointHint = observers.isEmpty ? "" : "\nCamera viewpoint cast: " + observers.joined(separator: ", ")
-            let request = shot + groupHint + viewpointHint
+            let companions = groupMentions.isEmpty ? [] : DescriptionCast.companionMentions(in: shot)
+            let companionHint = companions.isEmpty ? "" :
+                "\nPossible additional performers outside the named group: " + companions.joined(separator: ", ")
+            let request = shot + groupHint + viewpointHint + companionHint
+            var firstValid: [DescriptionPerson]?
             for attempt in 0..<2 {
-                let format = attempt == 0 ? "" : "\nReread who performs the visible action, even after a camera direction. Return a single JSON array. Every entry has exactly a mention string, an integer count, and an appearance string."
+                let format = attempt == 0 ? "" : "\nReread who performs the visible action, even after a camera direction. List each person once. A pronoun that points back to a named person or role is the same person. Locations and furniture are never performers. Return a single JSON array with mention, count, and appearance."
                 let response = try await chat.respond(to: request + format + "\n/no_think")
                 try Task.checkCancellation()
                 if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
                    let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)) {
-                    if !people.isEmpty || attempt > 0 { return people }
+                    let ambiguousReference = people.count > 1 && people.contains { person in
+                        SceneLayoutRules.matches(#"(?i)^\s*(?:she|he|her|him|they|them)\s*$"#, person.mention)
+                    }
+                    if attempt > 0 || !people.isEmpty && !ambiguousReference { return people }
+                    firstValid = people
                 }
                 await chat.clear()
             }
+            if let firstValid { return firstValid }
             throw SceneLayoutError.invalidChoices
         }
 

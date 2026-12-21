@@ -443,7 +443,7 @@ function recoverActionVisibility({
     if (!tight && entry.bounds) {
       const body = entry.bounds.getCenter(new THREE.Vector3());
       points.push(body);
-      if (/^pose\.(?:kneel_|crouch_|lie_|sit_floor$)/.test(entry.spec?.pose || '')) {
+      if (/^pose\.(?:kneel_|crouch_|lie_|walk_|run_|sit_floor$)/.test(entry.spec?.pose || '')) {
         // A low gesture is only readable when the frame includes its support.
         points.push(body.clone().lerp(new THREE.Vector3(body.x, entry.bounds.min.y, body.z), 0.92));
       }
