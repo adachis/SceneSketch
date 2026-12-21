@@ -143,12 +143,12 @@ enum ShotEnricher {
             let viewpointHint = observers.isEmpty ? "" : "\nCamera viewpoint cast: " + observers.joined(separator: ", ")
             let request = shot + groupHint + viewpointHint
             for attempt in 0..<2 {
-                let format = attempt == 0 ? "" : "\nReturn a single JSON array. Every entry has exactly a mention string, an integer count, and an appearance string."
+                let format = attempt == 0 ? "" : "\nReread who performs the visible action, even after a camera direction. Return a single JSON array. Every entry has exactly a mention string, an integer count, and an appearance string."
                 let response = try await chat.respond(to: request + format + "\n/no_think")
                 try Task.checkCancellation()
                 if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
                    let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)) {
-                    return people
+                    if !people.isEmpty || attempt > 0 { return people }
                 }
                 await chat.clear()
             }

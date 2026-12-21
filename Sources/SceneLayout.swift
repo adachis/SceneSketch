@@ -591,6 +591,31 @@ struct SceneLayout: Sendable {
             slots.append(LayoutSlot("place \(propID) on set (omit if held, absent, or incidental)", ["omit", "center"] + spotIDs))
         }
 
+        // A shared support is one composition decision. Individual spots remain
+        // available when the model chooses separate seating or the support fills up.
+        let seatGroups = descriptionDriven ? Dictionary(grouping: characters.indices.filter {
+            decisions[$0].posture == .sitting && decisions[$0].pose.id != "pose.sit_floor"
+        }, by: { index in
+            roles[index].furniture ?? DescriptionBlocking.furnitureMention(in: actorActions[index].lowercased()) ?? ""
+        }) : [:]
+        var sharedSlots: [(members: [Int], slot: Int)] = []
+        for furniture in seatGroups.keys.sorted() where !furniture.isEmpty {
+            guard let members = seatGroups[furniture], members.count > 1 else { continue }
+            let support = furnitureMarks(furniture).filter { spot in
+                let seat = JSONValue.object(["spot": .string(spot.id)])
+                return members.allSatisfy {
+                    SceneLayoutBlocking.supports(decisions[$0].pose, at: spot, floor: false, in: set)
+                } && SceneLayoutBlocking.placements(at: seat, for: decisions[members[0]].pose, in: set).count >= members.count
+            }
+            guard !support.isEmpty else { continue }
+            let labels = members.map { names[$0] }.joined(separator: ", ")
+            var slot = LayoutSlot("shared \(furniture) for \(labels)", support.map(\.id) + ["separate"])
+            for mark in support { slot.preferences[mark.id] = 4 }
+            slot.labels["separate"] = "independent positions"
+            sharedSlots.append((members, slots.count))
+            slots.append(slot)
+        }
+
         let lowered = action.lowercased()
         let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
         let windshield = #"(?:the |a )?(?:front )?(?:windshield|windscreen)\b"#
@@ -730,6 +755,10 @@ struct SceneLayout: Sendable {
         var held = Set(pinnedCast.flatMap { ($0["hold"]?.objectValue ?? [:]).values.compactMap(\.stringValue) })
         let substitutions = [setSubstitution].compactMap { $0 }
         let all = selected
+        var sharedMarks: [Int: String] = [:]
+        for group in sharedSlots where all[group.slot] != "separate" {
+            for member in group.members { sharedMarks[member] = all[group.slot] }
+        }
         func id(for code: String) -> String? { charactersByCode[code]?.id.uuidString.lowercased() }
         func at(_ spot: CatalogSpotInfo) -> JSONValue {
             var value: [String: JSONValue] = ["spot": .string(spot.id)]
@@ -852,7 +881,7 @@ struct SceneLayout: Sendable {
                     }
                     return placementCandidates(token, for: decision.pose)
                 }
-                let choices = [values[0]] + actorSpots[index]
+                let choices = [sharedMarks[index]].compactMap { $0 } + [values[0]] + actorSpots[index]
                 if let match = choices.flatMap(candidates).first(where: { isFree($0) && supportIsFree($0, for: physicalPose.layoutPosture) }) {
                     placement = match
                 } else {

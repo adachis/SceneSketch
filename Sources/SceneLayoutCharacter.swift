@@ -84,7 +84,9 @@ extension SceneLayout {
             let previousMark = prior?["at"]?["spot"]?.stringValue ?? (prior == nil ? "unknown" : "same set")
             let instruments = descriptionDriven
                 ? SceneLayoutRules.propCandidates(in: activity, catalog: props, asInstruments: true).map(\.id) : []
-            let seatCue = SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
+            let passenger = descriptionDriven && insideVehicle && SceneLayoutRules.matches(
+                #"\b(?:rid(?:es|ing)|rode|sit(?:s|ting)?|sat)\s+(?:beside|next to|alongside)\b"#, activity)
+            let seatCue = passenger || SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
             let seatNote = seatCue || previousStance == "sitting"
                 ? "Consider staying seated if \(character.name) keeps using the seat or is still driving." : ""
@@ -136,7 +138,7 @@ extension SceneLayout {
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:one|both) knees)\b"#, activity) { .kneeling }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:crouch\w*|squats?|squatting|ducks? down)\b"#, activity) { .crouching }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:lies|lay|lying|lie)\b"#, activity) { .lying }
-                else if travel == "pose.sit_drive" { .sitting }
+                else if travel == "pose.sit_drive" || passenger { .sitting }
                 else if travel != nil { .standing }
                 else if descriptionDriven && (seatCue || (role.furniture != nil && role.peer == nil)) && !upwardCue { .sitting }
                 else { nil }
@@ -148,7 +150,7 @@ extension SceneLayout {
             let postureOptions = (silent && !descriptionDriven ? previousPose.map { [$0.layoutPosture.rawValue] } : nil)
                 ?? orderedPostures.map(\.rawValue)
             var posture = LayoutSlot("How is \(label) positioned at the end of the action?", postureOptions)
-            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3 }
+            if let favored { posture.preferences[favored.rawValue] = hasInstrumentPose || sleep || role.posture != nil || travel != nil || passenger ? 6 : 3 }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
                 "sitting": "seated on a chair, rock, bed edge, floor, or vehicle seat",

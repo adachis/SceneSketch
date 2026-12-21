@@ -157,7 +157,7 @@ enum SceneLayoutRules {
         let action = localAction.lowercased()
         let matchesSpot: [(String, String)] = [
             (#"\b(?:drives?|steers?|behind the wheel|(?:in|from|at) the driver['’]s seat)\b"#, "driver_seat"),
-            (#"\b(?:in|from|at) the passenger seat\b"#, "passenger_seat"),
+            (#"\b(?:(?:in|from|at) the passenger seat|(?:rid(?:es|ing)|rode|sit(?:s|ting)?|sat)\s+(?:beside|next to|alongside))\b"#, "passenger_seat"),
             (#"\b(?:in|from|at) the (?:rear|back) seat\b"#, "rear_right"),
         ]
         return matchesSpot.first { pattern, id in
