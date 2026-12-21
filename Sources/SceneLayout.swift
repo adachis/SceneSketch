@@ -523,7 +523,11 @@ struct SceneLayout: Sendable {
             let mentionsWindow = SceneLayoutRules.matches(#"\b(?:windows?|windscreen|windshield)\b"#, lowerAction)
             let seated = decision.posture == .sitting && decision.pose.id != "pose.sit_floor"
             let bed = spots.first { $0.kind == "bed" }
+            let referencesSupport = descriptionDriven && SceneLayoutRules.matches(
+                #"\b(?:sits?|sat|sitting|seated|lies|lying)\s+(?:on|in|at)\s+(?:it|that|the same one)\b"#, lowerAction
+            )
             let furniture = roles[index].furniture ?? DescriptionBlocking.furnitureMention(in: lowerAction)
+                ?? (referencesSupport ? DescriptionBlocking.furnitureMention(in: action.lowercased()) : nil)
             let namedFurniture = descriptionDriven ? furnitureMarks(furniture) : []
             let grounded = [.standing, .kneeling, .crouching].contains(decision.posture)
             let sideRequest: String
@@ -1438,6 +1442,13 @@ struct SceneLayout: Sendable {
                    let id = cast[target]["id"] {
                     fields["facing"] = .object(["toward": id])
                     cast[anchor] = .object(fields)
+                }
+                if cameraDepth?.target == target, var fields = cast[target].objectValue, fields["pinned"] != .bool(true),
+                   fields["hold"] != nil, movements[target] == .staying,
+                   !SceneLayoutRules.matches(#"\b(?:look\w*|gaz\w*|fac(?:e|es|ing))\b"#, motionActions[target]),
+                   let id = cast[anchor]["id"] {
+                    fields["facing"] = .object(["toward": id])
+                    cast[target] = .object(fields)
                 }
             }
         }

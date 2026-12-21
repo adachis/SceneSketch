@@ -106,6 +106,7 @@ extension SceneLayout {
             let explicitSeat = descriptionDriven && SceneLayoutRules.seatedActivity(in: postureClause)
             let upright = descriptionDriven && !explicitSeat && (
                 SceneLayoutRules.matches(#"\b(?:stands?|standing|stood)\b"#, activity) ||
+                SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+(?:on|over|against|forward)\b"#, postureClause) ||
                 (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity))
             )
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
@@ -147,6 +148,9 @@ extension SceneLayout {
             let facingHint = peerGaze ?? possibleAim ?? role.peer.map { codes[$0] } ?? shoulderFacing ?? suggestedMarks.first
             let backgroundForShoulder = shoulderFacing == "camera" && cameraCue?.anchor != index
             let bodyTurn = SceneLayoutRules.matches(#"\b(?:glanc\w*|looks?|looked|looking|turn\w*)\s+back\b"#, activity)
+            let cameraBehind = descriptionDriven && SceneLayoutRules.matches(
+                #"\bfrom behind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + namedActor, lowerAction
+            )
             let gazeNote = facingHint.map { "Possible gaze target: \($0). Check whether the actor actually faces that target at the end." } ?? ""
             let priorContext = """
             Actor: \(label).
@@ -283,12 +287,15 @@ extension SceneLayout {
                         posePreferences[propPose.id, default: 0] -= 3
                     }
                 }
-                if backgroundForShoulder && !bodyTurn {
+                if (backgroundForShoulder || cameraBehind) && !bodyTurn {
                     // The shoulder belongs to the foreground observer, not this performer.
                     posePreferences["pose.look_back_shoulder", default: 0] -= 8
                     if SceneLayoutRules.matches(#"\b(?:stands?|standing|waits?|waiting)\b"#, activity) {
                         posePreferences["pose.stand_neutral", default: 0] += 3
                     }
+                }
+                if upright && exact.isEmpty && SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\b"#, postureClause) {
+                    posePreferences["pose.reach_forward", default: 0] += 14
                 }
                 if let gesture = role.gesture {
                     for id in SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },

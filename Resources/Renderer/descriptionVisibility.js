@@ -103,6 +103,12 @@ export function verifyDescriptionVisibility({
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const lowActors = new Map(requiredActors.flatMap((entry) => {
+    if (close || !/^pose\.(?:kneel|crouch)/.test(entry.spec?.pose || '')) return [];
+    const knees = ['calf_l', 'calf_r'].map((bone) => entry.bones?.get(bone))
+      .filter(Boolean).map((bone) => bone.getWorldPosition(new THREE.Vector3()));
+    return knees.length ? [[entry.id, knees]] : [];
+  }));
   const soloTraveler = !close && !constrained && requiredActors.length === 1 && camSpec.from?.front
     ? requiredActors.find((entry) => entry.poseEntry?.group === 'locomotion' && entry.spec?.facing?.toward === 'camera')
     : null;
@@ -182,8 +188,14 @@ export function verifyDescriptionVisibility({
                                    entry.charRoot, entry, true);
       const shoulder = entry === foreground;
       const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
-      const visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
+      let visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
         : headSamples.visible * 0.55 + (close && !torsoSamples.inFrustum ? headSamples.visible : torsoSamples.visible) * 0.45;
+      const knees = lowActors.get(entry.id);
+      if (knees && !shoulder) {
+        const nearSurface = knees.map((point) => point.clone().lerp(camera.position, 0.035));
+        const readableKnees = nearSurface.some((point) => inView(point, camera) && !blocked(point, entry.charRoot, entry, false));
+        if (!readableKnees) visible *= 0.59;
+      }
       const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
       const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
     const supportInFrame = close || floor == null || inView(floor, camera);

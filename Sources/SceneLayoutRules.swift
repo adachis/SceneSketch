@@ -539,7 +539,7 @@ enum SceneLayoutRules {
                 return true
             }
             return descriptionDriven && matches(
-                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*)\b"#,
+                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*|approach\w*|head(?:s|ing|ed)|enter\w*)\b"#,
                 String(tail)
             )
         }
@@ -606,7 +606,7 @@ enum SceneLayoutRules {
                 var independent: (index: Int, range: Range<String.Index>)?
                 for next in mainNames.dropFirst() where next.range.lowerBound >= end {
                     let between = String(main[end..<next.range.lowerBound])
-                    if matches(#"^\s*(?:\([^()]*\)\s*)?(?:,\s*(?:and\s+)?|and\s+)(?:the\s+)?$"#, between),
+                    if matches(#"^\s*(?:\([^()]*\)\s*)?(?:,\s*(?:and\s+)?|and\s+)(?:the\s+|a\s+|an\s+)?$"#, between),
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
