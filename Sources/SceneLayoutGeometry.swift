@@ -411,6 +411,25 @@ enum LayoutRelation: String, CaseIterable {
         ) ? .beside : nil)
     }
 
+    func seats(relativeTo peer: JSONValue, pose: CatalogPoseInfo, in set: CatalogSetInfo) -> [JSONValue] {
+        guard self == .behind || self == .front, let spots = set.spots,
+              let source = SceneLayoutBlocking.position(peer["at"], in: spots) else { return [] }
+        let support = spots.first { $0.id == peer["at"]?["spot"]?.stringValue }
+        let yaw = (peer["facing"]?["yaw"]?.doubleValue ?? support?.yaw ?? 0) * .pi / 180
+        let forward = SIMD3(-sin(yaw), 0, -cos(yaw))
+        let heading = self == .behind ? -forward : forward
+        return spots.filter { SceneLayoutBlocking.supports(pose, at: $0, floor: false, in: set) }
+            .compactMap { spot -> (mark: JSONValue, score: Double)? in
+                guard let point = LayoutGeometry.vector(spot.position),
+                      let direction = SceneLayoutBlocking.direction(from: source, to: point) else { return nil }
+                let alignment = simd_dot(heading, direction)
+                guard alignment > 0.45 else { return nil }
+                let mark: JSONValue = .object(["spot": .string(spot.id)])
+                return (mark, alignment - simd_distance(source, point) * 0.2)
+            }.sorted { $0.score > $1.score }
+            .flatMap { SceneLayoutBlocking.placements(at: $0.mark, for: pose, in: set) }
+    }
+
     func placements(relativeTo peer: JSONValue, in set: CatalogSetInfo, activity: String) -> [JSONValue] {
         guard let geometry = set.geometry,
               let point = SceneLayoutBlocking.position(peer["at"], in: set.spots ?? []) else { return [] }

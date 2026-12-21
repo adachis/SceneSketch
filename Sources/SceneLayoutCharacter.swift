@@ -73,8 +73,11 @@ extension SceneLayout {
                 .map { String(lowerAction[$0]) } ?? ""
             let activity = localAction.isEmpty ? observedTravel : localAction
             let phoneGesture = "gesture:pose.talk_phone"
+            let drinkGesture = "gesture:pose.drink_cup"
             let phoneAtEar = descriptionDriven && poses.contains { $0.id == "pose.talk_phone" } &&
                 SceneLayoutRules.phoneAtEar(in: activity)
+            let drinking = descriptionDriven && poses.contains { $0.id == "pose.drink_cup" } &&
+                SceneLayoutRules.drinking(in: activity)
             let role = roleHints[index]
             let travel = descriptionDriven ? DescriptionBlocking.travelPose(in: activity, insideVehicle: insideVehicle) : nil
             let floor = SceneLayoutBlocking.floorRequested(activity)
@@ -110,13 +113,16 @@ extension SceneLayout {
             let postureNote = upwardCue ? "Consider standing if \(character.name) gets to their feet."
                 : passenger ? "Consider a seated passenger posture while this person rides alongside the driver." : seatNote
             let peers = codes.indices.filter { $0 != index }
-            let gaze = #"\b(?:looks?|looked|glanc\w*|turns?|stares?|gazes?|faces?|watches|peers?) (?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
+            let gaze = descriptionDriven ? SceneLayoutRules.gazeToward
+                : #"\b(?:looks?|looked|glanc\w*|turns?|stares?|gazes?|faces?|watches|peers?) (?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
             let peerGaze = peers.compactMap { peer -> (String, String.Index)? in
+                let name = SceneLayoutRules.namePattern(names[peer], among: names)
+                let target = descriptionDriven && peers.count == 1 ? "(?:" + name + #"|\b(?:him|her|them)\b)"# : name
                 let relationIsExplicit = descriptionDriven && LayoutRelation.match(
-                    in: activity, toward: SceneLayoutRules.namePattern(names[peer], among: names)
+                    in: activity, toward: target
                 ) == .facing
                 let pattern = gaze + (descriptionDriven ? #"(?:(?:the|a|an|his|her|their)\s+)?"# : "")
-                    + SceneLayoutRules.namePattern(names[peer], among: names) + #"(?!['’]s)"#
+                    + target + #"(?!['’]s)"#
                 return activity.range(of: pattern, options: [.regularExpression, .backwards])
                     .map { (codes[peer], $0.lowerBound) } ?? (relationIsExplicit ? (codes[peer], activity.startIndex) : nil)
             }.max { $0.1 < $1.1 }?.0
@@ -235,6 +241,7 @@ extension SceneLayout {
                 }
                 var seen = Set<String>()
                 let seatedPhone = stance == .sitting && phoneAtEar && compatible.contains { $0.id == "pose.sit_chair" }
+                let seatedDrink = stance == .sitting && drinking && !driver && compatible.contains { $0.id == "pose.sit_chair" }
                 let floorMentioned = SceneLayoutRules.matches(#"\b(?:floor|ground|grass|sand|dirt|cross-legged)\b"#, activity)
                 let hasSeat = spots.contains { ["seat", "bed"].contains($0.kind ?? "") }
                 let instrumentPoses = compatible.filter { pose in
@@ -288,12 +295,15 @@ extension SceneLayout {
                                + [earlier].compactMap { $0 } + ranked + usual + tail)
                     .filter { valid.contains($0) && seen.insert($0).inserted }
                 if seatedPhone { posePreferences[phoneGesture] = 24 }
+                if seatedDrink { posePreferences[drinkGesture] = 21 }
+                let seatedGestures = (seatedPhone ? [phoneGesture] : []) + (seatedDrink ? [drinkGesture] : [])
                 optionsByPosture[stance.rawValue] = (silent && !descriptionDriven ? earlier.map { [$0] } : nil)
-                    ?? (descriptionDriven ? (seatedPhone ? [phoneGesture] + options : options) : Array(options.prefix(10)))
+                    ?? (descriptionDriven ? seatedGestures + options : Array(options.prefix(10)))
             }
             var pose = LayoutSlot("What is \(label) doing in that posture in the final visible moment?", selector: posture, optionsByAnswer: optionsByPosture)
             pose.labels = poseLabels
             pose.labels[phoneGesture] = "sit while holding a phone at the right ear"
+            pose.labels[drinkGesture] = "sit while raising a drink to the lips"
             pose.preferences = posePreferences
             let others = codes.indices.filter { $0 != index }
             let namedOpenings = descriptionDriven ? SceneLayoutRules.rank(
@@ -409,8 +419,11 @@ extension SceneLayout {
                 ? SceneLayoutRules.actionPoses(in: actorActions[index].lowercased(), insideVehicle: false)
                     .first { ["pose.talk_phone", "pose.look_back_shoulder"].contains($0) }
                 : nil
-            let upperPose = selectedGesture ?? travelGesture
             let chosen = props.first { $0.id == selected[2] && $0.isHoldable }
+            let seatedDrink = descriptionDriven && posture == .sitting && pose.id != "pose.sit_drive" &&
+                chosen?.category == "food_drink" && chosen?.holdable == "one_hand" &&
+                SceneLayoutRules.drinking(in: actorActions[index].lowercased())
+            let upperPose = selectedGesture ?? travelGesture ?? (seatedDrink ? "pose.drink_cup" : nil)
             let implied: CatalogPropInfo?
             if pose.requiredProp == "any", mentions.count == 1, let mention = mentions.first {
                 implied = props.first { $0.id == mention.id && $0.isHoldable }
@@ -426,7 +439,9 @@ extension SceneLayout {
             }
             let phone = descriptionDriven && (pose.id == "pose.talk_phone" || upperPose == "pose.talk_phone")
                 ? props.first { $0.id == "prop.smartphone" && $0.isHoldable } : nil
-            let attached = phone ?? usedInstrument ?? chosen ?? implied
+            let drink = descriptionDriven && (pose.id == "pose.drink_cup" || upperPose == "pose.drink_cup")
+                ? props.first { $0.id == "prop.cup" && $0.isHoldable } : nil
+            let attached = phone ?? usedInstrument ?? chosen ?? implied ?? drink
             guard let movement = LayoutMovement(rawValue: selected[0]) else { throw SceneLayoutError.invalidChoices }
             decisions.append(SceneLayoutCharacter(posture: posture, pose: pose, prop: attached, upperPose: upperPose, facing: selected[3], movement: movement))
         }

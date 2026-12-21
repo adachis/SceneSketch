@@ -13,6 +13,7 @@ enum SceneLayoutBlocking {
 
     static func supports(_ pose: CatalogPoseInfo, at spot: CatalogSpotInfo?, floor: Bool, in set: CatalogSetInfo) -> Bool {
         if pose.id == "pose.sit_floor" { return floor && supportsFloor(at: spot) }
+        if pose.id == "pose.climb_ladder" { return spot?.kind == "ladder" || spot?.id.contains("ladder") == true }
         if pose.id == "pose.lean_window" { return spot?.kind == "window" }
         if pose.id == "pose.lean_counter" {
             return spot?.kind == "counter" || spot?.id.contains("desk") == true

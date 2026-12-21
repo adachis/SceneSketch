@@ -537,7 +537,8 @@ struct SceneLayout: Sendable {
             let relative = explicitRelations.first ?? relationToPair ?? (giver == index ? nil : roles[index].peer.map {
                 (LayoutRelation.beside, $0)
             })
-            let helper: String? = if let (relation, peer) = relative, grounded || (seated && relation == .across) {
+            let helper: String? = if let (relation, peer) = relative,
+                                    grounded || (seated && [.across, .behind, .front].contains(relation)) {
                 "relative:" + relation.rawValue + ":" + codes[peer]
             } else { nil }
             if helper != nil, let (relation, peer) = relative {
@@ -930,6 +931,9 @@ struct SceneLayout: Sendable {
         func floorIsClear(_ placement: JSONValue, for pose: CatalogPoseInfo) -> Bool {
             guard let geometry, let point = SceneLayoutBlocking.position(placement, in: spots) else { return true }
             let support = spots.first { $0.id == placement["spot"]?.stringValue }
+            if pose.id == "pose.climb_ladder" {
+                return SceneLayoutBlocking.supports(pose, at: support, floor: false, in: set)
+            }
             if placement["side"] == .string("outside") { return true }
             if pose.id == "pose.lean_window" || pose.id == "pose.lean_doorway_peer" ||
                 (pose.id == "pose.lean_counter" && support != nil) { return true }
@@ -968,6 +972,7 @@ struct SceneLayout: Sendable {
                    let point = SceneLayoutBlocking.position(member["at"], in: spots) {
                     return geometry.oppositeSeats(from: point, pose: pose, activity: lowerAction, in: set)
                 }
+                if pose.layoutPosture == .sitting { return relation.seats(relativeTo: member, pose: pose, in: set) }
                 let relative = relation.placements(relativeTo: member, in: set, activity: lowerAction)
                 if relative.isEmpty, relation == .beside,
                    let point = SceneLayoutBlocking.position(member["at"], in: spots) {
@@ -1139,8 +1144,11 @@ struct SceneLayout: Sendable {
             }
             if through { facing["through"] = .bool(true) }
             let explicitPeerGaze = names.indices.contains { peer in
-                peer != index && SceneLayoutRules.matches(
-                    #"\b(?:faces?|facing|looks? (?:at|toward)|glances? at|looking at) (?:the )?"# + namePatterns[peer], actorActions[index].lowercased()
+                guard peer != index else { return false }
+                let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
+                return SceneLayoutRules.matches(
+                    SceneLayoutRules.gazeToward + #"(?:(?:the|a|an|his|her|their)\s+)?"# + target + #"(?!['’]s)"#,
+                    actorActions[index].lowercased()
                 )
             }
             if descriptionDriven, !explicitPeerGaze,
@@ -1171,7 +1179,8 @@ struct SceneLayout: Sendable {
             ]
             if let upperPose = decision.upperPose, pose.id != upperPose {
                 let validTravelGesture = pose.group == "locomotion" && ["pose.talk_phone", "pose.look_back_shoulder"].contains(upperPose)
-                let validSeatedGesture = physicalPose.layoutPosture == .sitting && upperPose == "pose.talk_phone"
+                let validSeatedGesture = physicalPose.layoutPosture == .sitting &&
+                    (upperPose == "pose.talk_phone" || upperPose == "pose.drink_cup" && decision.prop?.holdable == "one_hand")
                 if (validTravelGesture || validSeatedGesture) &&
                     (upperPose != "pose.talk_phone" || decision.prop?.id == "prop.smartphone") {
                     member["upper_pose"] = .string(upperPose)
@@ -1182,7 +1191,8 @@ struct SceneLayout: Sendable {
             if let movement { member["moving_toward"] = .string(movement) }
             if departure, !locked.contains(key) { member["leaving_from"] = .string(peer ?? "set") }
             else if let peer, !departure { member[String(relation[0])] = .string(peer) }
-            if let prop = decision.prop {
+            if let prop = decision.prop,
+               !(descriptionDriven && pose.id == "pose.climb_ladder" && prop.id == "prop.ladder" && setProps.contains(prop.id)) {
                 let fromUnavailablePose = descriptionDriven && physicalPose.id != decision.pose.id &&
                     decision.pose.requiredProp.flatMap {
                         SceneLayoutRules.requiredProp($0, catalog: validProps, preferred: [prop.id])?.id
@@ -1316,6 +1326,9 @@ struct SceneLayout: Sendable {
             let orientation = side == "follow_behind" ? "away_from_camera" : "camera"
             for index in directed {
                 guard var fields = cast[index].objectValue, fields["pinned"] != .bool(true) else { continue }
+                if descriptionDriven && side == "follow_behind", motionActions.indices.contains(index),
+                    !SceneLayoutRules.matches(SceneLayoutRules.awayFromViewer, motionActions[index]),
+                   let source = fields["leaving_from"]?.stringValue, source != "set" { continue }
                 fields["facing"] = .object(["toward": .string(orientation)])
                 cast[index] = .object(fields)
             }

@@ -248,14 +248,15 @@ export async function poseForMember(store, entry, member, setGroup, verifyVisibi
   }
   const phoneGesture = member.upper_pose === 'pose.talk_phone' &&
     (base.contact?.hips === 'seat' || entry.group === 'locomotion');
+  const drinkGesture = member.upper_pose === 'pose.drink_cup' && base.contact?.hips === 'seat';
   const shoulderGesture = member.upper_pose === 'pose.look_back_shoulder' && entry.group === 'locomotion';
-  if (!phoneGesture && !shoulderGesture) return base;
+  if (!phoneGesture && !drinkGesture && !shoulderGesture) return base;
   const gestureEntry = store.posesById.get(member.upper_pose);
   if (!gestureEntry) return base;
   const gesture = await store.getPoseData(gestureEntry);
   if (!gesture || gesture.cancelled) return gesture || base;
   const rotations = { ...base.bone_rotations };
-  const keyBones = phoneGesture
+  const keyBones = phoneGesture || drinkGesture
     ? /^(?:clavicle|upperarm|lowerarm|hand|thumb_[0-9]+|index_[0-9]+|middle_[0-9]+|ring_[0-9]+|pinky_[0-9]+)_r$/
     : /^(?:spine_0[12]|neck_01|head)$/;
   for (const [bone, rotation] of Object.entries(gesture.bone_rotations || {})) {
@@ -481,6 +482,16 @@ export function applyPose(
       solveTwoBoneArmIK(root, bones, 'r', palm.sub(handToPalm), pole);
       setBoneWorldQuat(root, hand, handOrientation);
     }
+  }
+
+  if (poseDef?.upper_pose === 'pose.drink_cup' && bones.has('head') && bones.has('hand_r')) {
+    const palm = wp('head').addScaledVector(worldFwd, 0.13)
+      .addScaledVector(worldLeft, -0.055).addScaledVector(WORLD_UP, -0.095);
+    const handOrientation = wq('hand_r');
+    const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
+    const pole = worldLeft.clone().multiplyScalar(-0.46).addScaledVector(WORLD_UP, -0.75);
+    solveTwoBoneArmIK(root, bones, 'r', palm.sub(handToPalm), pole);
+    setBoneWorldQuat(root, bones.get('hand_r'), handOrientation);
   }
 
   // Grounding: seat thigh underside onto seatY (clamping feet above floor) or feet/body onto floor/bed Y.

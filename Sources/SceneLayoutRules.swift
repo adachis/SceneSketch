@@ -258,6 +258,7 @@ enum SceneLayoutRules {
 
     static let towardViewer = #"\b(?:toward(?:s)?|at|straight at|coming at) (?:us|the (?:viewer|lens|camera))\b"#
     static let awayFromViewer = #"\b(?:away from|back to) (?:us|the (?:viewer|lens|camera))\b"#
+    static let gazeToward = #"\b(?:look\w*|glanc\w*|turn\w*|star(?:e\w*|ing)|gaz\w*|fac(?:e\w*|ing)|watch\w*|peer\w*)\s+(?:back |down |up )?(?:(?:at|to|toward)\s+)?"#
 
     static func readsAsTravelAway(_ action: String) -> Bool {
         matches(awayFromViewer, action) || matches(
@@ -307,11 +308,16 @@ enum SceneLayoutRules {
             matches(pattern, text) && !(pose == "pose.talk_phone" && (seated || insideVehicle)) ? pose : nil
         }
         let phone = phoneAtEar(in: text) && !seated && !insideVehicle ? ["pose.talk_phone"] : []
-        return exact + phone + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+        let drink = drinking(in: text) && !seated && !insideVehicle ? ["pose.drink_cup"] : []
+        return exact + phone + drink + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
     static func phoneAtEar(in text: String) -> Bool {
         matches(#"\b(?:phone\b[^.!?]{0,32}\bear|(?:talk\w* on|answer\w*|listen\w* (?:on|to))[^.!?]{0,28}\bphone|on the phone)\b"#, text)
+    }
+
+    static func drinking(in text: String) -> Bool {
+        matches(#"\b(?:drinks|drinking|drank|sips?|sipping|sipped)\b"#, text)
     }
 
     struct PropMention {
@@ -352,15 +358,18 @@ enum SceneLayoutRules {
         let available = Set(catalog.filter(\.isHoldable).map(\.id))
         // Keep longer catalog names ahead of their generic aliases.
         var candidates: [(range: NSRange, mention: PropMention)] = []
-        func collect(_ pattern: String, _ mention: PropMention) {
+        func collect(_ pattern: String, _ mention: PropMention, requiresObjectCue: Bool = false) {
             guard available.contains(mention.id),
                   let regex = try? NSRegularExpression(pattern: "\\b(?:" + pattern + ")\\b") else { return }
             let range = NSRange(lower.startIndex..., in: lower)
             candidates += regex.matches(in: lower, range: range).compactMap { match in
-                if asInstruments {
+                if asInstruments || requiresObjectCue {
                     guard let matched = Range(match.range, in: lower) else { return nil }
                     let lead = String(lower[..<matched.lowerBound].suffix(90))
-                    guard matches(#"\b(?:through|with|using)\s+(?:(?:the|a|an|some|his|her|their|its|my|our|your)\s+)?(?:(?:pair|set) of\s+)?(?:[\p{L}-]+\s+){0,2}$"#, lead) else {
+                    let instrument = #"\b(?:through|with|using)\s+(?:(?:the|a|an|some|his|her|their|its|my|our|your)\s+)?(?:(?:pair|set) of\s+)?(?:[\p{L}-]+\s+){0,2}$"#
+                    let modifiers = #"(?:(?!(?:at|to|towards?|from|with|in|on|of|and|or|as|while|for|beside|behind|through)\b)[\p{L}-]+\s+){0,3}"#
+                    let directObject = #"\b(?:hold\w*|carr\w*|grip\w*|clutch\w*|rais\w*|lift\w*|offer\w*|pass\w*|give\w*|show\w*|read\w*)\s+(?:up\s+)?(?:the|a|an|some|his|her|their)\s+"# + modifiers + "$"
+                    guard matches(asInstruments ? instrument : directObject, lead) else {
                         return nil
                     }
                 }
@@ -370,11 +379,23 @@ enum SceneLayoutRules {
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
         for prop in catalog where prop.isHoldable {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
-            collect(NSRegularExpression.escapedPattern(for: name), .init(id: prop.id))
+            collect(NSRegularExpression.escapedPattern(for: name) + #"(?:s|es)?"#, .init(id: prop.id))
             if asInstruments {
                 collect(NSRegularExpression.escapedPattern(for: prop.displayName.lowercased()), .init(id: prop.id))
             }
             for alias in prop.aliases ?? [] { collect(NSRegularExpression.escapedPattern(for: alias.lowercased()), .init(id: prop.id)) }
+        }
+        if !asInstruments {
+            var tagOwners: [String: Set<String>] = [:]
+            for prop in catalog where prop.isHoldable {
+                for tag in prop.tags ?? [] where tag.count >= 4 && lower.contains(tag) {
+                    tagOwners[tag, default: []].insert(prop.id)
+                }
+            }
+            for tag in tagOwners.keys.sorted() {
+                guard let owners = tagOwners[tag], owners.count == 1, let id = owners.first else { continue }
+                collect(NSRegularExpression.escapedPattern(for: tag), .init(id: id), requiresObjectCue: true)
+            }
         }
 
         var endOfMatch = 0
