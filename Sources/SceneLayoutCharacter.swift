@@ -200,10 +200,16 @@ extension SceneLayout {
                 #"\b(?:standing|upright)\s+"# + namedActor, lowerAction
             ) { .standing } else { nil }
             let observing = activity.isEmpty && cameraCue?.explicit == true && cameraCue?.anchor == index
+            let waitingPartner = descriptionDriven && activity.isEmpty && actorActions.indices.contains { actor in
+                actor != index && SceneLayoutRules.matches(
+                    DescriptionBlocking.verticalGaze + namedActor + #"(?!['’]s)"#, actorActions[actor].lowercased()
+                )
+            }
             let favored: LayoutPosture? = if let posture = role.posture { posture }
                 else if driver || passenger { .sitting }
                 else if let describedPosture { describedPosture }
                 else if observing { previousPose?.layoutPosture ?? .standing }
+                else if waitingPartner { previousPose?.layoutPosture ?? .standing }
                 else if let firstActionPose, [.kneeling, .crouching].contains(firstActionPose.layoutPosture) { firstActionPose.layoutPosture }
                 else if explicitSeat && !upwardCue { .sitting }
                 else if let firstActionPose { firstActionPose.layoutPosture }
@@ -232,7 +238,7 @@ extension SceneLayout {
                 posture.preferences[favored.rawValue] = role.addressingGroup ? 17
                     : passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ||
                         anchor?.favorsGround == true ? 15
-                    : observing ? 12 : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
+                    : observing || waitingPartner ? 12 : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
@@ -259,7 +265,8 @@ extension SceneLayout {
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
             var held = LayoutSlot("What prop is \(label) holding, carrying, or using in the final visible moment?", heldOptions)
             if descriptionDriven {
-                if (role.posture != nil || passenger) && localProps.isEmpty { held.preferences["none"] = 4 }
+                if waitingPartner { held.preferences["none"] = 13 }
+                else if (role.posture != nil || passenger) && localProps.isEmpty { held.preferences["none"] = 4 }
                 if characters.count > 1 && !activity.isEmpty && localProps.isEmpty && !mentions.isEmpty {
                     held.preferences["none", default: 0] += 7
                 }
@@ -343,6 +350,9 @@ extension SceneLayout {
                 }
                 if observing && stance == .standing {
                     posePreferences[earlier ?? "pose.stand_watching", default: 0] += 11
+                }
+                if waitingPartner && stance == .standing {
+                    posePreferences[earlier ?? "pose.stand_neutral", default: 0] += 15
                 }
                 if driver {
                     posePreferences["pose.sit_drive", default: 0] += phoneAtEar ? 2 : 11

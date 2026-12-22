@@ -1,6 +1,8 @@
 import Foundation
 
 enum DescriptionBlocking {
+    static let verticalGaze = #"\b(?:look\w*|gaz\w*|peer\w*|glanc\w*|star(?:es?|ed|ing))\s+(?:straight\s+)?(?:up|down)\s+(?:at|to|toward)\s+(?:(?:the|a|an)\s+)?"#
+
     struct Role {
         var posture: LayoutPosture?
         var furniture: String?

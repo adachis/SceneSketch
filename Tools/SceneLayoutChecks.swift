@@ -432,9 +432,14 @@ enum SceneLayoutChecks {
                                                      detected: onlyLead, known: [], group: UUID())
         try expect(participant.count == 2 && participant[1].description.hasPrefix("male, "),
                    "A physical interaction can identify an unnamed participant")
+        let recipient = DescriptionCast.characters(in: "Ari hands her a box.",
+                                                   detected: onlyLead, known: [], group: UUID())
+        try expect(recipient.count == 2 && recipient[1].description.hasPrefix("female, "),
+                   "A pronoun receiving a physical object identifies a different participant")
         for text in ["Ari peers at her reflection.", "Ari waves to him offscreen.",
-                     "Ari looks at him on a television.", "Ari does not look at him."] {
-            try expect(DescriptionCast.characters(in: text, detected: onlyLead, known: [], group: UUID()).count == 1,
+                     "Ari looks at him on a television.", "Ari does not look at him.", "Ari hands her coat to a friend."] {
+            let expected = text.hasSuffix("to a friend.") ? 2 : 1
+            try expect(DescriptionCast.characters(in: text, detected: onlyLead, known: [], group: UUID()).count == expected,
                        "Only visible people in physical interactions join the cast")
         }
         try expect(SceneLayoutRules.actionPoses(in: "he collapses face down onto the rug", insideVehicle: false)

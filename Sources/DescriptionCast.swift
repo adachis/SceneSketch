@@ -196,11 +196,16 @@ enum DescriptionCast {
 
     private static func impliedParticipant(in action: String) -> DescriptionPerson? {
         let interaction = #"(?:look\w*|gaz\w*|glanc\w*|star(?:es?|ed|ing)|peer\w*|wav\w*|point\w*)\s+(?:(?:up|down|back|over|straight|directly)\s+){0,2}(?:at|toward|to)\s+|(?:talk\w*|speak\w*|spoke|whisper\w*|chat\w*)\s+(?:to|with)\s+|(?:hug\w*|embrac\w*|greet\w*|help\w*|follow\w*|approach\w*)\s+|(?:beside|alongside|next to|across from)\s+"#
-        let ending = #"(?=\s*(?:[.!,;?—]|$)|\s+(?:again|and|as|while|then|back|up|down|with|from|in|on|at|through|offscreen|outside)\b)"#
-        let pattern = #"(?i)\b(?:"# + interaction + #")(him\b|her\b"# + ending + #"|them\b)"#
+        let dative = #"(?:hand\w*|offer\w*|giv\w*|gave|show\w*)\s+"#
+        let direct = #"(?:reach\w* for|lift\w*|pull\w*|push\w*|pin(?:s|ned|ning)?|grab\w*|ignor\w*)\s+"#
+        let ending = #"(?=\s*(?:[.!,;?—]|$)|\s+(?:again|and|as|while|then|back|up|down|with|from|in|on|at|through|to|off(?:screen)?|outside)\b)"#
+        let singular = #"him\b|her\b"# + ending
+        let pattern = #"(?i)\b(?:(?:"# + interaction + ")(" + singular + #"|them\b)|"#
+            + direct + "(" + singular + ")|" + dative + #"(him\b|her(?=\s+(?:a|an|the|another|some|his|their)\s))"# + ")"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for match in regex.matches(in: action, range: NSRange(action.startIndex..., in: action)) {
-            guard let span = Range(match.range(at: 1), in: action), isVisible(span, in: action) else { continue }
+            guard let span = (1...3).lazy.compactMap({ Range(match.range(at: $0), in: action) }).first,
+                  isVisible(span, in: action) else { continue }
             let clause = String(action[..<span.lowerBound].suffix(85))
             guard !SceneLayoutRules.matches(#"(?i)\b(?:no one|nobody|(?:does|do|did) not|never|can(?:not|['’]t))\b[^.?!;]{0,45}$"#, clause) else { continue }
             let suffix = String(action[span.upperBound...].prefix(70))

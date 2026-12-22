@@ -492,6 +492,14 @@ struct SceneLayout: Sendable {
                                                    actorActions: actorActions, roles: roles, namedVehicleSeats: vehicleSeats,
                                                    anchorCues: anchorCues)
         let namePatterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
+        let verticalPartners: [Int?] = actorActions.enumerated().map { actor, local in
+            guard descriptionDriven else { return nil }
+            return names.indices.first { peer in
+                actor != peer && SceneLayoutRules.matches(
+                    DescriptionBlocking.verticalGaze + namePatterns[peer] + #"(?!['’]s)"#, local.lowercased()
+                )
+            }
+        }
         let lowerAction = action.lowercased()
         let cameraDepth = descriptionDriven ? SceneLayoutRules.cameraDepth(in: action, names: names) : nil
         let propMentions = descriptionDriven
@@ -687,7 +695,9 @@ struct SceneLayout: Sendable {
             } else { [(mark: LayoutGeometry.Mark, preference: Float)]() }
             let explicitRelations = names.indices.filter { $0 != index }.compactMap { peer -> (LayoutRelation, Int)? in
                 let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
-                return LayoutRelation.match(in: lowerAction, toward: target).map { ($0, peer) }
+                let relation = LayoutRelation.match(in: lowerAction, toward: target) ??
+                    (verticalPartners[index] == peer ? .facing : nil)
+                return relation.map { ($0, peer) }
             }
             let sameGroup = travelers.contains(index) ? names.indices[..<index].first {
                 travelers.contains($0) && groupNames[$0] == groupNames[index]
@@ -705,8 +715,10 @@ struct SceneLayout: Sendable {
             })
             if descriptionDriven {
                 for (relation, peer) in explicitRelations {
+                    let verticalPair = relation == .facing && verticalPartners[index] == peer
                     jointRelations.append(.init(actor: index, peer: peer, kind: relation,
-                                                surfaces: relation == .across ? dividingSurfaces : []))
+                                                surfaces: relation == .across ? dividingSurfaces : [],
+                                                weight: verticalPair ? 4 : 1))
                 }
                 if explicitRelations.isEmpty, let (relation, peer) = relative {
                     let reachesPeer = roles[index].peer == peer && roles[index].reachesPeer && relation == .beside
@@ -820,7 +832,8 @@ struct SceneLayout: Sendable {
                 if let helper, let (relation, peer) = relative {
                     spotSlot.labels[helper] = relation.phrase + " " + names[peer]
                     let handContact = relation == .beside && roles[index].peer == peer && roles[index].gesture != nil
-                    spotSlot.preferences[helper] = handContact ? 16 : explicitRelations.isEmpty && relationToPair == nil ? 9 : 12
+                    let verticalPair = relation == .facing && verticalPartners[index] == peer
+                    spotSlot.preferences[helper] = handContact || verticalPair ? 16 : explicitRelations.isEmpty && relationToPair == nil ? 9 : 12
                 }
                 if pairedAcross, index == 0, seated, let geometry {
                     for seat in availableSeats {
@@ -999,6 +1012,8 @@ struct SceneLayout: Sendable {
                     ? [.medium, .wide]
                     : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide]
         let describedSize = statedSize ?? SceneLayoutRules.shotSize(in: lowered)
+        let readableGazeActor = describedSize == nil && frame.layoutShotSize == nil && !explicitRear &&
+            !cameraOutside && !lookingOut.contains(true) ? verticalPartners.firstIndex { $0 != nil } : nil
         let sizes = if let explicit = frame.layoutShotSize { [explicit] }
             else if descriptionDriven { [describedSize].compactMap { $0 } + defaultSizes }
             else { statedSize.map { [$0] } ?? defaultSizes }
@@ -1058,6 +1073,7 @@ struct SceneLayout: Sendable {
         if descriptionDriven {
             var sizeSlot = slots[slots.count - 3]
             sizeSlot.preferences = ["medium": 1.5, "wide": 1.25]
+            if readableGazeActor != nil { sizeSlot.preferences["medium"] = 12 }
             if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 38 : 10 }
             slots[slots.count - 3] = sizeSlot
             var subjectSlot = slots[slots.count - 2]
@@ -1074,6 +1090,11 @@ struct SceneLayout: Sendable {
                 }
             } else if describedSize == nil || !SceneLayoutRules.matches(#"\b(?:hands?|insert)\b"#, lowered) {
                 subjectSlot.preferences = Dictionary(uniqueKeysWithValues: codes.map { ($0, Float(1.5)) })
+            }
+            if let readableGazeActor {
+                subjectSlot.preferences[codes[readableGazeActor], default: 0] += 10
+                slots[slots.count - 1].preferences["left"] = 11
+                slots[slots.count - 1].preferences["right"] = 11
             }
             slots[slots.count - 2] = subjectSlot
             if exteriorWindshield { slots[slots.count - 1].preferences["outside_window:windshield"] = 8 }
