@@ -527,10 +527,13 @@ struct SceneLayout: Sendable {
             #"\b(?:sets? down|set(?:s|ting)? [^.!?]{0,40} down|puts? [^.!?]{0,40} down|on (?:its|the) top|rests? on|sits? on the (?:table|desk|counter))\b"#,
             lowerAction
         )
+        let paperOnSurface = descriptionDriven && !namedSurfaces.isEmpty &&
+            actorActions.contains(where: { SceneLayoutRules.paperWork(in: $0.lowercased()) }) &&
+            !pinnedPropIDs.contains("prop.paper_sheet") && validProps.contains(where: { $0.id == "prop.paper_sheet" })
         let explicitStatic = namedProps.filter { id in
             !setProps.contains(id) && !pinnedPropIDs.contains(id) &&
                 (staticAction || validProps.first(where: { $0.id == id })?.isHoldable == false)
-        }
+        } + (paperOnSurface ? ["prop.paper_sheet"] : [])
         let rankedStatic = SceneLayoutRules.rank(
             validProps.filter { prop in
                 let name = prop.id.dropFirst(5).split(separator: "_").first.map(String.init) ?? ""
@@ -1947,12 +1950,12 @@ struct SceneLayout: Sendable {
             let actorPoints = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
             let namedNodes = geometry?.requiredFurniture(in: lowered, near: actorPoints) ?? []
             camera["required_furniture"] = .array(namedNodes.map(JSONValue.string))
-            let faceProps = cast.compactMap { member -> String? in
-                let gesture = member["upper_pose"]?.stringValue ?? member["pose"]?.stringValue
-                guard let gesture, ["pose.talk_phone", "pose.drink_cup", "pose.eat_bite"].contains(gesture) else { return nil }
-                return member["hold"]?["right"]?.stringValue ?? member["hold"]?["left"]?.stringValue
+            let heldProps = cast.flatMap { member -> [String] in
+                if let tight = camera["tight_subject"], member["id"] != tight { return [] }
+                return member["hold"]?.objectValue?.values.compactMap(\.stringValue) ?? []
             }
-            camera["required_props"] = .array(Set(namedProps + faceProps).subtracting(setProps).sorted().map(JSONValue.string))
+            let actionProps = paperOnSurface ? heldProps + ["prop.paper_sheet"] : heldProps
+            camera["required_props"] = .array(Set(namedProps + actionProps).subtracting(setProps).sorted().map(JSONValue.string))
             if let routes = geometry?.routeNodes, !routes.isEmpty,
                SceneLayoutRules.matches(#"\b(?:the|a|along|down|on)\s+(?:[\p{L}-]+\s+){0,4}?(?:paths?|trails?)\b"#, lowered) {
                 camera["required_route"] = .array(routes.map(JSONValue.string))

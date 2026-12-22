@@ -349,6 +349,13 @@ enum SceneLayoutChecks {
                        counterMarks.allSatisfy { geometry.isFree($0.position) },
                        "The elevated counter surface has usable marks on both occupied sides of the room")
         }
+        if let kitchen = catalog.set(for: "set.kitchen"), let geometry = kitchen.geometry,
+           kitchen.spots?.contains(where: { $0.layoutFeature == "island" }) == true,
+           let lean = catalog.poses.first(where: { $0.id == "pose.lean_counter" }) {
+            let marks = geometry.sideOptions(for: "A cook leans over the kitchen island.", pose: lean).map(\.mark)
+            try expect(marks.contains { $0.feature == "island" && $0.uses.contains("lean") },
+                       "An island offers clear marks for the same lean that a fitted counter supports")
+        }
         if let bedroom = catalog.set(for: "set.bedroom_small"), let geometry = bedroom.geometry {
             let bedMarks = geometry.marks.filter { $0.feature == "bed" }
             try expect(!bedMarks.isEmpty && bedMarks.allSatisfy { geometry.isFree($0.position) },
@@ -400,6 +407,16 @@ enum SceneLayoutChecks {
                    "A named tool takes precedence over the default implement")
         try expect(SceneLayoutRules.workingProp(in: "They wash the dishes.", named: [], catalog: catalog.props) == nil,
                    "An unrelated activity does not invent a held tool")
+        try expect(SceneLayoutRules.seatedActivity(in: "she studies a letter in bed") &&
+                   !SceneLayoutRules.seatedActivity(in: "she lies on her stomach studying a letter in bed"),
+                   "Reading in bed suggests sitting unless the description supplies a different posture")
+        try expect(SceneLayoutRules.phoneAtEar(in: "he talks into his phone"),
+                   "Speaking into a phone suggests bringing it beside the face")
+        try expect(SceneLayoutRules.propCandidates(in: "She carries the chart to the staff desk.", catalog: catalog.props)
+            .map(\.id) == ["prop.medical_chart"], "A chart is handheld and the staff desk identifies a location")
+        try expect(DescriptionCast.presentMention(of: "Mara", in: "Lee comes to Mara's side.") != nil &&
+                   DescriptionCast.presentMention(of: "Mara", in: "Lee sweeps Mara's back yard.") == nil,
+                   "Body-relative positioning includes its owner while ordinary property references do not")
 
         let viewpoint = SceneLayoutRules.cameraCue(in: "POV from Rivera toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])

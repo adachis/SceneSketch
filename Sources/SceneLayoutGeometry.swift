@@ -116,6 +116,7 @@ struct LayoutGeometry: Equatable, Sendable {
             let directions = [("front", front), ("back", -front), ("left", -right), ("right", right)]
             let isBed = feature.label == "bed"
             let isCounter = feature.label.contains("counter") || ["desk", "bar", "island"].contains(feature.label)
+            let isWorkSurface = isCounter || feature.label.contains("table")
             let span = box.max - box.min
             let alongX = span.x >= span.z
             let customer = (alongX ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(1, 0, 0))
@@ -129,6 +130,7 @@ struct LayoutGeometry: Equatable, Sendable {
             for (direction, normal) in directions {
                 if let wallFacing, simd_dot(wallFacing, normal) < 0.85 { continue }
                 var uses: Set<String> = [direction]
+                if isWorkSurface { uses.insert("lean") }
                 if abs(alongX ? normal.x : normal.z) > 0.85 { uses.insert("end") }
                 if isBed && abs(simd_dot(front, normal)) > 0.9 {
                     uses.insert(direction == "front" ? "foot" : "head")
@@ -359,8 +361,7 @@ struct LayoutGeometry: Equatable, Sendable {
         let requested = directions.filter { SceneLayoutRules.matches($0.0, text) }.map(\.1)
         let near = SceneLayoutRules.matches(#"\b(?:beside|next to|near|by|at|along|lean\w*|against|opposite|side of|end of)\b"#, text)
         let hits = marks.filter { mark in
-            if pose.id == "pose.lean_counter" && !mark.feature.contains("counter") &&
-                !mark.feature.contains("table") && mark.feature != "desk" { return false }
+            if pose.id == "pose.lean_counter" && !mark.uses.contains("lean") { return false }
             return Self.mentions(mark.feature, in: text)
         }
         return hits.map { mark in

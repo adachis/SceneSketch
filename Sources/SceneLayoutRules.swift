@@ -365,7 +365,9 @@ enum SceneLayoutRules {
         let seatActivity = matches(#"\b(?:read\w*|write\w*|eat\w*|wait\w*|watch\w*)\b"#, text) &&
             matches(#"\b(?:on|in)\s+(?:(?:the|a|an|his|her|their)\s+)?(?:sofa|couch|armchair|chair|booth|bench)\b"#, text) &&
             !matches(#"\b(?:stand\w*|stood|walk\w*|lies|lie|lying|lay|reclin\w*|ris\w*|rose)\b"#, text)
-        return posture || tableActivity || seatActivity
+        let inBed = matches(#"\b(?:read\w*|writ\w*|eat\w*|stud(?:y|ies|ying))\b[^.!?;]{0,65}\bin (?:the |his |her |their )?bed\b"#, text) &&
+            !matches(#"\b(?:stand\w*|stood|lies|lie|lying|lay|reclin\w*|flat on)\b"#, text)
+        return posture || tableActivity || seatActivity || inBed
     }
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
@@ -374,7 +376,7 @@ enum SceneLayoutRules {
             (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
-            (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),
+            (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
             (#"\b(?:hugs?|hugging|hugged|embrac(?:e|es|ing|ed)|to hug)\b"#, "pose.hug"),
@@ -402,7 +404,7 @@ enum SceneLayoutRules {
     }
 
     static func phoneAtEar(in text: String) -> Bool {
-        matches(#"\b(?:phone\b[^.!?]{0,34}\b(?:ear|cheek|face)|(?:talk\w* on|answer\w*|listen\w* (?:on|to)|murmur\w* into|speak\w* into)[^.!?]{0,28}\bphone|on the phone|(?:takes?|taking|answers?|answering) a (?:phone )?call)\b"#, text)
+        matches(#"\b(?:phone\b[^.!?]{0,34}\b(?:ear|cheek|face)|(?:talk\w* (?:on|into)|answer\w*|listen\w* (?:on|to)|murmur\w* into|speak\w* into)[^.!?]{0,28}\bphone|on the phone|(?:takes?|taking|answers?|answering) a (?:phone )?call)\b"#, text)
     }
 
     static func drinking(in text: String) -> Bool {
@@ -422,14 +424,17 @@ enum SceneLayoutRules {
         matches(#"\b(?:turn\w*|flip\w*)\s+(?:(?:a|the|another|one|two|several|its)\s+)?pages?\b"#, text)
     }
 
+    static func paperWork(in text: String) -> Bool {
+        matches(#"\b(?:writ(?:e|es|ing)|wrote|sign\w*)\s+(?:[^\s,.!?;]+\s+){0,4}(?:forms?|sheets?|papers?|notes?|pages?|letters?|checks?|clipboards?)\b"#, text)
+    }
+
     static func workingProp(in activity: String, named: [String], catalog: [CatalogPropInfo]) -> CatalogPropInfo? {
         let actions: [(String, String)] = [
             (#"\b(?:chops?|chopping|chopped|slic(?:e|es|ing|ed))\s+(?:(?:a|an|the|some|his|her|their)\s+)?(?:[^\s,.!?;]+\s+){0,2}(?:onions?|tomatoes?|vegetables?|peppers?|apples?|carrots?|bread|meat|fruit)\b"#, "prop.cooking_knife_chopping"),
-            (#"\b(?:wip(?:e|es|ing|ed)|dr(?:y|ies|ying|ied))\s+(?:[^\s,.!?;]+\s+){0,5}(?:counters?|tables?|chairs?|dishes|plates?|glasses|surfaces?|hands?)\b"#, "prop.cloth"),
-            (#"\b(?:writ(?:e|es|ing)|wrote|sign\w*)\s+(?:[^\s,.!?;]+\s+){0,4}(?:forms?|sheets?|papers?|notes?|pages?|letters?|checks?|clipboards?)\b"#, "prop.pencil_a_long"),
+            (#"\b(?:wip(?:e|es|ing|ed)|dr(?:y|ies|ying|ied))\s+(?:[^\s,.!?;]+\s+){0,5}(?:counters?|tables?|chairs?|dish(?:es)?|plates?|glass(?:es)?|surfaces?|hands?)\b"#, "prop.cloth"),
         ]
         // An action can imply a tool even when the text only names its workpiece.
-        let inferred = pageTurn(in: activity) ? "prop.journal_open"
+        let inferred = pageTurn(in: activity) ? "prop.journal_open" : paperWork(in: activity) ? "prop.pencil_a_long"
             : actions.first { matches($0.0, activity) }?.1
         guard let inferred, !matches(#"\b(?:with|using)\s+(?:a|an|the|his|her|their)\b"#, activity) else { return nil }
         if named.contains(where: { ["prop.knife", "prop.cooking_knife_chopping", "prop.cloth", "prop.pencil_a_long"].contains($0) }) {
@@ -448,7 +453,7 @@ enum SceneLayoutRules {
             (#"hand ax(?:e|es)|hatchets?"#, "prop.axe_a"),
             (#"axes|axe"#, "prop.axe_a"),
             (#"swords?|sabers?|broadswords?"#, "prop.sword_a"),
-            (#"walking sticks?|staff|staves|canes?"#, "prop.staff_a"),
+            (#"walking sticks?|staff(?!\s+(?:side|members?|meeting|area|desk|room)\b)|staves|canes?"#, "prop.staff_a"),
             (#"rope|cord|twine"#, "prop.rope_bundle_b"),
             (#"maps?|parchment"#, "prop.map"),
             (#"beer bottles?|bottles? of beer|bottles?"#, "prop.bottle_a_labeled_green"),
@@ -459,7 +464,7 @@ enum SceneLayoutRules {
             (#"silver coins?|coins?"#, "prop.coin_stack_small"),
             (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
             (#"suitcases?|valises?|briefcases?"#, "prop.suitcase"),
-            (#"clipboards?|medical charts?|folders?"#, "prop.medical_chart"),
+            (#"clipboards?|(?:medical |patient )?charts?|folders?"#, "prop.medical_chart"),
             (#"wine glass(?:es)?|glass(?:es)? of wine|glass(?:es)?"#, "prop.glass_wine"),
             (#"open (?:book|journal)"#, "prop.journal_open"),
             (#"(?:cell |smart )?phones?|smartphones?|texting|texts?"#, "prop.smartphone"),
