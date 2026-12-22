@@ -103,13 +103,16 @@ export function verifyDescriptionVisibility({
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
   const faceShot = tightSubject && (tightSubject.headWorld || tightSubject.headBoneWorld);
-  const headAim = faceShot && faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.40);
-  const headSize = faceShot && Math.max(0.28, Math.min(0.55,
-    faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.20 + 0.14));
+  const headAim = faceShot && faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.26);
+  const headSize = faceShot && Math.max(0.27, Math.min(0.48,
+    faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.12 + 0.12));
   if (headAim) headAim.y += 0.035;
-  const closeHeldDetails = headAim ? measuredProps.filter((item) =>
-    item.owner === tightSubject && Math.abs(item.center.y - headAim.y) <= headSize * 0.75 &&
-      item.center.distanceTo(headAim) > headSize * 0.45).flatMap((item) => item.points) : [];
+  const closeFramingPoints = headAim ? [
+    faceShot.clone().addScaledVector(up, headSize * 0.27),
+    tightSubject.chestWorld || headAim,
+    ...measuredProps.filter((item) => item.owner === tightSubject &&
+      Math.abs(item.center.y - headAim.y) <= headSize * 0.75).flatMap((item) => item.points),
+  ] : [];
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const landmarks = !pov && setGroup ? (setSpec.landmarks || []).flatMap((name) => {
     const node = setGroup.getObjectByName(name);
@@ -346,11 +349,11 @@ export function verifyDescriptionVisibility({
       const frameHeight = headSize * (fov >= startsWide - 0.05 ? 1.21 : 1);
       const halfAngle = Math.atan(frameHeight / (2 * cameraDistance));
       fov = THREE.MathUtils.clamp(2 * halfAngle / degrees, 8, 78);
-      if (closeHeldDetails.length) {
+      if (closeFramingPoints.length) {
         const forward = target.clone().sub(position).normalize();
         const screenUp = up.clone().addScaledVector(forward, -up.dot(forward)).normalize();
         if (screenUp.lengthSq() > 0.01) {
-          const angles = closeHeldDetails.map((point) => {
+          const angles = closeFramingPoints.map((point) => {
             const offset = point.clone().sub(position);
             return Math.atan2(offset.dot(screenUp), Math.max(0.12, offset.dot(forward)));
           });

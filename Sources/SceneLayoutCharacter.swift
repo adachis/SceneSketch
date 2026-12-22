@@ -119,7 +119,7 @@ extension SceneLayout {
             } ?? false
             let explicitSeat = descriptionDriven && (seatAfterName || SceneLayoutRules.seatedActivity(in: postureClause))
             let worksAtSurface = descriptionDriven && SceneLayoutRules.matches(
-                #"\b(?:chop\w*|stir\w*|wip\w*|spread\w*|smooth\w*|set\w*|put\w*|hand\w*)\b[^.!?]{0,55}\b(?:down|over|across|on|at)\b[^.!?]{0,45}\b(?:beds?|counters?|islands?|tables?|desks?|from)\b"#,
+                #"\b(?:chop\w*|stir\w*|wip\w*|spread\w*|smooth\w*|set\w*|put\w*|hand\w*)\b[^.!?]{0,55}\b(?:(?:down|over|across|on|at)\b[^.!?]{0,45}\b(?:beds?|counters?|islands?|tables?|desks?|from)|(?:on|from)\s+(?:the\s+)?(?:other|opposite)\s+side)\b"#,
                 postureClause
             )
             let upright = descriptionDriven && !explicitSeat && (

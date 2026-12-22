@@ -126,8 +126,8 @@ enum ShotEnricher {
             defer { LayoutDecisionTrace.write("cast inference elapsed \(start.duration(to: .now))") }
             let groupMentions = DescriptionCast.groupMentions(in: shot)
             let instructions = """
-            List each person physically present in the described shot. Return a JSON array only, with one entry per distinct person or group.
-            Use {"mention":"exact words from the shot","count":1,"appearance":"short explicit traits"}. Omit count for individuals and omit appearance when unknown.
+            Return only a JSON array of the people visible in the shot, with one row per distinct person or group.
+            Each row is ["exact words from the shot", number of people, "short appearance traits"]. Use a one-element row when a single person's traits are unknown. Return [] when nobody appears.
             Include the performer of the main action even when only an occupation or a descriptive role identifies them. If camera wording starts the sentence, still list the people appearing in the frame.
             Use just the name for a named person. For unnamed people, copy their role or noun phrase. Resolve repeated mentions and pronouns to the same person. A lone acting pronoun can identify an unnamed person.
             Include the observer in an over-the-shoulder shot and the person whose eyes define a POV, even when the observer has no other action. Exclude people only named as owners, offscreen voices, and people only discussed. Objects, animals, and places are not people.
@@ -135,7 +135,7 @@ enum ShotEnricher {
             """
             let chat = ChatSession(
                 container, instructions: instructions,
-                generateParameters: .init(maxTokens: min(256, max(112, shot.split(whereSeparator: \.isWhitespace).count * 4)), temperature: 0),
+                generateParameters: .init(maxTokens: min(192, max(72, shot.split(whereSeparator: \.isWhitespace).count * 3)), temperature: 0),
                 additionalContext: ["enable_thinking": false]
             )
             let groupHint = groupMentions.isEmpty ? "" :

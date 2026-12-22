@@ -15,6 +15,14 @@ struct DescriptionPerson: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey { case mention, count, appearance }
 
     init(from decoder: Decoder) throws {
+        if var values = try? decoder.unkeyedContainer() {
+            mention = try values.decode(String.self)
+            let number = try? values.decode(Int.self)
+            let text = number == nil ? try? values.decode(String.self) : nil
+            count = number ?? text.flatMap(Int.init)
+            appearance = (try? values.decode(String.self)) ?? (count == nil ? text : nil)
+            return
+        }
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         mention = try fields.decode(String.self, forKey: .mention)
         count = (try? fields.decode(Int.self, forKey: .count))
