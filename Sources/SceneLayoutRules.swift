@@ -374,6 +374,7 @@ enum SceneLayoutRules {
 
     static let liftingAbove = #"\b(?:hold\w*|held|lift\w*|rais\w*)\b[^.!?;,]{0,58}\b(?:above|over)\s+"#
     static let overheadGroup = #"(?:both(?: of (?:them|us))?(?!\s+(?:hands?|arms?)\b)|them|us)\b"#
+    static let turnToSee = #"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|face)|towards?)\b"#
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
@@ -385,7 +386,7 @@ enum SceneLayoutRules {
             (#"\bclimb\w*\b[^.!?;,]{0,48}\bladders?\b"#, "pose.climb_ladder"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
-            (#"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|face)|towards?)\b"#,
+            (turnToSee,
              seated ? "pose.sit_turn_look" : "pose.look_back_shoulder"),
             (#"\breach(?:es|ed|ing)?\s+(?:over|across|past)\b"#, "pose.reach_lean"),
             (#"\breach(?:es|ed|ing)?\s+(?:out|forward|into|for|to|toward|back|down)\b"#, "pose.reach_forward"),

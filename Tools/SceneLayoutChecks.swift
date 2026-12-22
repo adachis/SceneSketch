@@ -445,6 +445,22 @@ enum SceneLayoutChecks {
         let suffixed = DescriptionCast.characters(in: "Lou Ford Jr. (19) sits down.", detected: [], known: [], group: UUID())
         try expect(suffixed.count == 1 && suffixed[0].description.contains("19 years old"),
                    "A period at the end of a name preserves the adjacent age annotation")
+        let decade = DescriptionCast.characters(in: "Mara (40s, wool sweater) waits by the entrance.",
+            detected: [.init(mention: "Mara (40s, wool sweater", count: 1, appearance: nil)], known: [], group: UUID())
+        try expect(decade.count == 1 && decade[0].name == "Mara" && decade[0].description.contains("45 years old"),
+                   "A screenplay age decade belongs to the actor's appearance instead of the name")
+        let greeted = DescriptionCast.characters(in: "Two hikers greet Anika on the path.", detected: [],
+                                                  known: [], group: UUID())
+        try expect(greeted.map(\.name) == ["Anika", "hikers", "hikers #2"],
+                   "A named recipient is visible alongside a specified group")
+        let recalled = DescriptionCast.characters(in: "Two hikers remember greeting Anika on the path.", detected: [],
+                                                   known: [], group: UUID())
+        try expect(recalled.count == 2 && !recalled.contains { $0.name == "Anika" },
+                   "A person recalled in dialog is outside the visible cast")
+        let view = DescriptionCast.characters(in: "From Inez's eyes, we look down at the road.",
+                                              detected: [.init(mention: "we", count: 2, appearance: nil)],
+                                              known: [], group: UUID())
+        try expect(view.map(\.name) == ["Inez"], "A named viewpoint provides the observer for editorial first person")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())
@@ -529,6 +545,12 @@ enum SceneLayoutChecks {
             let marks = desk?.preferences(spots: [], sideMarks: [front, back], pose: standing)
             try expect(marks?[front.id] != nil && marks?[back.id] == nil,
                        "An edge named after along retains its direction")
+            if office.geometry?.features.contains(where: { $0.label == "desk" }) == true {
+                let cleaned = ScenePlacementCue.find(in: "She wipes dust off the desk by the window.", set: office)
+                let reachable = cleaned?.preferences(spots: [], sideMarks: [front, back], pose: standing)
+                try expect(reachable?[front.id] != nil && reachable?[back.id] != nil,
+                           "Cleaning a named fixture offers its usable sides even when a landmark qualifies its location")
+            }
         }
         if let kitchen = catalog.set(for: "set.kitchen"), let corridor = catalog.set(for: "set.hospital_corridor") {
             let rooms = [kitchen, corridor]

@@ -165,7 +165,8 @@ extension SceneLayout {
             }
             let facingHint = peerGaze ?? possibleAim ?? role.peer.map { codes[$0] } ?? shoulderFacing ?? suggestedMarks.first
             let backgroundForShoulder = shoulderFacing == "camera" && cameraCue?.anchor != index
-            let bodyTurn = SceneLayoutRules.matches(
+            let statedTurn = descriptionDriven && SceneLayoutRules.matches(SceneLayoutRules.turnToSee, activity)
+            let bodyTurn = statedTurn || SceneLayoutRules.matches(
                 #"\b(?:glanc\w*|looks?|looked|looking|turn\w*|twist\w*)\s+(?:back|around|over (?:his|her|their) (?:own )?shoulder)\b"#,
                 activity
             )
@@ -344,6 +345,9 @@ extension SceneLayout {
                 if let compatibleWork { posePreferences[compatibleWork, default: 0] += 18 }
                 if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
                 if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
+                if activity.isEmpty, stance == .standing, actorActions.contains(where: {
+                    SceneLayoutRules.matches(SceneLayoutRules.turnToSee, $0.lowercased())
+                }) { posePreferences["pose.stand_neutral", default: 0] += 10 }
                 for id in instrumentPoses { posePreferences[id, default: 0] += 8 }
                 for id in restPose { posePreferences[id] = 13 }
                 if let travel { posePreferences[travel, default: 0] += 5 }

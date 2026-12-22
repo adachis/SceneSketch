@@ -1022,8 +1022,10 @@ struct SceneLayout: Sendable {
                     ? [.medium, .wide]
                     : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide]
         let describedSize = statedSize ?? SceneLayoutRules.shotSize(in: lowered)
-        let readableGazeActor = describedSize == nil && frame.layoutShotSize == nil && !explicitRear &&
-            !cameraOutside && !lookingOut.contains(true) ? verticalPartners.firstIndex { $0 != nil } : nil
+        let handContactActor = roles.firstIndex { $0.handPeer != nil }
+        let readableGestureActor = describedSize == nil && frame.layoutShotSize == nil && !explicitRear &&
+            !cameraOutside && !lookingOut.contains(true)
+            ? verticalPartners.firstIndex { $0 != nil } ?? handContactActor : nil
         let sizes = if let explicit = frame.layoutShotSize { [explicit] }
             else if descriptionDriven { [describedSize].compactMap { $0 } + defaultSizes }
             else { statedSize.map { [$0] } ?? defaultSizes }
@@ -1083,7 +1085,7 @@ struct SceneLayout: Sendable {
         if descriptionDriven {
             var sizeSlot = slots[slots.count - 3]
             sizeSlot.preferences = ["medium": 1.5, "wide": 1.25]
-            if readableGazeActor != nil { sizeSlot.preferences["medium"] = 12 }
+            if readableGestureActor != nil { sizeSlot.preferences["medium"] = 12 }
             if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 38 : 10 }
             slots[slots.count - 3] = sizeSlot
             var subjectSlot = slots[slots.count - 2]
@@ -1101,10 +1103,11 @@ struct SceneLayout: Sendable {
             } else if describedSize == nil || !SceneLayoutRules.matches(#"\b(?:hands?|insert)\b"#, lowered) {
                 subjectSlot.preferences = Dictionary(uniqueKeysWithValues: codes.map { ($0, Float(1.5)) })
             }
-            if let readableGazeActor {
-                subjectSlot.preferences[codes[readableGazeActor], default: 0] += 10
-                slots[slots.count - 1].preferences["left"] = 11
-                slots[slots.count - 1].preferences["right"] = 11
+            if let readableGestureActor {
+                let handContact = readableGestureActor == handContactActor
+                subjectSlot.preferences[codes[readableGestureActor] + (handContact ? ".hands" : ""), default: 0] += 10
+                slots[slots.count - 1].preferences["left"] = handContact ? 16 : 11
+                slots[slots.count - 1].preferences["right"] = handContact ? 16 : 11
             }
             slots[slots.count - 2] = subjectSlot
             if exteriorWindshield { slots[slots.count - 1].preferences["outside_window:windshield"] = 8 }

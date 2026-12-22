@@ -20,6 +20,16 @@ struct ScenePlacementCue {
             options: .regularExpression
         )
         let floor = SceneLayoutBlocking.floorRequested(text)
+        let hasBarStools = (set.spots ?? []).contains { $0.kind == "seat" && $0.id.hasPrefix("stool_") }
+        let surface = #"\b(?:wip(?:e|es|ed|ing)|scrub\w*|clean\w*|polish\w*)\s+(?:[^.!?,;]{0,42}?\s+(?:off|from)\s+)?"#
+        if let action = text.range(of: surface + #"(?=(?:the|a|an|his|her|their)\s+)"#, options: .regularExpression) {
+            let tail = String(text[action.upperBound...].prefix(80).prefix { !".!?;,".contains($0) })
+            let modifier = tail.range(of: #"\s+(?:at|by|beside|behind|near|next to|while|as|and|with)\b"#,
+                                      options: .regularExpression)
+            let noun = modifier.map { String(tail[..<$0.lowerBound]) } ?? tail
+            let cue = Self(phrase: noun, relation: .near, hasBarStools: hasBarStools, onFloor: floor)
+            if set.geometry?.features.contains(where: { cue.matches($0.label) }) == true { return cue }
+        }
         let pattern = #"(?<!from )\b((?:on|at) the (?:left|right|front|back|staff|service|public|customer) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
@@ -58,7 +68,6 @@ struct ScenePlacementCue {
             case "at", "by": namedSide ?? .at
             default: namedSide ?? .near
             }
-            let hasBarStools = (set.spots ?? []).contains { $0.kind == "seat" && $0.id.hasPrefix("stool_") }
             let cue = Self(phrase: noun, relation: relation, hasBarStools: hasBarStools, onFloor: floor)
             if (set.spots ?? []).contains(where: cue.matches) ||
                 set.geometry?.features.contains(where: { cue.matches($0.label) }) == true {

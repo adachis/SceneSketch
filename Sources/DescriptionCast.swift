@@ -115,11 +115,29 @@ enum DescriptionCast {
     }
 
     private static func annotatedMentions(in action: String) -> [DescriptionPerson] {
-        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\.?\s*\(\s*\d{1,2}(?:\s+years? old)?\s*(?=[,)])"#
+        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\.?\s*\(\s*\d{1,2}(?:['’]?s|\s+years? old)?\s*(?=[,)])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         return regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match in
             guard let name = Range(match.range(at: 1), in: action), isVisible(name, in: action) else { return nil }
             return DescriptionPerson(mention: String(action[name]), count: 1, appearance: nil)
+        }
+    }
+
+    private static func namedInteractionPartners(in action: String) -> [DescriptionPerson] {
+        let verbs = #"(?:greet\w*|hug\w*|embrac\w*|confront\w*|escort\w*|block\w*|apologiz\w* to|spea\w* to|whisper\w* to|talk\w* with)"#
+        let name = #"(\p{Lu}\p{Ll}[\p{L}’'-]*(?:[ \t]+\p{Lu}\p{Ll}[\p{L}’'-]*){0,2})"#
+        let pattern = #"(?i:\b"# + verbs + #"\s+)"# + name + #"(?!['’]s)(?=$|[\s,.!?;:)])"#
+        let range = NSRange(action.startIndex..., in: action)
+        return (try! NSRegularExpression(pattern: pattern)).matches(in: action, range: range).compactMap { match in
+            guard let span = Range(match.range(at: 1), in: action), isVisible(span, in: action) else { return nil }
+            let clause = String(action[..<span.lowerBound].suffix(85))
+            guard !SceneLayoutRules.matches(
+                #"(?i)\b(?:never|(?:do|did|does) not|can(?:not|['’]t)|(?:remember|imagin|pretend|try)\w*)\b[^.!?;]{0,45}$"#,
+                clause
+            ) else { return nil }
+            let label = String(action[span])
+            guard !label.hasSuffix("'s"), !label.hasSuffix("’s") else { return nil }
+            return DescriptionPerson(mention: label, count: 1, appearance: nil)
         }
     }
 
@@ -130,7 +148,7 @@ enum DescriptionCast {
 
     static func personName(from mention: String) -> String {
         let label = mention.replacingOccurrences(
-            of: #"\s*\(\s*[0-9]{1,2}\b[^).!?;]{0,90}\)?\s*$"#, with: "", options: .regularExpression
+            of: #"\s*\(\s*[0-9]{1,2}(?:['’]?s)?\b[^).!?;]{0,90}\)?\s*$"#, with: "", options: .regularExpression
         )
         let owner = label.replacingOccurrences(
             of: #"(?i)['’]s\s+"# + visibleBody + #"\s*$"#, with: "", options: .regularExpression
@@ -245,13 +263,17 @@ enum DescriptionCast {
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity]) -> [DescriptionPerson] {
+        let hasObserver = !viewpointMentions(in: action).isEmpty
         let candidates = detected.map { person in
             DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
-        } + annotatedMentions(in: action)
+        } + annotatedMentions(in: action) + namedInteractionPartners(in: action)
         var mentions: [(person: DescriptionPerson, range: Range<String.Index>)] = []
         for person in candidates {
             guard let range = presentMention(of: person.mention, in: action) else { continue }
             let label = person.mention.normalizedName
+            if hasObserver, ["i", "we"].contains(label),
+               SceneLayoutRules.matches(#"(?i)^\s+(?:can\s+)?(?:see|look|watch|view|follow)\b"#,
+                                        String(action[range.upperBound...])) { continue }
             if let i = mentions.firstIndex(where: { prior in
                 let earlier = prior.person.mention.normalizedName
                 return label == earlier || (range.overlaps(prior.range) && (isAlias(label, for: earlier) || isAlias(earlier, for: label)))
@@ -290,7 +312,7 @@ enum DescriptionCast {
                 people.append(candidate)
             }
         }
-        if people.isEmpty, known.isEmpty,
+        if people.isEmpty, known.isEmpty, !hasObserver,
            let pronoun = action.range(
                of: #"(?i)\b(?:he|she|they|you|I|we)\b(?=\s+(?:(?:carefully|slowly|quickly|quietly|suddenly)\s+)?(?:stands?|stood|sits?|sat|walks?|runs?|reaches?|pulls?|pushes?|holds?|turns?|looks?|opens?|raises?|lifts?|goes?|comes?|waits?|kneels?|crouches?|lies?|drives?|is|are|was|were)\b)"#,
                options: .regularExpression
@@ -354,11 +376,14 @@ enum DescriptionCast {
             }
             let statedNumber = parenthetical.range(of: #"(?<=\()\s*[0-9]{1,2}(?=[, )])"#, options: .regularExpression)
                 .flatMap { Int(parenthetical[$0].trimmingCharacters(in: .whitespaces)) }
+            let statedAge = parenthetical.firstIndex(of: ",").flatMap {
+                AgeRemap.detectedAge(in: String(parenthetical[..<$0]) + ")")
+            }
             let inferredAge = AgeRemap.detectedAge(in: inferredLook) ?? ageCue(inferredLook)
             let adult = SceneLayoutRules.matches(
                 #"(?i)\b(?:man|woman|gentleman|lady|adults?)\b"#, explicitLook
             )
-            let age = AgeRemap.detectedAge(in: explicitLook) ?? statedNumber ?? ageCue(explicitLook)
+            let age = statedAge ?? AgeRemap.detectedAge(in: explicitLook) ?? statedNumber ?? ageCue(explicitLook)
                 ?? inferredAge.map { adult && $0 < 18 ? 35 : $0 }
             let clause = String(afterMention.prefix { !".!?;".contains($0) })
             let earlier = String(action[..<mentionRange.lowerBound].suffix(30))
