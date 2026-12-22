@@ -367,6 +367,25 @@ enum Scene3DChecks {
         try expect(samples > 0 && misses == 0 && installedIndex == replacementIndex,
                    "Catalog replacement exposed a missing destination in \(misses) of \(samples) observations")
         print("PASS: catalog exchange never hid the destination (\(samples) observations)")
+
+        let castMarker = destination.appendingPathComponent("cast/legacy.glb")
+        let marker = Data("legacy cast asset".utf8)
+        try marker.write(to: castMarker)
+        try fm.removeItem(at: sourceDir.appendingPathComponent("cast"))
+        try Data("{\"version\":\"v2\"}".utf8).write(to: sourceDir.appendingPathComponent("index.json"))
+        let updateZip = tempRoot.appendingPathComponent("update.zip")
+        let compress = Process()
+        compress.executableURL = ditto.executableURL
+        compress.arguments = ["--norsrc", "--noextattr", "-c", "-k", sourceDir.path, updateZip.path]
+        try compress.run()
+        compress.waitUntilExit()
+        try expect(compress.terminationStatus == 0, "Could not assemble catalog update fixture")
+        let updateHash = try ModelCatalog.digest(updateZip)
+        try ModelInstaller.installVerifiedCatalogZip(at: updateZip, expectedSHA256: updateHash, into: destination,
+                                                     inheritCast: true)
+        let installedMarker = try Data(contentsOf: castMarker)
+        try expect(CatalogPaths.version(at: destination) == "v2" && installedMarker == marker,
+                   "Catalog update preserves v1 cast assets")
     }
 
     @MainActor

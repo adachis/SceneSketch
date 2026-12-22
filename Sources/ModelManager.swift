@@ -44,6 +44,7 @@ struct CatalogArchive: Codable, Sendable {
 struct ModelCatalog: Codable, Sendable {
     var version: Int
     var catalog3D: CatalogArchive?
+    var catalog3DBase: CatalogArchive?
     var files: [ModelFile]
     static func load(from url: URL) throws -> ModelCatalog {
         let value = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
@@ -53,12 +54,15 @@ struct ModelCatalog: Codable, Sendable {
                   file.url.scheme == "https" && file.url.host == "huggingface.co" &&
                   file.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
               }) else { throw ModelError.catalog }
-        if let archive = value.catalog3D {
+        for archive in [value.catalog3D, value.catalog3DBase].compactMap({ $0 }) {
             guard archive.bytes > 0, !archive.path.hasPrefix("/"), !archive.path.split(separator: "/").contains(".."),
                   archive.url.scheme == "https", archive.url.host == "github.com",
                   archive.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
                 throw ModelError.catalog
             }
+        }
+        if let base = value.catalog3DBase {
+            guard let update = value.catalog3D, base.path != update.path else { throw ModelError.catalog }
         }
         return value
     }
@@ -146,7 +150,10 @@ enum ModelPaths {
     var requiredReady: Bool { ModelGroup.required.isSubset(of: installed) }
     var drawingReady: Bool { installed.contains(.drawing) }
     var hasCatalog3D: Bool { catalog.catalog3D != nil }
-    var catalog3DBytes: Int64 { catalog.catalog3D?.bytes ?? 0 }
+    var catalog3DBytes: Int64 {
+        let base = CatalogPaths.isInstalled() ? 0 : catalog.catalog3DBase?.bytes ?? 0
+        return (catalog.catalog3D?.bytes ?? 0) + base
+    }
 
     private init() { refresh() }
     func refresh() {
@@ -155,6 +162,7 @@ enum ModelPaths {
             let root = try ModelPaths.root(); folder = root.path
             installed = Set(ModelGroup.allCases.filter { catalog.isReady($0, at: root) }).subtracting(repairNeeded)
             catalog3DInstalled = CatalogPaths.isInstalled()
+                && (catalog.catalog3DBase == nil || CatalogPaths.version() == "v2")
             layoutModelLabel = ShotEnricher.resolveModel(at: root)?.label
         } catch { message = ModelError.message(error) }
     }
@@ -229,7 +237,7 @@ enum ModelPaths {
         operation = Task {
             do {
                 let destination = try CatalogPaths.root()
-                try await ModelInstaller.shared.installCatalog(archive, from: file, into: destination) { fraction, text in
+                try await ModelInstaller.shared.installCatalog(archive, base: catalog.catalog3DBase, from: file, into: destination) { fraction, text in
                     Task { @MainActor in self.progress = fraction; self.status = text }
                 }
                 status = L("3D catalog ready"); progress = 1
@@ -253,14 +261,14 @@ enum ModelPaths {
     }
 
     func performRemoveCatalog3D(at destination: URL, service: RenderService = .shared) async {
-        let archivePath = catalog.catalog3D?.path
+        let archivePaths = [catalog.catalog3D?.path, catalog.catalog3DBase?.path].compactMap { $0 }
         do {
             try await service.performCatalogChange {
                 let fm = FileManager.default
                 if fm.fileExists(atPath: destination.path) {
                     try fm.removeItem(at: destination)
                 }
-                if let archivePath {
+                for archivePath in archivePaths {
                     let partial = destination.deletingLastPathComponent().appendingPathComponent(archivePath + ".partial")
                     if fm.fileExists(atPath: partial.path) {
                         try fm.removeItem(at: partial)
@@ -323,10 +331,27 @@ actor ModelInstaller {
         progress(1, L("Models ready"))
     }
 
-    func installCatalog(_ archive: CatalogArchive, from file: URL? = nil, into destinationRoot: URL,
-                        progress: @escaping @Sendable (Double, String) -> Void) async throws {
+    func installCatalog(_ archive: CatalogArchive, base: CatalogArchive? = nil, from file: URL? = nil,
+                        into destinationRoot: URL, progress: @escaping @Sendable (Double, String) -> Void) async throws {
         guard !active else { throw ModelError.busy }
         active = true; defer { active = false }
+        if let base, !CatalogPaths.isInstalled(at: destinationRoot) {
+            let fraction = Double(base.bytes) / (Double(base.bytes) + Double(archive.bytes))
+            try await installCatalogArchive(base, from: nil, into: destinationRoot) {
+                progress($0 * fraction, $1)
+            }
+            try await installCatalogArchive(archive, from: file, into: destinationRoot, inheritCast: true) {
+                progress(fraction + $0 * (1 - fraction), $1)
+            }
+        } else {
+            try await installCatalogArchive(archive, from: file, into: destinationRoot, inheritCast: base != nil,
+                                            progress: progress)
+        }
+    }
+
+    private func installCatalogArchive(_ archive: CatalogArchive, from file: URL?, into destinationRoot: URL,
+                                       inheritCast: Bool = false,
+                                       progress: @escaping @Sendable (Double, String) -> Void) async throws {
         let fm = FileManager.default
         let parent = destinationRoot.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -343,7 +368,7 @@ actor ModelInstaller {
             let copy = try zip.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard copy.isRegularFile == true, copy.isSymbolicLink != true else { throw ModelError.integrity }
             progress(0.92, L("Verifying %@…", L("3D scenes")))
-            try await Self.activateCatalog(zip, archive: archive, destination: destinationRoot)
+            try await Self.activateCatalog(zip, archive: archive, destination: destinationRoot, inheritCast: inheritCast)
             return
         }
         let partial = parent.appendingPathComponent(archive.path + ".partial")
@@ -365,7 +390,7 @@ actor ModelInstaller {
         }
         progress(0.92, L("Verifying %@…", L("3D scenes")))
         do {
-            try await Self.activateCatalog(partial, archive: archive, destination: destinationRoot)
+            try await Self.activateCatalog(partial, archive: archive, destination: destinationRoot, inheritCast: inheritCast)
         } catch {
             try? fm.removeItem(at: partial)
             throw error
@@ -374,13 +399,16 @@ actor ModelInstaller {
         progress(1, L("3D catalog ready"))
     }
 
-    private nonisolated static func activateCatalog(_ zip: URL, archive: CatalogArchive, destination: URL) async throws {
+    private nonisolated static func activateCatalog(_ zip: URL, archive: CatalogArchive, destination: URL,
+                                                    inheritCast: Bool) async throws {
         try await RenderService.shared.performCatalogChange {
-            try installVerifiedCatalogZip(at: zip, expectedSHA256: archive.sha256, into: destination)
+            try installVerifiedCatalogZip(at: zip, expectedSHA256: archive.sha256, into: destination,
+                                          inheritCast: inheritCast)
         }
     }
 
-    nonisolated static func installVerifiedCatalogZip(at zipURL: URL, expectedSHA256: String, into destinationRoot: URL) throws {
+    nonisolated static func installVerifiedCatalogZip(at zipURL: URL, expectedSHA256: String, into destinationRoot: URL,
+                                                      inheritCast: Bool = false) throws {
         guard try ModelCatalog.digest(zipURL) == expectedSHA256 else {
             throw ModelError.integrity
         }
@@ -403,7 +431,19 @@ actor ModelInstaller {
         try validateExtractedTree(at: staging)
 
         let nested = staging.appendingPathComponent(destinationRoot.lastPathComponent, isDirectory: true)
-        let payloadRoot = CatalogPaths.isInstalled(at: staging) ? staging : nested
+        let archiveRoot = staging.appendingPathComponent("SceneSketchCatalog-v1", isDirectory: true)
+        let payloadRoot = [staging, nested, archiveRoot].first {
+            fm.fileExists(atPath: $0.appendingPathComponent("index.json").path)
+        } ?? staging
+        if inheritCast {
+            let cast = payloadRoot.appendingPathComponent("cast", isDirectory: true)
+            guard CatalogPaths.version(at: payloadRoot) == "v2",
+                  CatalogPaths.isInstalled(at: destinationRoot), !fm.fileExists(atPath: cast.path) else {
+                throw ModelError.integrity
+            }
+            try fm.copyItem(at: destinationRoot.appendingPathComponent("cast", isDirectory: true), to: cast)
+            try validateExtractedTree(at: cast)
+        }
         guard CatalogPaths.isInstalled(at: payloadRoot) else {
             throw ModelError.integrity
         }

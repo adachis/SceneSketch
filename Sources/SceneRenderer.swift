@@ -30,6 +30,13 @@ enum CatalogPaths {
         }
     }
 
+    static func version(at root: URL? = nil) -> String? {
+        struct Index: Decodable { let version: String }
+        guard let dir = root ?? (try? self.root()),
+              let data = try? Data(contentsOf: dir.appendingPathComponent("index.json")) else { return nil }
+        return (try? JSONDecoder().decode(Index.self, from: data))?.version
+    }
+
     static func existingRoot() -> URL? {
         guard let dir = try? root(), isInstalled(at: dir) else { return nil }
         return dir
