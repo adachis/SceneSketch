@@ -103,6 +103,15 @@ enum DescriptionCast {
         return matches.compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
     }
 
+    private static func annotatedMentions(in action: String) -> [DescriptionPerson] {
+        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\s*\(\s*\d{1,2}(?:\s+years? old)?\s*(?=[,)])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match in
+            guard let name = Range(match.range(at: 1), in: action), isVisible(name, in: action) else { return nil }
+            return DescriptionPerson(mention: String(action[name]), count: 1, appearance: nil)
+        }
+    }
+
     private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?|clients?|employees?|supervisors?|volunteers?|orderl(?:y|ies)|attendants?|servers?|waiters?|waitress(?:es)?|cyclists?|riders?|vendors?|lawyers?|counselors?|teachers?|students?|workers?|soldiers?|applicants?|directors?|performers?|patients?)"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     private static let visibleBody = #"(?:eyes?|face|head|hands?|wrists?|arms?|elbows?|shoulders?|backs?(?!\s+yard\b)|feet|legs?|knees?|body|silhouette|point of view|pov|side(?!\s+of\b))"#
@@ -190,6 +199,11 @@ enum DescriptionCast {
         var people = detected.map { person in
             DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
         }.filter { presentMention(of: $0.mention, in: action) != nil }
+        for person in annotatedMentions(in: action) where !people.contains(where: {
+            isAlias($0.mention.normalizedName, for: person.mention.normalizedName)
+        }) {
+            people.append(person)
+        }
         for candidate in roleMentions(in: action) {
             let key = roleKey(candidate.mention)
             let required = candidate.count ?? 1

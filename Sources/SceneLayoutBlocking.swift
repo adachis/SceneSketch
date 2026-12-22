@@ -8,7 +8,7 @@ enum LayoutMovement: String, CaseIterable {
 
 enum SceneLayoutBlocking {
     static func floorRequested(_ action: String) -> Bool {
-        SceneLayoutRules.matches(#"(?i)\b(?:on|onto|across|against)\s+(?:(?:the|a|an)\s+)?(?:(?!(?:and|or|to|by|from|with|at|near|while)\b)[\p{L}-]+\s+){0,3}?(?:floor|ground|grass|sand|dirt|pavement)\b|\bcross-legged\b"#, action)
+        SceneLayoutRules.matches(#"(?i)\b(?:on|onto|across|against)\s+(?:(?:the|a|an)\s+)?(?:(?!(?:and|or|to|by|from|with|at|near|while)\b)[\p{L}-]+\s+){0,3}?(?:floor|ground|rug|carpet|grass|sand|dirt|pavement)\b|\bcross-legged\b"#, action)
     }
 
     static func supports(_ pose: CatalogPoseInfo, at spot: CatalogSpotInfo?, floor: Bool, in set: CatalogSetInfo) -> Bool {

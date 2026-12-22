@@ -373,6 +373,7 @@ enum SceneLayoutRules {
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
         let actions: [(String, String)] = [
+            (#"\b(?:collaps\w*|falls?|fell|falling|lies|lie|lying|lay|drops?)\b[^.!?;]{0,38}\b(?:face[- ]?down|prone|on (?:his|her|their) stomach)\b"#, "pose.lie_floor_facedown"),
             (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),

@@ -423,6 +423,12 @@ enum SceneLayoutChecks {
         try expect(DescriptionCast.presentMention(of: "Mara", in: "Lee comes to Mara's side.") != nil &&
                    DescriptionCast.presentMention(of: "Mara", in: "Lee sweeps Mara's back yard.") == nil,
                    "Body-relative positioning includes its owner while ordinary property references do not")
+        let annotated = DescriptionCast.characters(in: "Tari (47, gray hair) and Suri (31) watch Dev (16) walk past.",
+                                                    detected: [], known: [], group: UUID())
+        try expect(annotated.map(\.name) == ["Tari", "Suri", "Dev"],
+                   "The cast includes named performers with screenplay-style age parentheticals")
+        try expect(SceneLayoutRules.actionPoses(in: "he collapses face down onto the rug", insideVehicle: false)
+            .first == "pose.lie_floor_facedown", "An explicitly prone fall can finish lying face down")
 
         let viewpoint = SceneLayoutRules.cameraCue(in: "POV from Rivera toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
