@@ -165,7 +165,10 @@ extension SceneLayout {
             }
             let facingHint = peerGaze ?? possibleAim ?? role.peer.map { codes[$0] } ?? shoulderFacing ?? suggestedMarks.first
             let backgroundForShoulder = shoulderFacing == "camera" && cameraCue?.anchor != index
-            let bodyTurn = SceneLayoutRules.matches(#"\b(?:glanc\w*|looks?|looked|looking|turn\w*)\s+back\b"#, activity)
+            let bodyTurn = SceneLayoutRules.matches(
+                #"\b(?:glanc\w*|looks?|looked|looking|turn\w*|twist\w*)\s+(?:back|around|over (?:his|her|their) (?:own )?shoulder)\b"#,
+                activity
+            )
             let cameraBehind = descriptionDriven && SceneLayoutRules.matches(
                 #"\bfrom behind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + namedActor, lowerAction
             )
@@ -354,8 +357,12 @@ extension SceneLayout {
                     }
                 }
                 if (backgroundForShoulder || cameraBehind || peerGaze != nil) && !bodyTurn {
-                    // The shoulder belongs to the foreground observer, not this performer.
+                    // Reserve the camera's shoulder cue for its foreground observer.
                     posePreferences["pose.look_back_shoulder", default: 0] -= 8
+                    if backgroundForShoulder && stance == .sitting {
+                        posePreferences["pose.sit_turn_look", default: 0] -= 16
+                        posePreferences["pose.sit_chair", default: 0] += 6
+                    }
                     if SceneLayoutRules.matches(#"\b(?:stands?|standing|waits?|waiting)\b"#, activity) {
                         posePreferences["pose.stand_neutral", default: 0] += 3
                     }
