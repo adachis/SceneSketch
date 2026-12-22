@@ -666,8 +666,20 @@ enum SceneLayoutRules {
                 for index in owners { actions[index].append(ownAction) }
                 active = owners
                 if let independent {
-                    actions[independent.index].append(String(main[independent.range.lowerBound...]))
-                    active = [independent.index]
+                    var secondary = [independent]
+                    if descriptionDriven {
+                        for next in mainNames where next.range.lowerBound >= independent.range.upperBound {
+                            if !owners.contains(next.index), !secondary.contains(where: { $0.index == next.index }),
+                               startsSecondaryAction(main[next.range.upperBound...]) {
+                                secondary.append(next)
+                            }
+                        }
+                    }
+                    for (offset, subject) in secondary.enumerated() {
+                        let end = offset + 1 < secondary.count ? secondary[offset + 1].range.lowerBound : main.endIndex
+                        actions[subject.index].append(String(main[subject.range.lowerBound..<end]))
+                        active = [subject.index]
+                    }
                 }
                 // Keep each actor's own parenthetical action, even when the actor is the object of a sentence.
                 for (index, nameRange) in mainNames {

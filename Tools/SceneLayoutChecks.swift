@@ -414,6 +414,11 @@ enum SceneLayoutChecks {
         let seatedPeer = SceneLayoutRules.actorActions(["Nora", "Lee"], in: "Nora watches Lee on the couch.", descriptionDriven: true)
         try expect(seatedPeer[0].contains("watches lee") && !seatedPeer[0].contains("couch") && seatedPeer[1].contains("couch"),
                    "A watched performer's support stays with that performer")
+        let trio = SceneLayoutRules.actorActions(["Nora", "Lee", "Inez"],
+            in: "Nora kneels by the door, Lee sits on a bench, and Inez stands at the window.", descriptionDriven: true)
+        try expect(trio[0].contains("door") && !trio[0].contains("bench") &&
+                   trio[1].contains("bench") && !trio[1].contains("window") && trio[2].contains("window"),
+                   "Each action in a three-performer sentence stays with its subject")
         if let bedroom = catalog.set(for: "set.bedroom_small"),
            let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
             let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)
