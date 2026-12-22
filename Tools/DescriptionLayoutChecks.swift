@@ -227,7 +227,10 @@ enum DescriptionLayoutChecks {
     private static func descriptionEditor(in view: NSView) -> NSTextView? {
         if let editor = view as? NSTextView, editor.accessibilityLabel() == L("Shot description") ||
             String(describing: type(of: editor)) == "PillTextView" { return editor }
-        return view.subviews.lazy.compactMap { descriptionEditor(in: $0) }.first
+        for child in view.subviews {
+            if let editor = descriptionEditor(in: child) { return editor }
+        }
+        return nil
     }
 
     private static func screenshot(_ host: NSView, to url: URL, canvas: (NSImage, NSRect)? = nil) throws {
