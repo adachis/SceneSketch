@@ -172,8 +172,9 @@ enum SceneLayoutRules {
             let primary = vocabulary(phrase)
             let tags = vocabulary(item.tags.joined(separator: " "))
             let direct = words.intersection(primary).count * 7
-            let related = words.intersection(tags.subtracting(primary)).count * 2
-            let phraseMatch = phrase.count > 3 && matches("\\b" + NSRegularExpression.escapedPattern(for: phrase) + "\\b", action)
+            let related = words.intersection(tags).subtracting(primary).count * 2
+            let phraseMatch = phrase.count > 3 && action.range(of: phrase, options: .literal) != nil &&
+                matches("\\b" + NSRegularExpression.escapedPattern(for: phrase) + "\\b", action)
             let score = direct + related + (phraseMatch ? 12 : 0)
             if score >= threshold { ranked.append((item.id, score)) }
         }
@@ -866,14 +867,20 @@ enum SceneLayoutRules {
         text.range(of: pattern, options: .regularExpression) != nil
     }
 
+    private static let compoundBoundary = try! NSRegularExpression(pattern: #"(?<=[a-z])(?=[A-Z])"#)
+    private static let ignoredWords: Set<String> = [
+        "a", "an", "the", "and", "to", "in", "on", "at", "is", "of", "as", "by", "with", "he", "her", "his", "she", "it", "for",
+    ]
+
     private static func splitCompoundWords(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(?<=[a-z])(?=[A-Z])"#, with: " ", options: .regularExpression)
+        let range = NSRange(text.startIndex..., in: text)
+        return compoundBoundary.stringByReplacingMatches(in: text, range: range, withTemplate: " ")
     }
 
     private static func vocabulary(_ text: String) -> Set<String> {
         let compounds = splitCompoundWords(text)
-        let words = Set((text + " " + compounds).lowercased().split { !$0.isLetter }.map(String.init))
-            .subtracting(["a", "an", "the", "and", "to", "in", "on", "at", "is", "of", "as", "by", "with", "he", "her", "his", "she", "it", "for"])
+        let words = Set((compounds == text ? text : text + " " + compounds).lowercased()
+            .split { !$0.isLetter }.map(String.init)).subtracting(ignoredWords)
         var expanded = words
         for word in words where word.count > 3 {
             for suffix in ["ing", "ed", "es", "s"] where word.hasSuffix(suffix) {
