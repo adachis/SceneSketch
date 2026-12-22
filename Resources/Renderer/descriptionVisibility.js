@@ -107,6 +107,8 @@ export function verifyDescriptionVisibility({
   const headSize = faceShot && Math.max(0.35, Math.min(0.60,
     faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.25 + 0.19));
   if (headAim) headAim.y += 0.025;
+  const closeHeldDetails = headAim ? measuredProps.filter((item) =>
+    item.owner === tightSubject && item.center.distanceTo(headAim) > headSize * 0.66).flatMap((item) => item.points) : [];
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const routes = (camSpec.required_route || []).flatMap((id) => {
     const node = setGroup?.getObjectByName(id);
@@ -316,7 +318,24 @@ export function verifyDescriptionVisibility({
       target = headAim;
       const cameraDistance = Math.max(0.28, position.distanceTo(headAim));
       const frameHeight = headSize * (fov >= startsWide - 0.05 ? 1.21 : 1);
-      fov = THREE.MathUtils.clamp(2 * Math.atan(frameHeight / (2 * cameraDistance)) / degrees, 8, 78);
+      const halfAngle = Math.atan(frameHeight / (2 * cameraDistance));
+      fov = THREE.MathUtils.clamp(2 * halfAngle / degrees, 8, 78);
+      if (closeHeldDetails.length) {
+        const forward = target.clone().sub(position).normalize();
+        const screenUp = up.clone().addScaledVector(forward, -up.dot(forward)).normalize();
+        if (screenUp.lengthSq() > 0.01) {
+          const angles = closeHeldDetails.map((point) => {
+            const offset = point.clone().sub(position);
+            return Math.atan2(offset.dot(screenUp), Math.max(0.12, offset.dot(forward)));
+          });
+          const bottom = Math.min(-halfAngle, ...angles);
+          const top = Math.max(halfAngle, ...angles);
+          const tilt = THREE.MathUtils.clamp((bottom + top) / 2, -0.35, 0.35);
+          target = position.clone().addScaledVector(forward, Math.cos(tilt) * cameraDistance)
+            .addScaledVector(screenUp, Math.sin(tilt) * cameraDistance);
+          fov = THREE.MathUtils.clamp(Math.max(fov, 2.10 * Math.max(top - tilt, tilt - bottom) / degrees), 8, 78);
+        }
+      }
     }
     const key = [...position.toArray(), ...target.toArray(), fov].map((n) => Math.round(n * 100)).join(',');
     if (seen.has(key)) return false;
