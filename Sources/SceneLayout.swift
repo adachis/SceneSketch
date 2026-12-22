@@ -773,8 +773,13 @@ struct SceneLayout: Sendable {
                 for mark in SceneLayoutRules.namedSpots(in: localAction, spots: spots).prefix(2) {
                     spotSlot.preferences[mark, default: 0] += 1.5
                 }
-                if SceneLayoutRules.matches(#"\b(?:at|in|by|inside) (?:the |a |an )?(?:doorway|door)\b"#, lowerAction),
-                   let door = SceneLayoutBlocking.focusSpot(in: "doorway", spots: spots) {
+                let requestedDoor = lowerAction.range(
+                    of: #"\b(?:at|in|by|inside|beside)\s+(?:the\s+|a\s+|an\s+)?(?:(?:front|back|rear|side|main|nearest|far)\s+)?(?:doorway|door|entry|entrance|exit)\b"#,
+                    options: .regularExpression
+                )
+                let doors = spots.filter { $0.kind == "door" || $0.kind == "doorway" }
+                if let requestedDoor,
+                   let door = SceneLayoutBlocking.focusSpot(in: String(lowerAction[requestedDoor]), spots: doors) {
                     spotSlot.preferences[door, default: 0] += 7
                 }
                 if let door = SceneLayoutBlocking.focusSpot(in: "doorway", spots: spots),
@@ -1483,6 +1488,11 @@ struct SceneLayout: Sendable {
                        [.sitting, .kneeling, .crouching].contains(pose.layoutPosture),
                        member["upper_pose"] == nil, validPoses.contains(where: { $0.id == "pose.hold_flashlight" }) {
                         member["upper_pose"] = .string("pose.hold_flashlight")
+                    }
+                    if descriptionDriven && hand == "both", prop.category == "containers_boxes",
+                       pose.group == "locomotion", member["upper_pose"] == nil,
+                       validPoses.contains(where: { $0.id == "pose.carry_box" }) {
+                        member["upper_pose"] = .string("pose.carry_box")
                     }
                     held.insert(prop.id)
                 }

@@ -252,17 +252,19 @@ export async function poseForMember(store, entry, member, setGroup, verifyVisibi
   const lightGesture = member.upper_pose === 'pose.hold_flashlight' && member.hold?.right === 'prop.flashlight' &&
     (base.contact?.hips === 'seat' || /^pose\.(?:kneel|crouch|sit_floor)/.test(entry.id));
   const shoulderGesture = member.upper_pose === 'pose.look_back_shoulder' && entry.group === 'locomotion';
-  if (!phoneGesture && !drinkGesture && !lightGesture && !shoulderGesture) return base;
+  const carryGesture = member.upper_pose === 'pose.carry_box' && entry.group === 'locomotion' && member.hold?.both;
+  if (!phoneGesture && !drinkGesture && !lightGesture && !shoulderGesture && !carryGesture) return base;
   const gestureEntry = store.posesById.get(member.upper_pose);
   if (!gestureEntry) return base;
   const gesture = await store.getPoseData(gestureEntry);
   if (!gesture || gesture.cancelled) return gesture || base;
   const rotations = { ...base.bone_rotations };
-  const keyBones = phoneGesture || drinkGesture || lightGesture
-    ? /^(?:clavicle|upperarm|lowerarm|hand|thumb_[0-9]+|index_[0-9]+|middle_[0-9]+|ring_[0-9]+|pinky_[0-9]+)_r$/
-    : /^(?:spine_0[12]|neck_01|head)$/;
+  const armBones = /^(?:clavicle|upperarm|lowerarm|hand|thumb_[0-9]+|index_[0-9]+|middle_[0-9]+|ring_[0-9]+|pinky_[0-9]+)_[lr]$/;
+  const headBones = /^(?:spine_0[12]|neck_01|head)$/;
   for (const [bone, rotation] of Object.entries(gesture.bone_rotations || {})) {
-    if (keyBones.test(bone)) rotations[bone] = rotation;
+    const affectsBone = shoulderGesture ? headBones.test(bone)
+      : armBones.test(bone) && (carryGesture || bone.endsWith('_r'));
+    if (affectsBone) rotations[bone] = rotation;
   }
   return { ...base, upper_pose: member.upper_pose, bone_rotations: rotations };
 }
