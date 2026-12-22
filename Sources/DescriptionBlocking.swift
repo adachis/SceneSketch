@@ -2,6 +2,8 @@ import Foundation
 
 enum DescriptionBlocking {
     static let verticalGaze = #"\b(?:look\w*|gaz\w*|peer\w*|glanc\w*|star(?:es?|ed|ing))\s+(?:straight\s+)?(?:up|down)\s+(?:at|to|toward)\s+(?:(?:the|a|an)\s+)?"#
+    static let handContactVerb = #"\b(?:hold(?:s|ing)?|held|tak(?:e|es|ing)|took|grasp\w*|clasp\w*|grip\w*|grab\w*)\s+(?:on\s+to\s+)?"#
+    static let handContactObject = #"\s+(?:hands?|wrists?)\b(?!\s+(?:up|over|against|off|on|in|back|away|above|across|out|to|under|near)\b)"#
 
     struct Role {
         var posture: LayoutPosture?
@@ -10,6 +12,7 @@ enum DescriptionBlocking {
         var gesture: String?
         var addressingGroup = false
         var reachesPeer = false
+        var handPeer: Int?
     }
 
     // These are suggestions for the model's posture, pose, and blocking menus.
@@ -59,6 +62,26 @@ enum DescriptionBlocking {
                                     reachesPeer: reachesPeer)
                 for (index, position) in recipients where position == firstMention {
                     roles[index] = Role(posture: posture, furniture: furniture, peer: nil, gesture: nil)
+                }
+            }
+            for peer in patterns.indices {
+                let named = #"(?:(?:the|a|an|his|her|their)\s+)?"# + patterns[peer] + #"['’]s"#
+                let owner = names.count == 2 ? "(?:" + named + "|his|her|their)" : named
+                guard let cue = clause.range(of: handContactVerb + owner + handContactObject, options: .regularExpression) else { continue }
+                let lead = clause[..<cue.lowerBound]
+                let actor = patterns.indices.compactMap { index in
+                    lead.range(of: patterns[index], options: [.regularExpression, .backwards]).map { (index, $0.upperBound) }
+                }.max { $0.1 < $1.1 }?.0
+                guard let actor, actor != peer,
+                      !SceneLayoutRules.matches(#"\b(?:not|never|doesn't|don't|didn't)\s+$"#, String(lead)) else { continue }
+                roles[actor].peer = peer
+                roles[actor].gesture = roles[actor].gesture ?? "reach"
+                roles[actor].reachesPeer = true
+                roles[actor].handPeer = peer
+                if roles[peer].peer == nil {
+                    roles[peer].peer = actor
+                    roles[peer].gesture = roles[peer].gesture ?? "offer"
+                    roles[peer].reachesPeer = true
                 }
             }
         }

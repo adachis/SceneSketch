@@ -10,6 +10,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  poseHandContacts,
   poseForMember,
   attachPropToHand,
   storyboardGrip,
@@ -1103,6 +1104,8 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       updateCastTransforms(entry);
     }
 
+    for (const entry of poseHandContacts(castEntries, castMap)) updateCastTransforms(entry);
+
     // Final camera resolution using settled, posed character coordinates and bounds.
     const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
       width: viewWidth,
@@ -1111,6 +1114,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     });
     const faceCamera = (from, to) => {
       if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
+      let refreshed = false;
       for (const entry of castEntries) {
         const toward = entry.spec.facing?.toward;
         if (toward === 'camera' || toward === 'away_from_camera') {
@@ -1129,7 +1133,11 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             });
           }
           updateCastTransforms(entry);
+          refreshed = true;
         }
+      }
+      if (refreshed) {
+        for (const entry of poseHandContacts(castEntries, castMap)) updateCastTransforms(entry);
       }
     };
     faceCamera(initCam.position, finalCam.position);

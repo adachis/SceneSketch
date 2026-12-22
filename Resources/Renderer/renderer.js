@@ -8,6 +8,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  poseHandContacts,
   poseForMember,
   attachPropToHand,
   storyboardGrip,
@@ -551,10 +552,13 @@ export async function render(sceneInput, options = {}) {
     return cancelledReturn(scene);
   }
 
+  for (const entry of poseHandContacts(castList, castMap)) updateCastWorldTelemetry(entry);
+
   // Final camera resolution using settled, posed character coordinates and bounds.
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
   const faceCamera = (from, to) => {
     if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
+    let refreshed = false;
     for (const entry of castList) {
       if (['camera', 'away_from_camera'].includes(entry.spec.facing?.toward)) {
         entry.yaw = computeYawToward(entry.position, to) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);
@@ -566,7 +570,11 @@ export async function render(sceneInput, options = {}) {
           poseId: entry.poseEntry.id,
         });
         updateCastWorldTelemetry(entry);
+        refreshed = true;
       }
+    }
+    if (refreshed) {
+      for (const entry of poseHandContacts(castList, castMap)) updateCastWorldTelemetry(entry);
     }
   };
   faceCamera(initCam.position, finalCam.position);

@@ -451,6 +451,15 @@ enum SceneLayoutChecks {
         try expect(SceneLayoutRules.retrievedProp(in: "she takes out a phone from her backpack", catalog: catalog.props) == "prop.smartphone",
                    "The retrieved object is distinguished from its container")
         let companions = ["Cora", "Drew"]
+        try expect(DescriptionCast.sentenceSubjects(in: "At the entrance, Cora takes Drew's hand.") == ["Cora"],
+                   "A location preamble leaves the named performer as the subject")
+        try expect(DescriptionCast.sentenceSubjects(in: "In the office, startled, the building inspector reaches for the folder.") == ["building inspector"],
+                   "A described actor remains available for verification after a location and an introductory modifier")
+        try expect(DescriptionCast.sentenceSubjects(in: "In the office, the window opens.").isEmpty,
+                   "A fixture moving on its own does not offer a cast candidate")
+        let handContact = DescriptionBlocking.roles(in: "Cora takes Drew's hand.", names: companions)
+        try expect(handContact[0].peer == 1 && handContact[1].peer == 0 && handContact[0].handPeer == 1,
+                   "A named hand contact offers positions within reach")
         let roles = companions.map { _ in DescriptionBlocking.Role() }
         let beside = "Cora and Drew sit beside each other, looking out over the trail."
         let converse = "Cora and Drew talk to each other."

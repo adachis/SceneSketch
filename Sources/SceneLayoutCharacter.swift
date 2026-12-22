@@ -386,8 +386,8 @@ extension SceneLayout {
                         posePreferences["pose.stand_neutral", default: 0] += 3
                     }
                 }
-                if upright && exact.isEmpty && SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\b"#, postureClause) {
-                    posePreferences["pose.reach_forward", default: 0] += 14
+                if upright && exact.isEmpty && SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+forward\b"#, postureClause) {
+                    posePreferences["pose.reach_lean", default: 0] += 14
                 }
                 if let gesture = role.gesture {
                     for id in SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },

@@ -22,6 +22,7 @@ enum SceneLayoutJointStaging {
         var viewpointRoom: LayoutGeometry? = nil
         var cameraOrigin: SIMD3<Double>? = nil
         var withinReach = false
+        var handContact = false
 
         func score(_ first: Mark, _ second: Mark) -> Double {
             let gap = hypot(first.point.x - second.point.x, first.point.z - second.point.z)
@@ -51,7 +52,11 @@ enum SceneLayoutJointStaging {
             switch kind {
             case .beside:
                 // Favor an approach that lets the actors make contact on their selected marks.
-                value = withinReach ? proximity - min(80, max(0, gap - 0.92) * 62) : proximity
+                if handContact {
+                    value = 12 - min(80, abs(gap - 0.64) * 62)
+                } else {
+                    value = withinReach ? proximity - min(80, max(0, gap - 0.92) * 62) : proximity
+                }
             case .facing:
                 value = proximity * 0.5
             case .behind, .front:

@@ -413,6 +413,10 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
       member.pinned = Boolean(rawPinned);
     }
     if (ownProp(rawMember, 'layout_lock') === true) member.layout_lock = true;
+    const handContact = ownProp(rawMember, 'hand_contact');
+    if (typeof handContact === 'string' && handContact !== uniqueId && reservedCastIds.has(handContact)) {
+      member.hand_contact = handContact;
+    }
     normalizedCast.push(member);
   }
 

@@ -88,13 +88,24 @@ enum DescriptionCast {
         }
     }
 
+    private static let locationLead = #"(?:at|by|from|in|inside|near|on|outside|through|under)"#
+
     static func sentenceSubjects(in action: String) -> [String] {
-        let pattern = #"(?:^|[.!?;]\s+)(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2})(?=[ \t]+\p{Ll})"#
-        let regex = try! NSRegularExpression(pattern: pattern)
+        let setting = "(?:(?i:" + locationLead + #"\b)[^,.!?;]{1,90},\s+)?"#
+        let boundary = #"(?:^|[.!?;]\s+)"# + setting
+        let capitalized = #"(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2})(?=[ \t]+\p{Ll})"#
+        let determiner = #"(?i:(?:[\p{L}-]{2,24},\s+)?(?:a|an|the|another)\s+)"#
+        let animate = #"(?i:reach(?:es|ed|ing)?|speaks?|spoke|speaking|listens?|listening|looks?|looks? over|walks?|walked|walking|kneels?|kneeling|knelt|sits?|sitting|runs?|running|turns?|turning|grabs?|grabbing|waves?|waving|smiles?|smiling)"#
+        let subject = #"([\p{L}’'-]+(?:[ \t]+[\p{L}’'-]+){0,3}?)(?=[ \t]+"# + animate + #"\b)"#
+        let span = NSRange(action.startIndex..., in: action)
         var seen = Set<String>()
-        return regex.matches(in: action, range: NSRange(action.startIndex..., in: action))
+        return [boundary + determiner + subject, boundary + capitalized].flatMap { pattern in
+            (try! NSRegularExpression(pattern: pattern)).matches(in: action, range: span)
             .compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
-            .filter { seen.insert($0.normalizedName).inserted }
+        }.filter {
+            !SceneLayoutRules.matches(#"(?i)^(?:a|an|the|another)$"#, $0) &&
+                presentMention(of: $0, in: action) != nil && seen.insert($0.normalizedName).inserted
+        }
     }
 
     static func companionMentions(in action: String) -> [String] {
@@ -182,6 +193,10 @@ enum DescriptionCast {
     private static func isVisible(_ mention: Range<String.Index>, in action: String) -> Bool {
         let prefix = String(action[..<mention.lowerBound].suffix(75)).lowercased()
         let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
+        if SceneLayoutRules.matches(#"^"# + locationLead + "$", action[mention].lowercased()),
+           SceneLayoutRules.matches(#"^\s+(?:a|an|the|his|her|their|night|dawn|dusk|sunrise|sunset|noon)\b"#, suffix) {
+            return false
+        }
         let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere)"#
         let followedByObject = SceneLayoutRules.matches(
             #"^\s+(?:side|seat|chair|bench|stool|window|door|mirror|rail)\b"#, suffix
@@ -201,10 +216,11 @@ enum DescriptionCast {
         let ending = #"(?=\s*(?:[.!,;?—]|$)|\s+(?:again|and|as|while|then|back|up|down|with|from|in|on|at|through|to|off(?:screen)?|outside)\b)"#
         let singular = #"him\b|her\b"# + ending
         let pattern = #"(?i)\b(?:(?:"# + interaction + ")(" + singular + #"|them\b)|"#
-            + direct + "(" + singular + ")|" + dative + #"(him\b|her(?=\s+(?:a|an|the|another|some|his|their)\s))"# + ")"
+            + direct + "(" + singular + ")|" + dative + #"(him\b|her(?=\s+(?:a|an|the|another|some|his|their)\s))|"#
+            + DescriptionBlocking.handContactVerb + #"(his|her|their)"# + DescriptionBlocking.handContactObject + ")"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for match in regex.matches(in: action, range: NSRange(action.startIndex..., in: action)) {
-            guard let span = (1...3).lazy.compactMap({ Range(match.range(at: $0), in: action) }).first,
+            guard let span = (1...4).lazy.compactMap({ Range(match.range(at: $0), in: action) }).first,
                   isVisible(span, in: action) else { continue }
             let clause = String(action[..<span.lowerBound].suffix(85))
             guard !SceneLayoutRules.matches(#"(?i)\b(?:no one|nobody|(?:does|do|did) not|never|can(?:not|['’]t))\b[^.?!;]{0,45}$"#, clause) else { continue }
@@ -215,7 +231,7 @@ enum DescriptionCast {
             ) else { continue }
             let name = String(action[span])
             let sex: String? = switch name.lowercased() {
-            case "him": "male"
+            case "him", "his": "male"
             case "her": "female"
             default: nil
             }

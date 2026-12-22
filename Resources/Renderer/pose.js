@@ -646,6 +646,57 @@ export function getPalmWorldPos(bones, side) {
   return p;
 }
 
+export function poseHandContacts(cast, castById) {
+  const changed = new Set();
+  function hands(entry) {
+    return ['l', 'r'].flatMap((side) => {
+      if (entry.spec.hold?.both || entry.spec.hold?.[side === 'l' ? 'left' : 'right']) return [];
+      const upper = entry.bones.get(`upperarm_${side}`);
+      const lower = entry.bones.get(`lowerarm_${side}`);
+      const wrist = entry.bones.get(`hand_${side}`);
+      if (!upper || !lower || !wrist) return [];
+      const shoulder = upper.getWorldPosition(new THREE.Vector3());
+      const elbow = lower.getWorldPosition(new THREE.Vector3());
+      const hand = wrist.getWorldPosition(new THREE.Vector3());
+      return [{ entry, side, shoulder, wrist, length: shoulder.distanceTo(elbow) + elbow.distanceTo(hand) }];
+    });
+  }
+
+  for (const entry of cast) {
+    if (!entry.spec.hand_contact || changed.has(entry)) continue;
+    const peer = castById.get(entry.spec.hand_contact);
+    if (!peer || changed.has(peer)) continue;
+    let pair;
+    for (const a of hands(entry)) {
+      for (const b of hands(peer)) {
+        const length = a.length + b.length;
+        if (length < 0.05) continue;
+        for (const lower of [0.42, 0.22, 0]) {
+          const target = a.shoulder.clone().lerp(b.shoulder, a.length / length);
+          target.y -= Math.min(a.length, b.length) * lower;
+          const extension = Math.max(a.shoulder.distanceTo(target) / a.length,
+            b.shoulder.distanceTo(target) / b.length);
+          const score = extension - lower * 0.28;
+          if (extension > 0.94 || (pair && pair.score <= score)) continue;
+          pair = { a, b, target, score };
+        }
+      }
+    }
+    if (!pair) continue;
+    for (const hand of [pair.a, pair.b]) {
+      const { entry: actor, side, shoulder, wrist } = hand;
+      const destination = pair.target.clone().lerp(shoulder, 0.025);
+      const down = new THREE.Vector3(0, -1, 0);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const palmOffset = getPalmWorldPos(actor.bones, side).sub(wrist.getWorldPosition(new THREE.Vector3()));
+        solveTwoBoneArmIK(actor.charRoot, actor.bones, side, destination.clone().sub(palmOffset), down);
+      }
+      changed.add(actor);
+    }
+  }
+  return changed;
+}
+
 // Reading poses bring both hands forward. Hold the page below the face between them.
 export function storyboardGrip(handKey, poseId, propId, readableCast) {
   return readableCast && /_read$/.test(poseId) && /^prop\.(?:book|journal)/.test(propId) ? 'both' : handKey;

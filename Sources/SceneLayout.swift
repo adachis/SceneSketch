@@ -722,10 +722,11 @@ struct SceneLayout: Sendable {
                 }
                 if explicitRelations.isEmpty, let (relation, peer) = relative {
                     let reachesPeer = roles[index].peer == peer && roles[index].reachesPeer && relation == .beside
+                    let handContact = roles[index].handPeer == peer || roles[peer].handPeer == index
                     jointRelations.append(.init(actor: index, peer: peer, kind: relation,
                                                 surfaces: relation == .across ? dividingSurfaces : [],
                                                 weight: reachesPeer || relationToPair != nil ? 1 : 0.65,
-                                                withinReach: reachesPeer))
+                                                withinReach: reachesPeer, handContact: handContact))
                 }
                 for peer in groupTargets[index].dropFirst() {
                     jointRelations.append(.init(actor: index, peer: peer, kind: .beside, weight: 0.65))
@@ -1244,7 +1245,7 @@ struct SceneLayout: Sendable {
             return candidates.lazy.map(SceneLayoutBlocking.at).first(where: usable) ?? origin
         }
         func placementCandidates(_ token: String, for pose: CatalogPoseInfo,
-                                 relativeTo peers: [Int: JSONValue]? = nil) -> [JSONValue] {
+                                 relativeTo peers: [Int: JSONValue]? = nil, actor: Int? = nil) -> [JSONValue] {
             if let extra = extraStools.first(where: { $0.token == token }) { return [extra.placement] }
             if token.hasPrefix("relative:") {
                 let pieces = token.split(separator: ":")
@@ -1257,9 +1258,20 @@ struct SceneLayout: Sendable {
                 }
                 if pose.layoutPosture == .sitting { return relation.seats(relativeTo: member, pose: pose, in: set) }
                 let relative = relation.placements(relativeTo: member, in: set, activity: lowerAction)
-                if relative.isEmpty, relation == .beside,
+                if relation == .beside,
                    let point = SceneLayoutBlocking.position(member["at"], in: spots) {
-                    return SceneLayoutBlocking.beside(point, in: set, avoiding: supportMarks)
+                    let standard = relative.isEmpty ? SceneLayoutBlocking.beside(point, in: set, avoiding: supportMarks) : relative
+                    if let actor, roles[actor].handPeer == peer || roles[peer].handPeer == actor {
+                        var seenDirections = Set<[Int]>()
+                        let closer = standard.compactMap { placement -> JSONValue? in
+                            guard let destination = SceneLayoutBlocking.position(placement, in: spots),
+                                  let direction = SceneLayoutBlocking.direction(from: point, to: destination),
+                                  seenDirections.insert([direction.x, direction.z].map { Int(($0 * 1000).rounded()) }).inserted else { return nil }
+                            return SceneLayoutBlocking.at(point + direction * 0.64)
+                        }
+                        return closer + standard
+                    }
+                    return standard
                 }
                 return relative
             }
@@ -1291,7 +1303,7 @@ struct SceneLayout: Sendable {
                 return SceneLayoutBlocking.placements(at: .object(["spot": .string(token), "side": .string("outside")]),
                                                       for: pose, in: set)
             }
-            return placementCandidates(token, for: pose, relativeTo: peers)
+            return placementCandidates(token, for: pose, relativeTo: peers, actor: index)
         }
         func markChoices(for index: Int) -> [String] {
             let selected = all[index * 3]
@@ -1463,7 +1475,7 @@ struct SceneLayout: Sendable {
                             sides.map { $0.mark.id }
                         let changesPosture = pose.layoutPosture != original.layoutPosture
                         return options.flatMap { token in
-                            placementCandidates(token, for: pose).compactMap { at in
+                            placementCandidates(token, for: pose, actor: index).compactMap { at in
                                 candidate(at, token: token, index: index,
                                           score: Double(preferences[token, default: 0]) - (changesPosture ? 28 : 12),
                                           poseOverride: pose)
@@ -1539,14 +1551,14 @@ struct SceneLayout: Sendable {
                 locked.remove(key)
                 func candidates(for token: String, pose: CatalogPoseInfo) -> [JSONValue] {
                     guard let spot = spots.first(where: { $0.id == token }) else {
-                        return placementCandidates(token, for: pose)
+                        return placementCandidates(token, for: pose, actor: index)
                     }
                     if spot.sides?.contains("outside") == true &&
                        (outsideViewers.contains(codes[index]) || SceneLayoutRules.matches(actorOutsidePattern, actorActions[index].lowercased())) {
                         return SceneLayoutBlocking.placements(at: .object(["spot": .string(spot.id), "side": .string("outside")]),
                                                              for: pose, in: set)
                     }
-                    return placementCandidates(token, for: pose)
+                    return placementCandidates(token, for: pose, actor: index)
                 }
                 let shared = [sharedMarks[index]].compactMap { $0 }
                 let choices = (values[0].hasPrefix("relative:") ? [values[0]] + shared : shared + [values[0]]) + actorSpots[index]
@@ -1676,6 +1688,9 @@ struct SceneLayout: Sendable {
                 "id": .string(key), "at": placement, "pose": .string(pose.id), "facing": .object(facing),
                 "layout_lock": .bool(true),
             ]
+            if descriptionDriven, let contact = roles[index].handPeer, characters.indices.contains(contact) {
+                member["hand_contact"] = .string(characters[contact].id.uuidString.lowercased())
+            }
             if let upperPose = decision.upperPose, pose.id != upperPose {
                 let validTravelGesture = pose.group == "locomotion" && upperPose == "pose.look_back_shoulder"
                 let faceGesture = ["pose.talk_phone", "pose.drink_cup", "pose.eat_bite"].contains(upperPose) &&
