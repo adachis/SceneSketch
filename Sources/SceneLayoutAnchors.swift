@@ -3,7 +3,7 @@ import Foundation
 /// A place stated in one performer's action clause.
 struct ScenePlacementCue {
     private enum Relation: String {
-        case at, on, inObject = "in", near, behind, front, left, right, end, bottom, top
+        case at, on, inObject = "in", along, near, edge, behind, front, left, right, end, bottom, top
     }
 
     private let phrase: String
@@ -35,8 +35,10 @@ struct ScenePlacementCue {
             )
             let noun = boundary.map { String(target[..<$0.lowerBound]) } ?? target
             let relation: Relation = switch text[lead] {
-            case "on", "at the edge of": Relation.on
+            case "on": Relation.on
+            case "at the edge of": Relation.edge
             case "in": Relation.inObject
+            case "along", "alongside": Relation.along
             case "behind", "at the back of", "on the back side of", "on the back edge of": Relation.behind
             case "in front of", "on the front side of", "on the front edge of": Relation.front
             case "on the left side of", "on the left edge of", "to the left of": Relation.left
@@ -94,23 +96,24 @@ struct ScenePlacementCue {
             .contains(where: matches)
     }
 
-    var namesBed: Bool { matches("bed") && [.on, .inObject, .at].contains(relation) }
+    var namesBed: Bool { matches("bed") && [.on, .inObject, .at, .edge].contains(relation) }
 
     var namesStool: Bool { matches("stool") }
 
     var favorsGround: Bool {
-        onFloor || !namesSeat || [.near, .behind, .front, .left, .right, .end, .bottom, .top].contains(relation)
+        onFloor || !namesSeat || [.along, .near, .behind, .front, .left, .right, .end, .bottom, .top].contains(relation)
     }
 
     func preferences(spots: [CatalogSpotInfo], sideMarks: [LayoutGeometry.Mark], pose: CatalogPoseInfo) -> [String: Float] {
         let seated = pose.layoutPosture == .sitting && pose.id != "pose.sit_floor"
         let supported = seated || pose.layoutPosture == .lying && !onFloor
+        let routeEdge = matches("path") && [.near, .edge].contains(relation)
         var result: [String: Float] = [:]
         for spot in spots where matches(spot) {
             let support = spot.kind == "seat" || spot.kind == "bed"
             guard supported == support else { continue }
             // The counter mark is an approach point. Furniture mesh bounds govern clearance.
-            result[spot.id] = [.at, .on, .inObject].contains(relation) || supported ? 44 : 38
+            result[spot.id] = routeEdge ? 28 : [.at, .on, .inObject].contains(relation) || supported ? 44 : 38
         }
         guard !supported else { return result }
 
@@ -125,6 +128,10 @@ struct ScenePlacementCue {
         default: []
         }
         for mark in sideMarks where matches(mark.feature) {
+            if mark.uses.contains("route") {
+                if mark.uses.contains("edge") == routeEdge { result[mark.id] = 47 }
+                continue
+            }
             if side.isEmpty {
                 result[mark.id] = [.near, .inObject].contains(relation) || onFloor ? 45 : 42
             } else if let rank = side.firstIndex(where: mark.uses.contains) {

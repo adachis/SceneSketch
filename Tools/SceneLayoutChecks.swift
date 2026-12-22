@@ -431,6 +431,15 @@ enum SceneLayoutChecks {
         }
 
         guard let trail = catalog.set(for: "set.forest_trail") else { throw SceneLayoutError.unavailableCatalog }
+        if let geometry = trail.geometry, let crouch = catalog.poses.first(where: { $0.id == "pose.crouch_hide" }) {
+            let activity = "She crouches at the edge of the wooded trail."
+            let marks = geometry.sideOptions(for: activity, pose: crouch).map { $0.mark }
+            let cue = ScenePlacementCue.find(in: activity, set: trail)
+            let scores = cue?.preferences(spots: trail.spots ?? [], sideMarks: marks, pose: crouch) ?? [:]
+            let edges = marks.filter { $0.uses.contains("edge") }
+            try expect(!edges.isEmpty && edges.allSatisfy { scores[$0.id, default: 0] > scores["trail_mid", default: 0] },
+                       "A named trail edge offers clear ground beside the path")
+        }
         func actor(_ id: String, _ point: SIMD3<Double>, _ relation: [String: JSONValue] = [:]) -> JSONValue {
             .object(["id": .string(id), "at": SceneLayoutBlocking.at(point)].merging(relation) { _, new in new })
         }

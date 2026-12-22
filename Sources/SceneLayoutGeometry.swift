@@ -42,6 +42,7 @@ struct LayoutGeometry: Equatable, Sendable {
             case "head", "foot": "at the \(direction) of the \(feature)"
             case "service": "behind the \(feature), service side"
             case "customer": "across the \(feature), customer side"
+            case "path": "on the path, offset from the center"
             default: "beside the \(feature), \(direction) side"
             }
         }
@@ -151,10 +152,33 @@ struct LayoutGeometry: Equatable, Sendable {
                 }
             }
         }
-        let routeNodes = exterior.map(\.0).filter {
-            SceneLayoutRules.matches(#"(?:^|_)(?:path|trail)(?:_|$)"#, $0)
+        let routes = exterior.filter {
+            SceneLayoutRules.matches(#"(?:^|_)(?:path|trail)(?:_|$)"#, $0.0)
         }
-        return Self(features: features, marks: marks, walls: walls, road: road, limits: limits, routeNodes: routeNodes)
+        for (node, box) in routes {
+            let span = box.max - box.min
+            let alongX = span.x > span.z
+            let along = alongX ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 0, 1)
+            let across = alongX ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(1, 0, 0)
+            let width = alongX ? span.z : span.x
+            let length = alongX ? span.x : span.z
+            let center = SIMD3(box.center.x, 0, box.center.z)
+            for sign in [-1.0, 1.0] {
+                for (index, offset) in [-0.23, 0, 0.23].enumerated() {
+                    let edge = center + along * (length * offset) + across * (sign * (width / 2 + 0.12))
+                    guard isFree(edge, radius: 0.22, limits: limits, features: features, walls: walls) else { continue }
+                    marks.append(.init(id: "route:\(node):edge:\(sign):\(index)", feature: "path",
+                                       direction: sign < 0 ? "left" : "right", uses: ["route", "edge"],
+                                       position: edge, yaw: 0))
+                }
+                let lane = center + across * (sign * width * 0.23)
+                if isFree(lane, radius: 0.22, limits: limits, features: features, walls: walls) {
+                    marks.append(.init(id: "route:\(node):lane:\(sign)", feature: "path", direction: "path",
+                                       uses: ["route", "lane"], position: lane, yaw: 0))
+                }
+            }
+        }
+        return Self(features: features, marks: marks, walls: walls, road: road, limits: limits, routeNodes: routes.map(\.0))
     }
 
     func acrossRoad(in set: CatalogSetInfo) -> SIMD3<Double>? {
@@ -238,6 +262,7 @@ struct LayoutGeometry: Equatable, Sendable {
         case "reception counter": words = "reception (?:counter|desk)|counter"
         case "bar counter": words = #"bar counter|counter|bar(?!\s+(?:table|stool|chair|booth)\b)"#
         case "porch steps": words = "porch|steps|stairs"
+        case "path": words = "path|trail"
         case "boulder overlook": words = "boulder|rock"
         case "storefront": words = "storefront|store front|shop front"
         case "house exterior": words = "house exterior|outside (?:the |a )?(?:house|home)|facade"
@@ -580,7 +605,7 @@ struct LayoutVantage {
                                preference: 18, point: point))
         }
         let alongRoute = SceneLayoutRules.matches(
-            #"\b(?:shot|view|camera|look\w*)\s+(?:straight\s+)?(?:along|down)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|corridor|hall|trail|path)\b"#, text
+            #"\b(?:shot|view|(?<!toward the )(?<!towards the )camera|look\w*)\s+(?:straight\s+)?(?:along|down)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|corridor|hall|trail|path)\b"#, text
         )
         let depthOnRoute = SceneLayoutRules.matches(#"\b(?:far|other|opposite) end of (?:the |a )?(?:[\p{L}-]+\s+){0,3}(?:path|trail|hallway|corridor)\b"#, text)
             && SceneLayoutRules.matches(#"\bforeground\b"#, text)
