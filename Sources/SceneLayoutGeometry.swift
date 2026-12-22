@@ -91,7 +91,7 @@ struct LayoutGeometry: Equatable, Sendable {
         let features: [Feature] = furniture.map { node, bounds in
             let label = featureName(node)
             let matching = spots.filter { spot in
-                featureName(spot.id) == label || featureName(spot.id) == featureName(node, keepNumber: true) ||
+                (spot.layoutFeature ?? featureName(spot.id)) == label || featureName(spot.id) == featureName(node, keepNumber: true) ||
                 (spot.kind == "counter" && label == "desk" && spot.id.contains("reception"))
             }
             let spot = matching.min {
@@ -115,14 +115,17 @@ struct LayoutGeometry: Equatable, Sendable {
             let right = SIMD3(-front.z, 0, front.x)
             let directions = [("front", front), ("back", -front), ("left", -right), ("right", right)]
             let isBed = feature.label == "bed"
-            let isCounter = feature.label.contains("counter") || feature.label == "desk" || feature.label == "bar"
+            let isCounter = feature.label.contains("counter") || ["desk", "bar", "island"].contains(feature.label)
             let span = box.max - box.min
             let alongX = span.x >= span.z
             let customer = (alongX ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(1, 0, 0))
             let nearbySeats = seats.filter { box.distance(to: $0) < 1.65 }
             let roomSide = nearbySeats.isEmpty ? -box.center :
                 nearbySeats.reduce(.zero, +) / Double(nearbySeats.count) - box.center
-            let customerDirection = simd_dot(customer, roomSide) >= 0 ? customer : -customer
+            let catalogSide = spots.first { ($0.layoutFeature ?? Self.featureName($0.id)) == feature.label &&
+                $0.layoutSide == "customer" }.flatMap { Self.vector($0.position) }
+            let customerDirection = simd_dot(customer, catalogSide.map { $0 - box.center } ?? roomSide) >= 0
+                ? customer : -customer
             for (direction, normal) in directions {
                 if let wallFacing, simd_dot(wallFacing, normal) < 0.85 { continue }
                 var uses: Set<String> = [direction]
@@ -229,6 +232,9 @@ struct LayoutGeometry: Equatable, Sendable {
         words.removeAll { ["mesh", "body", "main", "single", "office", "kitchen", "front", "apron", "wall"].contains($0) }
         if !keepNumber { words.removeAll { Int($0) != nil } }
         let joined = words.joined(separator: " ")
+        if name.hasPrefix("booth_") && name.hasSuffix("_top") { return "booth table" }
+        if joined.hasPrefix("porch railing") { return "porch railing" }
+        if joined.hasPrefix("porch steps") { return "porch steps" }
         if joined == "house back" { return "house exterior" }
         if joined == "porch step" { return "porch steps" }
         if joined.hasPrefix("fence ") { return "fence" }
@@ -246,7 +252,7 @@ struct LayoutGeometry: Equatable, Sendable {
     }
 
     private static func matchesFurniture(_ label: String) -> Bool {
-        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|dresser|refrigerator|boulder|porch|fence|storefront|exterior)\b"#, label)
+        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|dresser|refrigerator|boulder|porch|fence|island|log|storefront|exterior)\b"#, label)
     }
 
     static func mentions(_ feature: String, in text: String) -> Bool {
@@ -266,7 +272,11 @@ struct LayoutGeometry: Equatable, Sendable {
         case "boulder overlook": words = "boulder|rock"
         case "storefront": words = "storefront|store front|shop front"
         case "house exterior": words = "house exterior|outside (?:the |a )?(?:house|home)|facade"
-        case "counter": words = "counter|countertop|(?:kitchen )?island"
+        case "counter": words = "counter|countertop"
+        case "island": words = "(?:kitchen )?island"
+        case "far chair": words = #"far (?:office )?chair|(?:office )?chair\s+(?:across (?:the )?room|away from (?:the )?desk)"#
+        case "opposite sidewalk": words = #"(?:far|other|opposite) (?:sidewalk|pavement)|sidewalk across (?:the )?(?:street|road)"#
+        case "porch railing": words = "(?:porch )?(?:railing|rail|banister)"
         default: words = NSRegularExpression.escapedPattern(for: feature)
         }
         return !feature.isEmpty && SceneLayoutRules.matches("\\b(?:" + words + ")s?\\b", text.lowercased())
@@ -559,7 +569,9 @@ struct LayoutVantage {
         let cue = #"(?:(?:^|[.!?;])\s*|\b(?:camera|shot|view|angle|seen|viewed|framed|close[- ]up)\s+(?:[\p{L}-]+\s+){0,5}?)(?:from|through|looking past|looking along)\s+[^,.;!?]+"#
         let source = text.range(of: cue, options: .regularExpression)
             .flatMap { range in text[range].range(of: #"\b(?:from|through|looking past|looking along)\s+[^,.;!?]+"#, options: .regularExpression) }
-            .map { String(text[$0]) } ?? ""
+            .map { String(text[$0]) }
+            ?? text.range(of: #"^\s*(?:behind|across|beside)\s+[^,.;!?]{1,65}(?=,)"#, options: .regularExpression)
+                .map { String(text[$0]) } ?? ""
         let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         let vehicle = set.id == "set.car_interior"
         let sidePhrase = #"\b(?:driver|passenger)(?:['’]s)?[- ](?:side|window)\b"#
@@ -599,10 +611,29 @@ struct LayoutVantage {
             }
         }
 
-        if SceneLayoutRules.matches(#"\bfrom (?:across (?:the |a )?|(?:the )?(?:far|other|opposite) side of (?:the |a )?)(?:road|street)\b"#, source),
-           let point = set.geometry?.acrossRoad(in: set) {
-            result.append(Self(id: "vantage:across_road", label: "from the far side of the road",
-                               preference: 18, point: point))
+        let acrossStreet = SceneLayoutRules.matches(
+            #"\b(?:across (?:the |a )?(?:road|street)|(?:far|other|opposite) (?:sidewalk|side of (?:the )?(?:road|street)))\b"#,
+            source
+        )
+        let oppositeSidewalk = set.spots?.first { $0.layoutFeature == "opposite sidewalk" }
+        if let point = oppositeSidewalk.flatMap({ LayoutGeometry.vector($0.position) }) ?? set.geometry?.acrossRoad(in: set),
+           acrossStreet || oppositeSidewalk != nil {
+            result.append(Self(id: "vantage:across_road", label: "from the opposite sidewalk across the street",
+                               preference: acrossStreet ? 23 : -4, point: point))
+        }
+        if let geometry = set.geometry, set.interior == true, !vehicle {
+            let acrossRoom = SceneLayoutRules.matches(
+                #"\bacross (?:the )?room\b|\bopposite (?:end|side) of (?:the )?room\b"#, source
+            )
+            let corners = [-1.0, 1.0].flatMap { x in
+                [-1.0, 1.0].map { z in
+                    SIMD3(x * max(0.2, geometry.limits.x - 0.55), 0, z * max(0.2, geometry.limits.y - 0.55))
+                }
+            }
+            for (index, point) in corners.enumerated() where geometry.isFree(point) {
+                result.append(Self(id: "vantage:room_corner:\(index)", label: "from across the room at corner \(index + 1)",
+                                   preference: acrossRoom ? 14 : -7, point: point))
+            }
         }
         let alongRoute = SceneLayoutRules.matches(
             #"\b(?:shot|view|(?<!toward the )(?<!towards the )camera|look\w*)\s+(?:straight\s+)?(?:along|down)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|corridor|hall|trail|path)\b"#, text
@@ -618,7 +649,7 @@ struct LayoutVantage {
 
         for spot in set.spots ?? [] {
             guard let point = LayoutGeometry.vector(spot.position) else { continue }
-            let feature = LayoutGeometry.featureName(spot.id)
+            let feature = spot.layoutFeature ?? LayoutGeometry.featureName(spot.id)
             let named = LayoutGeometry.mentions(feature, in: source)
                 || (spot.id.contains("porch") && source.contains("porch"))
                 || (spot.id.hasPrefix("rear_") && SceneLayoutRules.matches(#"\b(?:rear|back) seat\b"#, source))

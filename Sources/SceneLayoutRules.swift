@@ -386,6 +386,18 @@ enum SceneLayoutRules {
         return exact + phone + drink + food + showing + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
+    static func catalogActions(_ poses: [CatalogPoseInfo], in activity: String) -> [String: Int] {
+        let words = vocabulary(activity)
+        return Dictionary(uniqueKeysWithValues: poses.compactMap { pose in
+            let strength = (pose.actionPhrases ?? []).reduce(0) { best, phrase in
+                let parts = vocabulary(phrase)
+                guard !parts.isEmpty, parts.isSubset(of: words) else { return best }
+                return max(best, parts.count)
+            }
+            return strength > 0 ? (pose.id, strength) : nil
+        })
+    }
+
     static func phoneAtEar(in text: String) -> Bool {
         matches(#"\b(?:phone\b[^.!?]{0,34}\b(?:ear|cheek|face)|(?:talk\w* on|answer\w*|listen\w* (?:on|to)|murmur\w* into|speak\w* into)[^.!?]{0,28}\bphone|on the phone|(?:takes?|taking|answers?|answering) a (?:phone )?call)\b"#, text)
     }
@@ -407,7 +419,8 @@ enum SceneLayoutRules {
         let id: String
     }
 
-    static func propCandidates(in action: String, catalog: [CatalogPropInfo], asInstruments: Bool = false) -> [PropMention] {
+    static func propCandidates(in action: String, catalog: [CatalogPropInfo], asInstruments: Bool = false,
+                               includingFixtures: Bool = false) -> [PropMention] {
         let aliases: [(String, String)] = [
             (#"hand ax(?:e|es)|hatchets?"#, "prop.axe_a"),
             (#"axes|axe"#, "prop.axe_a"),
@@ -439,7 +452,8 @@ enum SceneLayoutRules {
             (#"back[- ]?packs?|ruck[- ]?sacks?"#, "prop.backpack"),
         ]
         let lower = splitCompoundWords(action).lowercased()
-        let available = Set(catalog.filter(\.isHoldable).map(\.id))
+        let eligible = catalog.filter { $0.isHoldable || (includingFixtures && $0.aliases?.isEmpty == false) }
+        let available = Set(eligible.map(\.id))
         // Keep longer catalog names ahead of their generic aliases.
         var candidates: [(range: NSRange, mention: PropMention)] = []
         func collect(_ pattern: String, _ mention: PropMention, requiresObjectCue: Bool = false) {
@@ -461,7 +475,7 @@ enum SceneLayoutRules {
             }
         }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
-        for prop in catalog where prop.isHoldable {
+        for prop in eligible {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
             collect(NSRegularExpression.escapedPattern(for: name) + #"(?:s|es)?"#, .init(id: prop.id))
             if asInstruments {

@@ -3,7 +3,7 @@ import Foundation
 /// A place stated in one performer's action clause.
 struct ScenePlacementCue {
     private enum Relation: String {
-        case at, on, inObject = "in", along, near, edge, behind, front, left, right, end, bottom, top
+        case at, on, inObject = "in", along, near, edge, behind, front, left, right, end, bottom, top, service, customer
     }
 
     private let phrase: String
@@ -13,11 +13,14 @@ struct ScenePlacementCue {
 
     static func find(in activity: String, set: CatalogSetInfo) -> Self? {
         let text = activity.lowercased().replacingOccurrences(
-            of: #"^\s*(?:from (?!behind\b)|through )[^,.;!?]{1,85}(?:,|\b(?:we see|frame|see|shows?)\b)\s*"#,
+            of: #"^\s*(?:from (?!behind\b)|through |behind |across |beside )[^,.;!?]{1,85}(?:,|\b(?:we see|frame|see|shows?)\b)\s*"#,
             with: "", options: .regularExpression
+        ).replacingOccurrences(
+            of: #"\b(?:on|at) the (top|bottom) (?:step|stair|tread)s?\b"#, with: "at the $1 of the steps",
+            options: .regularExpression
         )
         let floor = SceneLayoutBlocking.floorRequested(text)
-        let pattern = #"(?<!from )\b(on the (?:left|right|front|back) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
+        let pattern = #"(?<!from )\b((?:on|at) the (?:left|right|front|back|staff|service|public|customer) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         for match in regex.matches(in: text, range: range) {
@@ -45,6 +48,8 @@ struct ScenePlacementCue {
             case "along", "alongside": namedSide ?? .along
             case "behind", "at the back of", "on the back side of", "on the back edge of": Relation.behind
             case "in front of", "on the front side of", "on the front edge of": Relation.front
+            case "on the staff side of", "at the staff side of", "on the service side of", "at the service side of": Relation.service
+            case "on the public side of", "at the public side of", "on the customer side of", "at the customer side of": Relation.customer
             case "on the left side of", "on the left edge of", "to the left of": Relation.left
             case "on the right side of", "on the right edge of", "to the right of": Relation.right
             case "at the top of", "at the head of": Relation.top
@@ -82,12 +87,12 @@ struct ScenePlacementCue {
     }
 
     private func matches(_ spot: CatalogSpotInfo) -> Bool {
-        let label = LayoutGeometry.featureName(spot.id)
+        let label = spot.layoutFeature ?? LayoutGeometry.featureName(spot.id)
         if label == "desk chair" || label == "desk front" {
             return matches("desk") || matches(label)
         }
         if label.hasPrefix("visitor chair") {
-            return matches("visitor chair") || (!phrase.contains("desk") && matches("chair"))
+            return !matches("far chair") && (matches("visitor chair") || (!phrase.contains("desk") && matches("chair")))
         }
         return matches(label)
     }
@@ -116,8 +121,16 @@ struct ScenePlacementCue {
         var result: [String: Float] = [:]
         for spot in spots where matches(spot) {
             let support = spot.kind == "seat" || spot.kind == "bed"
-            guard supported == support else { continue }
-            // The counter mark is an approach point. Furniture mesh bounds govern clearance.
+            if supported && !support { continue }
+            if !supported && support && spot.affordances?.contains("stand") != true { continue }
+            if let side = spot.layoutSide {
+                let requested = relation == .behind ? "back" : relation == .front ? "front" : relation.rawValue
+                if side == requested {
+                    result[spot.id] = 53
+                    continue
+                }
+                if [.top, .bottom, .behind, .front, .left, .right, .service, .customer].contains(relation) { continue }
+            }
             result[spot.id] = routeEdge ? 28 : [.at, .on, .inObject].contains(relation) || supported ? 44 : 38
         }
         guard !supported else { return result }
@@ -128,6 +141,8 @@ struct ScenePlacementCue {
         case .left: ["left"]
         case .right: ["right"]
         case .end: ["end"]
+        case .service: ["service"]
+        case .customer: ["customer"]
         case .bottom: ["foot", "front"]
         case .top: ["head", "back"]
         default: []

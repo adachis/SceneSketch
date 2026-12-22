@@ -41,13 +41,13 @@ extension SceneLayout {
                                                 action: shotText, limit: mentions.isEmpty ? 5 : 3, threshold: mentions.isEmpty ? 2 : 5)
         let poseLabels = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0.displayName) })
         let context = """
-        Stage the actor named in the question.  The whole shot identifies actors and resolves pronouns.  The actor's own action takes priority.  In "one person watches another leave," only the person leaving changes location.  Someone who trails a moving companion follows even if they move slowly.  A look or turn changes facing without moving the actor to another mark.  Keep the previous seat or standing mark unless the actor physically changes location.  Relative motion is measured on the set: someone driving a moving vehicle stays seated in the cabin.  A person watching someone leave can stay and face the person leaving.  Use following when the actor travels behind a person.  Use approaching when the actor travels toward a person or place in the shot.  Use fleeing for escape from a threat.  For an object transfer, show the prop with the person reaching out to pass it and with anyone explicitly shown accepting it.  If someone handles several objects, choose the one still in their hands or in the middle of being passed.  Someone who lowers or raises a prop still holds it.  A released object is absent from the hands after it has been put down or passed.  When depicting the decisive moment of a throw, include the object as it leaves the hands.  For pose, choose the body action that best fits both the selected posture and the actor's activity.
+        Stage the named actor at the visible moment.  Use their own action and resolve pronouns from the whole shot.  Looking, turning, and watching someone leave change facing while the observer stays.  Keep the previous mark unless the actor travels on the set.  Driving inside a moving cabin is staying.  Use following behind a moving person, approaching toward a target, and fleeing from a threat.  A raised or lowered prop stays held.  Show a prop with its giver or explicit receiver during transfer, or in the hand as it leaves during a throw.  Use empty hands after release.  Choose a gesture compatible with posture and activity.
         Set: \(set.name)
         People: \(zip(codes, characters).map { "\($0): \($1.name)" }.joined(separator: ", "))
         Shot: \(shotText)
         """
         let descriptionNote = descriptionDriven ? """
-        Resolve subject and recipient separately. The person being tucked in lies on the named support. A helper stays beside the recipient while the recipient rises or sits. Put seated diners or companions on the same furniture. Riding a bicycle and walking or running down a route are traveling actions. A person using a named instrument must visibly operate it with the appropriate pose, including its intended hand position.  Use a seated pose for sleeping in a seat and a lying pose for sleeping on a bed or couch.  A person looking through an opening should normally face it from close to the opening.  Prefer a readable gesture over a related idle pose.
+        Stage helpers beside their recipient.  A person tucked into bed lies down.  Sleeping follows the named support.  Seated companions share furniture.  Riding a bicycle is travel.  Make instrument use visible in the hands.  Face a named opening from nearby.  Prefer a visible action over an idle pose.
         """ : ""
         let lowerAction = action.lowercased()
         let cameraCue = descriptionDriven ? SceneLayoutRules.cameraCue(in: action, names: characters.map(\.name)) : nil
@@ -118,10 +118,14 @@ extension SceneLayout {
                 SceneLayoutRules.matches(#"^\s+(?:(?:is|are)\s+)?(?:sits?|sitting|sat|seated)\b"#, String(activity[subject.upperBound...]))
             } ?? false
             let explicitSeat = descriptionDriven && (seatAfterName || SceneLayoutRules.seatedActivity(in: postureClause))
+            let worksAtSurface = descriptionDriven && SceneLayoutRules.matches(
+                #"\b(?:chop\w*|stir\w*|wip\w*|spread\w*|smooth\w*|set\w*|put\w*|hand\w*)\b[^.!?]{0,55}\b(?:down|over|across|on|at)\b[^.!?]{0,45}\b(?:beds?|counters?|islands?|tables?|desks?|from)\b"#,
+                postureClause
+            )
             let upright = descriptionDriven && !explicitSeat && (
                 SceneLayoutRules.matches(#"\b(?:stands?|standing|stood)\b"#, activity) ||
                 SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+(?:on|over|against|forward)\b"#, postureClause) ||
-                (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity))
+                (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity)) || worksAtSurface
             )
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
             let seatNote = seatCue || previousStance == "sitting"
@@ -178,6 +182,7 @@ extension SceneLayout {
             if phoneAtEar && !explicitSeat && !insideVehicle && !actionPoses.contains("pose.talk_phone") {
                 actionPoses.append("pose.talk_phone")
             }
+            let catalogActions = descriptionDriven ? SceneLayoutRules.catalogActions(possiblePoses, in: activity) : [:]
             let firstActionPose = actionPoses.lazy.compactMap { id in possiblePoses.first { $0.id == id } }.first
             let hasInstrumentPose = possiblePoses.contains { pose in
                 pose.requiredProp.map { requirement in
@@ -200,6 +205,7 @@ extension SceneLayout {
                 else if hasInstrumentPose && !seatCue { .standing }
                 else if seatSleep { .sitting }
                 else if sleep && SceneLayoutRules.matches(#"\b(?:bed|couch|bench|sofa)\b"#, activity) { .lying }
+                else if worksAtSurface && !explicitSeat { .standing }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:kneels?|kneeling|knelt|on (?:his|her|their|both) knees|on one knee)\b"#, postureClause) { .kneeling }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:crouch\w*|squats?|squatting|ducks? down)\b"#, activity) { .crouching }
                 else if descriptionDriven && SceneLayoutRules.matches(#"\b(?:lies|lay|lying|lie)\b"#, activity) { .lying }
@@ -270,6 +276,10 @@ extension SceneLayout {
                 let compatible = byPosture[stance, default: []]
                 let ranked = SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
                     action: localAction.isEmpty ? shotText : localAction, limit: 6, threshold: 2)
+                let matched = compatible.filter { catalogActions[$0.id] != nil }.sorted { first, second in
+                    let a = catalogActions[first.id, default: 0], b = catalogActions[second.id, default: 0]
+                    return a == b ? first.id < second.id : a > b
+                }.map(\.id)
                 let fallback = compatible.first { $0.id == defaultPose[stance] } ?? compatible[0]
                 let earlier = previousPose.flatMap { $0.layoutPosture == stance ? $0.id : nil }
                 let usual: [String] = switch stance {
@@ -297,6 +307,10 @@ extension SceneLayout {
                 let restPose = sleep && stance == .sitting ? ["pose.sit_slumped"] : []
                 let exact = actionPoses.filter { id in compatible.contains { $0.id == id } }
                 for (index, id) in exact.enumerated() { posePreferences[id] = max(8, 14 - Float(index) * 3) }
+                for id in matched {
+                    let specificity = catalogActions[id, default: 0]
+                    posePreferences[id] = specificity >= 2 ? min(23, 12 + Float(specificity) * 3) : 7
+                }
                 if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
                 if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
                 for id in instrumentPoses { posePreferences[id, default: 0] += 8 }
@@ -340,10 +354,10 @@ extension SceneLayout {
                 }
                 if descriptionDriven, let match = ranked.first { posePreferences[match, default: 0] += 1 }
                 let tail = descriptionDriven ? compatible.map(\.id) : compatible.prefix(4).map(\.id)
-                let options = (exact + instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
+                let options = (exact + matched + instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
                                + [earlier].compactMap { $0 } + ranked + usual + tail)
                     .filter { valid.contains($0) && seen.insert($0).inserted }
-                if seatedPhone { posePreferences[phoneGesture] = 24 }
+                if seatedPhone { posePreferences[phoneGesture] = passenger ? 48 : 28 }
                 if seatedDrink { posePreferences[drinkGesture] = 21 }
                 if seatedFood { posePreferences[foodGesture] = 21 }
                 if seatedShow { posePreferences[showGesture] = 22 }

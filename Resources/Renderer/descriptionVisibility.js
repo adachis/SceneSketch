@@ -48,7 +48,7 @@ export function verifyDescriptionVisibility({
   camera, finalCam, camSpec, castList, candidates, setGroup, staticPropGroups = [], walls, setSpec, checkOnly = false,
 }) {
   const pov = camSpec.side_intent === 'pov' || /^pov$/i.test(camSpec.shot);
-  const close = /close-up/i.test(camSpec.shot) || String(camSpec.look_at).endsWith('.hands');
+  const close = /close-up/i.test(camSpec.shot) || String(camSpec.look_at).endsWith('.hands') || Boolean(camSpec.tight_subject);
   const foreground = camSpec.side_intent === 'over_shoulder'
     ? castList.find((entry) => entry.id === camSpec.from?.behind) : null;
   const focusID = typeof camSpec.look_at === 'string' ? camSpec.look_at.split('.')[0] : null;
@@ -103,12 +103,13 @@ export function verifyDescriptionVisibility({
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
   const faceShot = tightSubject && (tightSubject.headWorld || tightSubject.headBoneWorld);
-  const headAim = faceShot && faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.33);
-  const headSize = faceShot && Math.max(0.35, Math.min(0.60,
-    faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.25 + 0.19));
-  if (headAim) headAim.y += 0.025;
+  const headAim = faceShot && faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.40);
+  const headSize = faceShot && Math.max(0.28, Math.min(0.55,
+    faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.20 + 0.14));
+  if (headAim) headAim.y += 0.035;
   const closeHeldDetails = headAim ? measuredProps.filter((item) =>
-    item.owner === tightSubject && item.center.distanceTo(headAim) > headSize * 0.66).flatMap((item) => item.points) : [];
+    item.owner === tightSubject && Math.abs(item.center.y - headAim.y) <= headSize * 0.75 &&
+      item.center.distanceTo(headAim) > headSize * 0.45).flatMap((item) => item.points) : [];
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const routes = (camSpec.required_route || []).flatMap((id) => {
     const node = setGroup?.getObjectByName(id);
@@ -250,8 +251,16 @@ export function verifyDescriptionVisibility({
       return { id: entry.id, kind: 'cast', inFrustum: inFrustum && supportInFrame, visible };
     };
     requiredActors.forEach((entry) => visibility.push(measureActor(entry)));
+    let heldDetailPenalty = 0;
     for (const object of requiredObjects) {
       const result = samples(object.points, object.node, object.owner, object.kind === 'prop');
+      if (object.owner && object.kind === 'prop' && result.inFrustum && result.visible > 0) {
+        const projected = object.points.map((point) => point.clone().project(camera));
+        const width = Math.max(...projected.map((point) => point.x)) - Math.min(...projected.map((point) => point.x));
+        const height = Math.max(...projected.map((point) => point.y)) - Math.min(...projected.map((point) => point.y));
+        const projectedSize = Math.max(width * camera.aspect, height);
+        heldDetailPenalty += Math.max(0, 0.075 - projectedSize) * 8;
+      }
       visibility.push({ id: object.id, kind: object.kind, ...result });
     }
     if (routes.length) {
@@ -274,7 +283,7 @@ export function verifyDescriptionVisibility({
       return sum + 2 * clipping + 1.35 * crowding;
     }, 0) / Math.max(1, bodyLimits.length);
     return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
-      framingPenalty: facePenalty() + motionPenalty + bodyPenalty, obstructions: new Map(obstructions) };
+      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + heldDetailPenalty, obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {

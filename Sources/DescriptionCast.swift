@@ -202,6 +202,15 @@ enum DescriptionCast {
                 people.append(candidate)
             }
         }
+        if people.isEmpty, known.isEmpty,
+           let pronoun = action.range(
+               of: #"(?i)\b(?:he|she|they|you|I|we)\b(?=\s+(?:(?:carefully|slowly|quickly|quietly|suddenly)\s+)?(?:stands?|stood|sits?|sat|walks?|runs?|reaches?|pulls?|pushes?|holds?|turns?|looks?|opens?|raises?|lifts?|goes?|comes?|waits?|kneels?|crouches?|lies?|drives?|is|are|was|were)\b)"#,
+               options: .regularExpression
+           ), isVisible(pronoun, in: action) {
+            let name = String(action[pronoun])
+            let count = ["they", "we"].contains(name.lowercased()) ? 2 : 1
+            people.append(DescriptionPerson(mention: name, count: count, appearance: nil))
+        }
         let countPattern = #"(?i)\b(?:the\s+)?(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[2-9]|1[0-2])\s+of them\b"#
         if let phrase = action.range(of: countPattern, options: .regularExpression),
            isVisible(phrase, in: action) {

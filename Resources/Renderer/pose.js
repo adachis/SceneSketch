@@ -247,7 +247,14 @@ export async function poseForMember(store, entry, member, setGroup, verifyVisibi
     if (wheel) base = { ...base, steeringWheel: wheel };
   }
   const phoneGesture = member.upper_pose === 'pose.talk_phone' &&
-    (base.contact?.hips === 'seat' || entry.group === 'locomotion' || member.hold?.right === 'prop.smartphone');
+    (base.contact?.hips === 'seat' || entry.group === 'locomotion' ||
+      member.hold?.right === 'prop.smartphone' || member.hold?.left === 'prop.smartphone');
+  const leftPhone = (phoneGesture || entry.id === 'pose.talk_phone') && member.hold?.left === 'prop.smartphone';
+  if (leftPhone && (entry.id !== 'pose.talk_phone' || store.posesById.has('pose.stand_neutral'))) {
+    const neutral = entry.id === 'pose.talk_phone'
+      ? await store.getPoseData(store.posesById.get('pose.stand_neutral')) : base;
+    if (neutral && !neutral.cancelled) return { ...neutral, upper_pose: 'pose.talk_phone', phoneSide: 'l' };
+  }
   const faceGesture = (member.upper_pose === 'pose.drink_cup' && base.contact?.hips === 'seat') ||
     (['pose.drink_cup', 'pose.eat_bite'].includes(member.upper_pose) && member.hold?.right);
   const displayGesture = member.upper_pose === 'pose.hold_out_give' && member.hold?.right;
@@ -475,25 +482,30 @@ export function applyPose(
   }
 
   if (poseId === 'pose.talk_phone' || poseDef?.upper_pose === 'pose.talk_phone') {
-    const hand = bones.get('hand_r');
+    const side = poseDef?.phoneSide === 'l' ? 'l' : 'r';
+    const sign = side === 'l' ? 1 : -1;
+    const handName = 'hand_' + side;
+    const hand = bones.get(handName);
     const head = wp('head');
     if (hand && bones.has('head')) {
       const reach = Math.max(0.67, Math.min(1.12, armLen / 0.50));
-      const palm = head.clone().addScaledVector(worldLeft, -0.122 * reach)
+      const palm = head.clone().addScaledVector(worldLeft, sign * 0.122 * reach)
         .addScaledVector(WORLD_UP, -0.025 * reach).addScaledVector(worldFwd, 0.038);
-      const handOrientation = wq('hand_r');
-      const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
-      const pole = worldLeft.clone().multiplyScalar(-0.52).addScaledVector(WORLD_UP, -0.8)
+      const handOrientation = wq(handName);
+      const handToPalm = getPalmWorldPos(bones, side).sub(wp(handName));
+      const pole = worldLeft.clone().multiplyScalar(sign * 0.52).addScaledVector(WORLD_UP, -0.8)
         .addScaledVector(worldFwd, 0.30);
-      solveTwoBoneArmIK(root, bones, 'r', palm.sub(handToPalm), pole);
+      solveTwoBoneArmIK(root, bones, side, palm.sub(handToPalm), pole);
       setBoneWorldQuat(root, hand, handOrientation);
     }
   }
 
   if (['pose.drink_cup', 'pose.eat_bite'].includes(poseDef?.upper_pose || poseId) &&
       bones.has('head') && bones.has('hand_r')) {
-    const palm = wp('head').addScaledVector(worldFwd, 0.13)
-      .addScaledVector(worldLeft, -0.055).addScaledVector(WORLD_UP, -0.095);
+    const target = getEyeCenterWorld(root, bones);
+    const eyeToMouth = THREE.MathUtils.clamp(armLen * 0.13, 0.042, 0.074);
+    const palm = target.addScaledVector(worldFwd, 0.105)
+      .addScaledVector(worldLeft, -0.055).addScaledVector(WORLD_UP, -eyeToMouth);
     const handOrientation = wq('hand_r');
     const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
     const pole = worldLeft.clone().multiplyScalar(-0.46).addScaledVector(WORLD_UP, -0.75);

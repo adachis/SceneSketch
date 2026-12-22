@@ -14,10 +14,14 @@ struct CatalogSpotInfo: Codable, Equatable, Identifiable, Sendable {
     var inside: Side? = nil
     var outside: Side? = nil
     var affordances: [String]? = nil
+    var layoutFeature: String? = nil
+    var layoutSide: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, sides, position, yaw, inside, outside
         case affordances = "for"
+        case layoutFeature = "layout_feature"
+        case layoutSide = "layout_side"
     }
 }
 
@@ -71,10 +75,12 @@ struct CatalogPoseInfo: Codable, Equatable, Identifiable, Sendable {
 
     var needsProp: String? = nil
     var posture: LayoutPosture? = nil
+    var actionPhrases: [String]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, group, tags, posture
         case needsProp = "needs_prop"
+        case actionPhrases = "action_phrases"
     }
 
     var layoutPosture: LayoutPosture {

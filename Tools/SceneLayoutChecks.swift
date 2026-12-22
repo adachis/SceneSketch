@@ -452,8 +452,11 @@ enum SceneLayoutChecks {
             let original = spots.filter { $0.id.hasPrefix("stool_") }.compactMap { LayoutGeometry.vector($0.position) }
             let discovered = geometry.extraStoolPlacements(in: spots)
                 .compactMap { SceneLayoutBlocking.position($0.placement, in: spots) }
-            try expect(discovered.count == 2 && discovered.allSatisfy { point in
-                original.allSatisfy { hypot($0.x - point.x, $0.z - point.z) > 0.55 }
+            let seats = original + discovered
+            try expect(seats.count == 4 && seats.indices.allSatisfy { i in
+                seats.indices.dropFirst(i + 1).allSatisfy { j in
+                    hypot(seats[i].x - seats[j].x, seats[i].z - seats[j].z) > 0.55
+                }
             }, "Stool meshes contribute distinct existing seats")
         }
 

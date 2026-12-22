@@ -443,6 +443,12 @@ struct SceneLayout: Sendable {
         let anchorCues = actorActions.map { local -> ScenePlacementCue? in
             guard descriptionDriven else { return nil }
             if let cue = ScenePlacementCue.find(in: local, set: set) { return cue }
+            if SceneLayoutRules.matches(#"(?i)\b(?:steps?|stairs|treads?|stairway)\b"#, action),
+               let cue = local.range(of: #"(?i)\bat the (?:top|bottom)(?!\s+of\b)(?=\s*(?:[.!?;,]|$))"#,
+                                     options: .regularExpression) {
+                return ScenePlacementCue.find(in: local.replacingCharacters(in: cue, with: String(local[cue]) + " of the steps"),
+                                              set: set)
+            }
             let pronoun = #"\b(on|in|at|beside|next to|near|behind|in front of)\s+(?:it|that|the same one)\b"#
             guard let range = local.range(of: pronoun, options: [.caseInsensitive, .regularExpression]) else { return nil }
             let references = Set((set.geometry?.features ?? []).filter {
@@ -476,6 +482,11 @@ struct SceneLayout: Sendable {
         }
         let vehicleSeats = descriptionDriven && spotIDs.contains("driver_seat")
             ? SceneLayoutRules.vehicleSeats(names: names, activities: actorActions, action: action) : nil
+        if LayoutDecisionTrace.enabled {
+            for (name, activity) in zip(names, actorActions) {
+                LayoutDecisionTrace.write("actor \(name) clause: \(activity)")
+            }
+        }
         let decisions = try await characterChoices(action: action, characters: characters, codes: codes, set: set,
                                                    poses: validPoses, props: validProps, priorCast: priorCast.merging(pinnedByID) { _, pin in pin },
                                                    actorActions: actorActions, roles: roles, namedVehicleSeats: vehicleSeats,
@@ -483,7 +494,8 @@ struct SceneLayout: Sendable {
         let namePatterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
         let lowerAction = action.lowercased()
         let cameraDepth = descriptionDriven ? SceneLayoutRules.cameraDepth(in: action, names: names) : nil
-        let namedProps = descriptionDriven ? SceneLayoutRules.propCandidates(in: action, catalog: validProps).map(\.id) : []
+        let namedProps = descriptionDriven
+            ? SceneLayoutRules.propCandidates(in: action, catalog: validProps, includingFixtures: true).map(\.id) : []
         var namedPropOwners: [String: Int] = [:]
         if descriptionDriven && characters.count > 1 {
             let selectedProps = Dictionary(grouping: decisions.indices, by: { decisions[$0].prop?.id ?? "" })
@@ -507,13 +519,18 @@ struct SceneLayout: Sendable {
         } ?? []
         let setProps = Set(namedProps.filter { id in
             let label = LayoutGeometry.featureName(String(id.dropFirst("prop.".count)))
-            return geometry?.features.contains { $0.label == label } == true
+            return geometry?.features.contains { feature in
+                feature.label == label || (id.hasPrefix("prop.chair_") && feature.label.hasSuffix(" chair"))
+            } == true
         })
         let staticAction = descriptionDriven && SceneLayoutRules.matches(
             #"\b(?:sets? down|set(?:s|ting)? [^.!?]{0,40} down|puts? [^.!?]{0,40} down|on (?:its|the) top|rests? on|sits? on the (?:table|desk|counter))\b"#,
             lowerAction
         )
-        let explicitStatic = staticAction ? namedProps.filter { !setProps.contains($0) && !pinnedPropIDs.contains($0) } : []
+        let explicitStatic = namedProps.filter { id in
+            !setProps.contains(id) && !pinnedPropIDs.contains(id) &&
+                (staticAction || validProps.first(where: { $0.id == id })?.isHoldable == false)
+        }
         let rankedStatic = SceneLayoutRules.rank(
             validProps.filter { prop in
                 let name = prop.id.dropFirst(5).split(separator: "_").first.map(String.init) ?? ""
@@ -1024,7 +1041,7 @@ struct SceneLayout: Sendable {
         if descriptionDriven {
             var sizeSlot = slots[slots.count - 3]
             sizeSlot.preferences = ["medium": 1.5, "wide": 1.25]
-            if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 29 : 10 }
+            if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 38 : 10 }
             slots[slots.count - 3] = sizeSlot
             var subjectSlot = slots[slots.count - 2]
             if closeFace {
@@ -1056,7 +1073,7 @@ struct SceneLayout: Sendable {
             } else if describedSize == .pov {
                 for code in codes { slots[slots.count - 1].preferences["pov:" + code] = 5 }
             }
-            if let namedShoulder { slots[slots.count - 1].preferences["over_shoulder:" + codes[namedShoulder]] = 8 }
+            if let namedShoulder { slots[slots.count - 1].preferences["over_shoulder:" + codes[namedShoulder]] = 22 }
             if lookingOut.contains(true), !outsideView {
                 let namedCameraView = vantages.contains { $0.preference > 0 }
                 slots[slots.count - 1].preferences["through_window"] = namedCameraView || closeFace || towardView ? 5 : 15
@@ -1637,10 +1654,17 @@ struct SceneLayout: Sendable {
                     let explicitLeft = descriptionDriven && SceneLayoutRules.matches(
                         #"\b(?:in|with) (?:his |her |their |the )?left hand\b"#, motionActions[index]
                     )
+                    let explicitRight = descriptionDriven && SceneLayoutRules.matches(
+                        #"\b(?:in|with) (?:his |her |their |the )?right hand\b"#, motionActions[index]
+                    )
+                    let phoneByDriverWindow = descriptionDriven && !explicitRight && prop.id == "prop.smartphone"
+                        && (pose.id == "pose.talk_phone" || decision.upperPose == "pose.talk_phone")
+                        && all.last == "vantage:outside:driver_window"
+                        && placement["spot"] == .string("driver_seat")
                     let explicitBoth = descriptionDriven && decision.upperPose == nil && SceneLayoutRules.matches(
                         #"\b(?:in|with) (?:his |her |their |the )?(?:both|two) hands\b"#, motionActions[index]
                     )
-                    let hand = prop.holdable == "two_hands" || explicitBoth ? "both" : explicitLeft ? "left" : "right"
+                    let hand = prop.holdable == "two_hands" || explicitBoth ? "both" : explicitLeft || phoneByDriverWindow ? "left" : "right"
                     member["hold"] = .object([hand: .string(prop.id)])
                     if descriptionDriven && hand == "right" && prop.id == "prop.flashlight",
                        [.sitting, .kneeling, .crouching].contains(pose.layoutPosture),
@@ -1923,7 +1947,7 @@ struct SceneLayout: Sendable {
             let faceProps = cast.compactMap { member -> String? in
                 let gesture = member["upper_pose"]?.stringValue ?? member["pose"]?.stringValue
                 guard let gesture, ["pose.talk_phone", "pose.drink_cup", "pose.eat_bite"].contains(gesture) else { return nil }
-                return member["hold"]?["right"]?.stringValue
+                return member["hold"]?["right"]?.stringValue ?? member["hold"]?["left"]?.stringValue
             }
             camera["required_props"] = .array(Set(namedProps + faceProps).subtracting(setProps).sorted().map(JSONValue.string))
             if let routes = geometry?.routeNodes, !routes.isEmpty,
