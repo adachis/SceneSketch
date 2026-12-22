@@ -1931,10 +1931,12 @@ struct SceneLayout: Sendable {
             if !requestedRear && ([.medium, .mediumClose].contains(requestedSize) || closeFace) {
                 camera["prefer_visible_faces"] = .bool(true)
             }
+            let groupClose = cast.count > 1 && SceneLayoutRules.matches(
+                #"\b(?:close(?:[- ]up)?|tight)\s+(?:(?:shot|view)\s+)?(?:on|of|with)\s+(?:(?:the|these)\s+)?(?:both|two|three|several|all)\b|\b(?:frame|show|see)\s+(?:them|both)\s+together\b"#,
+                lowered
+            )
             if closeFace && [.close, .extremeClose, .mediumClose].contains(requestedSize),
-               let observed, !SceneLayoutRules.matches(
-                #"\b(?:both|two|together|one another|each other)\b"#, lowered
-               ), let focus = cast[observed]["id"] {
+               let observed, !groupClose, let focus = cast[observed]["id"] {
                 camera["tight_subject"] = focus
                 camera["frame_action"] = .bool(false)
             }

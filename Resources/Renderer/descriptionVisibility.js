@@ -108,8 +108,8 @@ export function verifyDescriptionVisibility({
     faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.12 + 0.12));
   if (headAim) headAim.y += 0.035;
   const closeFramingPoints = headAim ? [
-    faceShot.clone().addScaledVector(up, headSize * 0.27),
-    tightSubject.chestWorld || headAim,
+    faceShot.clone().addScaledVector(up, headSize * 0.32),
+    faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.68),
     ...measuredProps.filter((item) => item.owner === tightSubject &&
       Math.abs(item.center.y - headAim.y) <= headSize * 0.75).flatMap((item) => item.points),
   ] : [];
@@ -357,12 +357,12 @@ export function verifyDescriptionVisibility({
             const offset = point.clone().sub(position);
             return Math.atan2(offset.dot(screenUp), Math.max(0.12, offset.dot(forward)));
           });
-          const bottom = Math.min(-halfAngle, ...angles);
-          const top = Math.max(halfAngle, ...angles);
+          const bottom = Math.min(-halfAngle * 0.66, ...angles);
+          const top = Math.max(halfAngle * 0.66, ...angles);
           const tilt = THREE.MathUtils.clamp((bottom + top) / 2, -0.35, 0.35);
           target = position.clone().addScaledVector(forward, Math.cos(tilt) * cameraDistance)
             .addScaledVector(screenUp, Math.sin(tilt) * cameraDistance);
-          fov = THREE.MathUtils.clamp(Math.max(fov, 2.10 * Math.max(top - tilt, tilt - bottom) / degrees), 8, 78);
+          fov = THREE.MathUtils.clamp(2.16 * Math.max(top - tilt, tilt - bottom) / degrees, 8, 78);
         }
       }
     }
