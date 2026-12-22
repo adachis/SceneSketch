@@ -401,6 +401,8 @@ enum SceneLayoutChecks {
                    "A missing required blade uses a compatible substitute")
         try expect(SceneLayoutRules.propCandidates(in: "She picks up her iPhone.", catalog: catalog.props)
             .contains { $0.id == "prop.smartphone" }, "Compound words can match a catalog prop")
+        try expect(SceneLayoutRules.propCandidates(in: "He studies a novel open across his lap.", catalog: catalog.props)
+            .map(\.id) == ["prop.journal_open"], "An explicitly open book uses visible pages")
         try expect(SceneLayoutRules.workingProp(in: "She flips the page.", named: [], catalog: catalog.props)?.id == "prop.journal_open",
                    "Turning a page offers a readable open book")
         try expect(SceneLayoutRules.workingProp(in: "He writes a note with a marker.", named: [], catalog: catalog.props) == nil,

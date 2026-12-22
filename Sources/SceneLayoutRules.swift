@@ -471,7 +471,7 @@ enum SceneLayoutRules {
             (#"suitcases?|valises?|briefcases?"#, "prop.suitcase"),
             (#"clipboards?|(?:medical |patient )?charts?|folders?"#, "prop.medical_chart"),
             (#"wine glass(?:es)?|glass(?:es)? of wine|glass(?:es)?"#, "prop.glass_wine"),
-            (#"open (?:book|journal)"#, "prop.journal_open"),
+            (#"open (?:books?|journals?|novels?|notebooks?)|(?:books?|journals?|novels?|notebooks?) (?:lies? )?open"#, "prop.journal_open"),
             (#"(?:cell |smart )?phones?|smartphones?|texting|texts?"#, "prop.smartphone"),
             (#"keys?|keychains?"#, "prop.keyring_hanging"),
             (#"books?|novels?"#, "prop.book_single"),

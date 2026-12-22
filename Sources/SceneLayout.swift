@@ -1987,8 +1987,15 @@ struct SceneLayout: Sendable {
             )
             if closeFace && [.close, .extremeClose, .mediumClose].contains(requestedSize),
                let observed, !groupClose, let focus = cast[observed]["id"] {
+                let facialFraming = SceneLayoutRules.matches(
+                    #"\bhead[- ]and[- ]shoulders\b|\b(?:close(?:[- ]up)?|tight)(?: (?:shot|view))? (?:of|on) (?:[\p{L}'’-]+\s+){0,3}(?:face|head|eyes)\b"#, lowered
+                )
+                let closeAction = motionActions.indices.contains(observed) ? motionActions[observed] : lowered
+                let lowHeldAction = SceneLayoutRules.matches(
+                    #"\b(?:in|on|across) (?:his|her|their|the) (?:lap|knees)\b|\b(?:at|below) (?:his|her|their|the) waist\b"#, closeAction
+                ) && cast[observed]["hold"]?.objectValue?.isEmpty == false
                 camera["tight_subject"] = focus
-                camera["frame_action"] = .bool(false)
+                camera["frame_action"] = .bool(lowHeldAction && !facialFraming)
             }
             if set.interior == false && [.wide, .extremeWide].contains(requestedSize),
                describedSize == .wide || describedSize == .extremeWide {

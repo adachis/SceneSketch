@@ -136,7 +136,7 @@ export function verifyDescriptionVisibility({
     faceShot.clone().addScaledVector(up, headSize * 0.32),
     faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.68),
     ...measuredProps.filter((item) => item.owner === tightSubject &&
-      Math.abs(item.center.y - headAim.y) <= headSize * 0.75).flatMap((item) => item.points),
+      (camSpec.frame_action || Math.abs(item.center.y - headAim.y) <= headSize * 0.75)).flatMap((item) => item.points),
   ] : [];
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const landmarks = !pov && setGroup ? (setSpec.landmarks || []).flatMap((name) => {
