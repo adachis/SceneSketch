@@ -506,6 +506,8 @@ enum SceneLayoutChecks {
             .first == "pose.lie_floor_facedown", "An explicitly prone fall can finish lying face down")
         try expect(SceneLayoutRules.actionPoses(in: "she reaches across a table", insideVehicle: false)
             .first == "pose.reach_lean", "An extended reach offers a matching posture")
+        try expect(SceneLayoutRules.actionPoses(in: "they lean in closer to listen", insideVehicle: false)
+            .first == "pose.reach_lean", "An unaided lean has a matching pose without an instrument")
         try expect(SceneLayoutRules.retrievedProp(in: "she takes out a phone from her backpack", catalog: catalog.props) == "prop.smartphone",
                    "The retrieved object is distinguished from its container")
         try expect(SceneLayoutRules.directlyHeldProp(in: "she holds a cup beside an open book", catalog: catalog.props) == "prop.cup"
@@ -518,6 +520,25 @@ enum SceneLayoutChecks {
                    "A described actor remains available for verification after a location and an introductory modifier")
         try expect(DescriptionCast.sentenceSubjects(in: "In the office, the window opens.").isEmpty,
                    "A fixture moving on its own does not offer a cast candidate")
+        try expect(DescriptionCast.sentenceSubjects(in: "Leah keeps walking while Mira goes back inside.") == ["Leah", "Mira"],
+                   "A named performer in a simultaneous action remains available to join the cast")
+        try expect(DescriptionCast.sentenceSubjects(in: "Leah talks about Mira as the car passes.") == ["Leah"],
+                   "A person mentioned in conversation and a moving vehicle leave the cast unchanged")
+        let simultaneous = DescriptionCast.characters(in: "Leah keeps walking while Mira goes back inside.",
+            detected: [.init(mention: "Leah", count: 1, appearance: nil)], known: [], group: UUID())
+        try expect(simultaneous.map(\.name) == ["Leah", "Mira"],
+                   "The full layout cast includes the second actor when initial detection returns one name")
+        try expect(SceneLayoutRules.closeGroup(in: "a close view of leah and mira across a booth table", names: ["Leah", "Mira"]) &&
+                   !SceneLayoutRules.closeGroup(in: "a close view of leah and her cup as mira watches", names: ["Leah", "Mira"]),
+                   "A close two-shot offers both performers while a named person and prop retain a single subject")
+        try expect(SceneLayoutRules.closeGroup(in: "a close shot shows leah and mira", names: ["Leah", "Mira"]),
+                   "A close shot can introduce its paired subjects with a verb")
+        let audience = DescriptionCast.characters(in: "The audience leans forward in their seats.",
+                                                   detected: [], known: [], group: UUID())
+        try expect(audience.count == 3, "A visible audience supplies multiple performers without an exact count")
+        let offscreen = DescriptionCast.characters(in: "A nurse hears the crowd offscreen.",
+                                                    detected: [], known: [], group: UUID())
+        try expect(offscreen.count == 1, "An audible crowd remains outside the shot")
         let handContact = DescriptionBlocking.roles(in: "Cora takes Drew's hand.", names: companions)
         try expect(handContact[0].peer == 1 && handContact[1].peer == 0 && handContact[0].handPeer == 1,
                    "A named hand contact offers positions within reach")

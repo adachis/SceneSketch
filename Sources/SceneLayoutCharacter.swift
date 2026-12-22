@@ -122,9 +122,10 @@ extension SceneLayout {
                 #"\b(?:chop\w*|stir\w*|wip\w*|spread\w*|smooth\w*|set\w*|put\w*|hand\w*)\b[^.!?]{0,55}\b(?:(?:down|over|across|on|at)\b[^.!?]{0,45}\b(?:beds?|counters?|islands?|tables?|desks?|from)|(?:on|from)\s+(?:the\s+)?(?:other|opposite)\s+side)\b"#,
                 postureClause
             )
+            let leaningForward = descriptionDriven && SceneLayoutRules.matches(SceneLayoutRules.leansForward, postureClause)
             let upright = descriptionDriven && !explicitSeat && (
                 SceneLayoutRules.matches(#"\b(?:stands?|standing|stood)\b"#, activity) ||
-                SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+(?:on|over|against|forward)\b"#, postureClause) ||
+                leaningForward || SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+(?:on|over|against)\b"#, postureClause) ||
                 (!seatCue && SceneLayoutRules.matches(#"\b(?:waits?|waiting)\b"#, activity)) || worksAtSurface
             )
             let upwardCue = SceneLayoutRules.matches(#"\b(?:standing up|stands up|gets up|got up|rises|rose|to (?:his|her|their) feet)\b"#, activity)
@@ -297,7 +298,7 @@ extension SceneLayout {
             var optionsByPosture: [String: [String]] = [:]
             var posePreferences: [String: Float] = [:]
             let unaidedGaze = descriptionDriven && localProps.isEmpty && previousProps.isEmpty && instruments.isEmpty &&
-                SceneLayoutRules.matches(#"\b(?:turn\w*|glanc\w*|look\w*)\s+(?:to (?:look|glance|face)\b|towards?\b|(?:right |straight )?(?:up|down|back|across|at)\b)"#, activity)
+                (leaningForward || SceneLayoutRules.matches(#"\b(?:turn\w*|glanc\w*|look\w*)\s+(?:to (?:look|glance|face)\b|towards?\b|(?:right |straight )?(?:up|down|back|across|at)\b)"#, activity))
             for stance in postures {
                 let compatible = byPosture[stance, default: []]
                 let ranked = SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
@@ -376,6 +377,12 @@ extension SceneLayout {
                     posePreferences["pose.sit_chair", default: 0] += sleep ? 3 : 10
                     posePreferences["pose.sit_drive", default: 0] -= 9
                 }
+                if insideVehicle, stance == .sitting, characters.count == 2,
+                   SceneLayoutRules.matches(#"\b(?:fac(?:e|es|ed|ing)|look\w* at) (?:each other|one another)\b"#, lowerAction),
+                   !SceneLayoutRules.matches(#"\b(?:driv(?:es?|ing)|drove|steer\w*)\b"#, activity) {
+                    posePreferences["pose.sit_chair", default: 0] += 24
+                    posePreferences["pose.sit_turn_look", default: 0] -= 10
+                }
                 if role.posture != nil && localProps.isEmpty {
                     for propPose in compatible where propPose.requiredProp != nil {
                         posePreferences[propPose.id, default: 0] -= 3
@@ -397,7 +404,7 @@ extension SceneLayout {
                         posePreferences["pose.stand_neutral", default: 0] += 3
                     }
                 }
-                if upright && exact.isEmpty && SceneLayoutRules.matches(#"\blean(?:s|ed|ing)?\s+forward\b"#, postureClause) {
+                if stance == .standing && leaningForward && exact.contains("pose.reach_lean") {
                     posePreferences["pose.reach_lean", default: 0] += 14
                 }
                 if let gesture = role.gesture {

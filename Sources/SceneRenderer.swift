@@ -5,6 +5,7 @@ import ImageIO
 import WebKit
 
 enum CatalogPaths {
+    private static let directoryLock = NSRecursiveLock()
     private static let requiredFiles = [
         "index.json",
         "cast/manifest.json",
@@ -12,6 +13,10 @@ enum CatalogPaths {
         "props/manifest.json",
         "poses/manifest.json",
     ]
+
+    static func withStableDirectory<Value>(_ work: () throws -> Value) rethrows -> Value {
+        try directoryLock.withLock(work)
+    }
 
     static func root() throws -> URL {
         if let override = ProcessInfo.processInfo.environment["SCENESKETCH_CATALOG_DIR"], !override.isEmpty {
@@ -24,17 +29,21 @@ enum CatalogPaths {
     static func isInstalled(at root: URL? = nil) -> Bool {
         guard let dir = root ?? (try? self.root()) else { return false }
         let fm = FileManager.default
-        return requiredFiles.allSatisfy { rel in
-            var isDir: ObjCBool = false
-            return fm.fileExists(atPath: dir.appendingPathComponent(rel).path, isDirectory: &isDir) && !isDir.boolValue
+        return withStableDirectory {
+            requiredFiles.allSatisfy { rel in
+                var isDir: ObjCBool = false
+                return fm.fileExists(atPath: dir.appendingPathComponent(rel).path, isDirectory: &isDir) && !isDir.boolValue
+            }
         }
     }
 
     static func version(at root: URL? = nil) -> String? {
         struct Index: Decodable { let version: String }
-        guard let dir = root ?? (try? self.root()),
-              let data = try? Data(contentsOf: dir.appendingPathComponent("index.json")) else { return nil }
-        return (try? JSONDecoder().decode(Index.self, from: data))?.version
+        guard let dir = root ?? (try? self.root()) else { return nil }
+        return withStableDirectory {
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent("index.json")) else { return nil }
+            return (try? JSONDecoder().decode(Index.self, from: data))?.version
+        }
     }
 
     static func existingRoot() -> URL? {

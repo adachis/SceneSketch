@@ -229,6 +229,10 @@ final class Scene3DCatalogStore {
     private var cached: Scene3DCatalog?
 
     func current() -> Scene3DCatalog {
+        CatalogPaths.withStableDirectory(loadCurrent)
+    }
+
+    private func loadCurrent() -> Scene3DCatalog {
         guard let root = CatalogPaths.existingRoot() else {
             if cached != nil { invalidate() }
             return .empty

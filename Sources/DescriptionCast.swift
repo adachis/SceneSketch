@@ -49,6 +49,7 @@ enum DescriptionCast {
             (#"\bmiddle[- ]aged\b"#, 49),
             (#"\b(?:elderly|old(?:er)?|senior|grandfather|grandmother|grandpa|granddad|grandma|granny)\b"#, 70),
             (#"\b(?:little|small)\s+(?:kids?|boys?|girls?|child(?:ren)?)\b"#, 6),
+            (#"\b(?:young|little|small)\s+(?:daughters?|sons?|granddaughters?|grandsons?)\b"#, 9),
             (#"\b(?:kids?|boys?|girls?|child(?:ren)?)\b"#, 9),
         ]
         return ages.first { SceneLayoutRules.matches("(?i)" + $0.0, text) }?.1
@@ -100,12 +101,25 @@ enum DescriptionCast {
         let subject = #"([\p{L}’'-]+(?:[ \t]+[\p{L}’'-]+){0,3}?)(?=[ \t]+"# + animate + #"\b)"#
         let span = NSRange(action.startIndex..., in: action)
         var seen = Set<String>()
-        return [boundary + determiner + subject, boundary + capitalized].flatMap { pattern in
+        let mentions = [boundary + determiner + subject, boundary + capitalized].flatMap { pattern in
             (try! NSRegularExpression(pattern: pattern)).matches(in: action, range: span)
             .compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
-        }.filter {
+        }
+        return (mentions + simultaneousNamedSubjects(in: action)).filter {
             !SceneLayoutRules.matches(#"(?i)^(?:a|an|the|another)$"#, $0) &&
                 presentMention(of: $0, in: action) != nil && seen.insert($0.normalizedName).inserted
+        }
+    }
+
+    private static func simultaneousNamedSubjects(in action: String) -> [String] {
+        let name = #"(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2})"#
+        let movement = #"(?:steps?|goes|went|comes?|came|returns?|walks?)\s+(?:back\s+)?(?:in(?:side)?|out(?:side)?|through|away)"#
+        let gesture = #"(?:approaches?|enters?|exits?|leaves?|kneels?|waves?|nods?|reaches?|sits?|stands?)"#
+        let pattern = #"\b(?i:as|while)\s+"# + name + #"(?=[ \t]+(?i:"# + movement + "|" + gesture + #")\b)"#
+        let span = NSRange(action.startIndex..., in: action)
+        return (try! NSRegularExpression(pattern: pattern)).matches(in: action, range: span).compactMap { match in
+            guard let name = Range(match.range(at: 1), in: action), isVisible(name, in: action) else { return nil }
+            return String(action[name])
         }
     }
 
@@ -142,7 +156,8 @@ enum DescriptionCast {
         }
     }
 
-    private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?|clients?|employees?|supervisors?|volunteers?|orderl(?:y|ies)|attendants?|servers?|waiters?|waitress(?:es)?|cyclists?|riders?|vendors?|lawyers?|counselors?|teachers?|students?|workers?|soldiers?|applicants?|directors?|performers?|patients?)"#
+    private static let collectiveRoles: Set = ["audience", "crowd", "spectator", "onlooker"]
+    private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?|clients?|employees?|supervisors?|volunteers?|orderl(?:y|ies)|attendants?|servers?|waiters?|waitress(?:es)?|cyclists?|riders?|vendors?|lawyers?|counselors?|teachers?|students?|workers?|soldiers?|applicants?|directors?|performers?|patients?|audiences?|crowds?|spectators?|onlookers?)"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     private static let visibleBody = #"(?:eyes?|face|head|hands?|wrists?|arms?|elbows?|shoulders?|backs?(?!\s+yard\b)|feet|legs?|knees?|body|silhouette|point of view|pov|side(?!\s+of\b))"#
     private static let spatialPreamble = #"(?:(?:above|at|behind|below|beneath|beside|by|from|in|near|of|on|over|past|through|toward|under|with)\s+)*"#
@@ -190,7 +205,10 @@ enum DescriptionCast {
             guard !key.isEmpty, seen.insert(key).inserted else { return nil }
             let quantifier = action[determiner].lowercased()
             let count = Int(quantifier) ?? numberWords.firstIndex(of: quantifier).map { $0 + 1 }
-            return DescriptionPerson(mention: String(action[phrase]), count: count ?? (quantifier == "both" ? 2 : 1), appearance: nil)
+            let collective = collectiveRoles.contains(key) &&
+                (key == "audience" || key == "crowd" || action[role].lowercased().hasSuffix("s"))
+            let defaultCount = quantifier == "both" ? 2 : collective ? 3 : 1
+            return DescriptionPerson(mention: String(action[phrase]), count: count ?? defaultCount, appearance: nil)
         }
     }
 
@@ -264,9 +282,10 @@ enum DescriptionCast {
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity], hasObserver: Bool) -> [DescriptionPerson] {
+        let concurrent = simultaneousNamedSubjects(in: action).map { DescriptionPerson(mention: $0, count: 1, appearance: nil) }
         let candidates = detected.map { person in
             DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
-        } + annotatedMentions(in: action) + namedInteractionPartners(in: action)
+        } + annotatedMentions(in: action) + namedInteractionPartners(in: action) + concurrent
         var mentions: [(person: DescriptionPerson, range: Range<String.Index>)] = []
         for person in candidates {
             guard let range = presentMention(of: person.mention, in: action) else { continue }

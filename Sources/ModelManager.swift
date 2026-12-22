@@ -265,8 +265,10 @@ enum ModelPaths {
         do {
             try await service.performCatalogChange {
                 let fm = FileManager.default
-                if fm.fileExists(atPath: destination.path) {
-                    try fm.removeItem(at: destination)
+                try CatalogPaths.withStableDirectory {
+                    if fm.fileExists(atPath: destination.path) {
+                        try fm.removeItem(at: destination)
+                    }
                 }
                 for archivePath in archivePaths {
                     let partial = destination.deletingLastPathComponent().appendingPathComponent(archivePath + ".partial")
@@ -448,12 +450,14 @@ actor ModelInstaller {
             throw ModelError.integrity
         }
 
-        if renamex_np(payloadRoot.path, destinationRoot.path, UInt32(RENAME_SWAP)) != 0 {
-            let exchangeError = errno
-            guard exchangeError == ENOENT, !fm.fileExists(atPath: destinationRoot.path) else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(exchangeError))
+        try CatalogPaths.withStableDirectory {
+            if renamex_np(payloadRoot.path, destinationRoot.path, UInt32(RENAME_SWAP)) != 0 {
+                let exchangeError = errno
+                guard exchangeError == ENOENT, !fm.fileExists(atPath: destinationRoot.path) else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(exchangeError))
+                }
+                try fm.moveItem(at: payloadRoot, to: destinationRoot)
             }
-            try fm.moveItem(at: payloadRoot, to: destinationRoot)
         }
     }
 

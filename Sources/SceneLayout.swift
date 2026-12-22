@@ -490,8 +490,17 @@ struct SceneLayout: Sendable {
                 roles[index].addressingGroup = true
             }
         }
-        let vehicleSeats = descriptionDriven && spotIDs.contains("driver_seat")
-            ? SceneLayoutRules.vehicleSeats(names: names, activities: actorActions, action: action) : nil
+        var vehicleSeats: [String?]? = nil
+        if descriptionDriven && spotIDs.contains("driver_seat") {
+            var seats = SceneLayoutRules.vehicleSeats(names: names, activities: actorActions, action: action)
+            if seats.count == 2, seats.allSatisfy({ $0 == nil }),
+               let child = characters.indices.first(where: { (looks[characters[$0].id]?["age"]?.intValue ?? 35) < 13 }),
+               (looks[characters[1 - child].id]?["age"]?.intValue ?? 35) >= 18 {
+                seats[child] = "passenger_seat"
+                seats[1 - child] = "driver_seat"
+            }
+            vehicleSeats = seats
+        }
         if LayoutDecisionTrace.enabled {
             for (name, activity) in zip(names, actorActions) {
                 LayoutDecisionTrace.write("actor \(name) clause: \(activity)")
@@ -1000,6 +1009,7 @@ struct SceneLayout: Sendable {
         let closeFace = descriptionDriven &&
             SceneLayoutRules.shotSize(in: lowered).map { [.close, .extremeClose, .mediumClose].contains($0) } == true &&
             !SceneLayoutRules.matches(#"\b(?:insert|(?:close[- ]up|tight(?: shot)?) (?:on|of) (?:[a-z]+['’]s |(?:the|a|his|her) )?hands?)\b"#, lowered)
+        let closeGroup = closeFace && SceneLayoutRules.closeGroup(in: lowered, names: names)
         let explicitRear = SceneLayoutRules.matches(
             #"\b(?:from (?:directly )?behind|from the rear|seen from behind|backs? to (?:us|the camera))\b"#, lowered
         )
@@ -1091,9 +1101,11 @@ struct SceneLayout: Sendable {
             lighting.preferences[timeCue] = 18
             slots.append(lighting)
         }
+        let subjectOptions = codes + (closeGroup ? ["cast"] : []) + ["set"] + codes.map { $0 + ".hands" } +
+            spotIDs.map { "spot:" + $0 }
         slots += [
             LayoutSlot("camera shot size", sizes.map { Scene3DHelper.sceneShotString(for: $0) }),
-            LayoutSlot("camera subject", codes + ["set"] + codes.map { $0 + ".hands" } + spotIDs.map { "spot:" + $0 }),
+            LayoutSlot("camera subject", subjectOptions),
             LayoutSlot("camera side", sideOptions),
         ]
         if descriptionDriven {
@@ -1107,6 +1119,10 @@ struct SceneLayout: Sendable {
                 for code in codes {
                     subjectSlot.preferences[code] = 16
                     subjectSlot.preferences[code + ".hands"] = -12
+                }
+                if closeGroup {
+                    subjectSlot.preferences["cast"] = 38
+                    subjectSlot.labels["cast"] = "the people named together for the close shot"
                 }
                 for (index, name) in namePatterns.enumerated() where SceneLayoutRules.matches(
                     #"\b(?:close[- ]up|close|tight|head[- ]and[- ]shoulders)\s+(?:shot\s+)?(?:on|of)\s+(?:(?:the|a|an)\s+)?"# + name,
@@ -2051,12 +2067,26 @@ struct SceneLayout: Sendable {
             if !requestedRear && ([.medium, .mediumClose].contains(requestedSize) || closeFace) {
                 camera["prefer_visible_faces"] = .bool(true)
             }
-            let groupClose = cast.count > 1 && SceneLayoutRules.matches(
-                #"\b(?:close(?:[- ]up)?|tight)\s+(?:(?:shot|view)\s+)?(?:on|of|with)\s+(?:(?:the|these)\s+)?(?:both|two|three|several|all)\b|\b(?:frame|show|see)\s+(?:them|both)\s+together\b"#,
-                lowered
-            )
-            if closeFace && [.close, .extremeClose, .mediumClose].contains(requestedSize),
-               let observed, !groupClose, let focus = cast[observed]["id"] {
+            if subject == "cast", [.close, .extremeClose, .mediumClose].contains(requestedSize) {
+                let headPoints = characters.indices.compactMap { index -> SIMD3<Double>? in
+                    guard let root = SceneLayoutBlocking.position(cast[index]["at"], in: spots) else { return nil }
+                    let height: Double = switch decisions[index].posture {
+                    case .standing: 1.53
+                    case .sitting: 1.08
+                    case .kneeling, .crouching: 0.95
+                    case .lying: 0.30
+                    }
+                    let young = (cast[index]["look"]?["age"]?.intValue ?? 35) < 13
+                    return root + SIMD3(0, young ? height * 0.82 : height, 0)
+                }
+                if !headPoints.isEmpty {
+                    let center = headPoints.reduce(.zero, +) / Double(headPoints.count)
+                    camera["look_at"] = .array([center.x, center.y, center.z].map(JSONValue.double))
+                    camera["lens_mm"] = .double(requestedSize == .mediumClose ? 50 : 57)
+                    camera["frame_action"] = .bool(false)
+                }
+            } else if closeFace && [.close, .extremeClose, .mediumClose].contains(requestedSize),
+                      let observed, !closeGroup, let focus = cast[observed]["id"] {
                 let facialFraming = SceneLayoutRules.matches(
                     #"\bhead[- ]and[- ]shoulders\b|\b(?:close(?:[- ]up)?|tight)(?: (?:shot|view))? (?:of|on) (?:[\p{L}'’-]+\s+){0,3}(?:face|head|eyes)\b"#, lowered
                 )

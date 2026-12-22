@@ -376,6 +376,7 @@ enum SceneLayoutRules {
     static let overheadGroup = #"(?:both(?: of (?:them|us))?(?!\s+(?:hands?|arms?)\b)|them|us)\b"#
     static let turnToSee = #"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|see|face)|towards?)\b"#
     static let looksOutWindow = #"\b(?:look\w*|peer\w*|gaz\w*)\s+(?:(?:straight|directly)\s+)?out(?:side)?\s+(?:through\s+)?(?:(?:the|a|an)\s+)?(?:[\p{L}-]+\s+){0,2}windows?\b"#
+    static let leansForward = #"\blean(?:s|ed|ing)?\s+(?:forward\b|in(?=\s*(?:closer\b|toward\b|[.!?;,]|$)))"#
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
@@ -386,6 +387,7 @@ enum SceneLayoutRules {
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
             (#"\b(?:climb\w*|(?:halfway|part[- ]?way)\s+up)\b[^.!?;,]{0,48}\bladders?\b"#, "pose.climb_ladder"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
+            (leansForward, "pose.reach_lean"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (turnToSee,
              seated ? "pose.sit_turn_look" : "pose.look_back_shoulder"),
@@ -624,6 +626,19 @@ enum SceneLayoutRules {
             alternatives.append(String(lower[..<marker.lowerBound]))
         }
         return #"(?<![\p{L}\p{N}])(?:"# + alternatives.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + #")(?![\p{L}\p{N}])"#
+    }
+
+    static func closeGroup(in text: String, names: [String]) -> Bool {
+        guard names.count > 1 else { return false }
+        let framing = #"\b(?:close(?:[- ]up)?|tight)\s+(?:(?:shot|view)\s+)?(?:on|of|with|shows?|frames?)\s+"#
+        if matches(framing + #"(?:(?:the|these)\s+)?(?:both|two|three|several|all)\b"#, text) ||
+            matches(#"\b(?:frame|show|see)\s+(?:them|both)\s+together\b"#, text) { return true }
+        guard names.count == 2 else { return false }
+        let mention = #"(?:(?:the|a|an|his|her|their)\s+)?"#
+        let patterns = names.map { namePattern($0, among: names) + #"(?!['’]s)"# }
+        return patterns.indices.contains { first in
+            matches(framing + mention + patterns[first] + #"\s+and\s+"# + mention + patterns[1 - first], text)
+        }
     }
 
     static func actorActions(_ names: [String], in action: String, sexes: [String?] = [],

@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import PDFKit
@@ -343,14 +344,31 @@ enum Scene3DChecks {
         precondition(CatalogPaths.isInstalled(at: destination))
         guard checkAtomicReplacement else { return }
         try Data("old".utf8).write(to: destination.appendingPathComponent("index.json"))
+        let parent = destination.deletingLastPathComponent()
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard directory >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { _ = close(directory) }
+        let name = destination.lastPathComponent
         let observer = Task.detached {
             var samples = 0
             var misses = 0
-            while !Task.isCancelled {
-                if !FileManager.default.fileExists(atPath: destination.path) { misses += 1 }
-                samples += 1
+            var firstError: Int32?
+            name.withCString { entry in
+                var status = stat()
+                while !Task.isCancelled {
+                    CatalogPaths.withStableDirectory {
+                        if fstatat(directory, entry, &status, AT_SYMLINK_NOFOLLOW) != 0 {
+                            misses += 1
+                            if firstError == nil { firstError = errno }
+                        } else if status.st_mode & mode_t(S_IFMT) != mode_t(S_IFDIR) {
+                            misses += 1
+                            if firstError == nil { firstError = ENOTDIR }
+                        }
+                    }
+                    samples += 1
+                }
             }
-            return (samples, misses)
+            return (samples, misses, firstError)
         }
         do {
             for _ in 0..<16 {
@@ -358,14 +376,15 @@ enum Scene3DChecks {
             }
         } catch {
             observer.cancel()
+            _ = await observer.value
             throw error
         }
         observer.cancel()
-        let (samples, misses) = await observer.value
+        let (samples, misses, firstError) = await observer.value
         let installedIndex = try Data(contentsOf: destination.appendingPathComponent("index.json"))
         let replacementIndex = try Data(contentsOf: sourceDir.appendingPathComponent("index.json"))
         try expect(samples > 0 && misses == 0 && installedIndex == replacementIndex,
-                   "Catalog replacement exposed a missing destination in \(misses) of \(samples) observations")
+                   "Catalog replacement failed in \(misses) of \(samples) observations (first error \(firstError ?? 0))")
         print("PASS: catalog exchange never hid the destination (\(samples) observations)")
 
         let castMarker = destination.appendingPathComponent("cast/legacy.glb")
