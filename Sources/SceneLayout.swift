@@ -894,7 +894,7 @@ struct SceneLayout: Sendable {
                 }
                 if let mark = windowMark, lookingOut[index] {
                     let windowPOV = cue?.size == .pov && cue?.anchor == index && !seated &&
-                        SceneLayoutRules.matches(SceneLayoutRules.looksOutWindow, localAction)
+                        SceneLayoutRules.matches(SceneLayoutRules.looksOutWindow, localAction.lowercased())
                     spotSlot.preferences[mark] = windowPOV ? 22 : 6
                 }
                 for mark in SceneLayoutRules.namedSpots(in: localAction, spots: spots).prefix(2) {
@@ -2100,8 +2100,18 @@ struct SceneLayout: Sendable {
                windows.contains(mark), subject != "spot:" + mark {
                 camera["through_opening"] = .string(mark)
             }
-            if insideWindowPOV != nil, var origin = camera["from"]?.objectValue, origin["position"] != nil {
+            if let window = insideWindowPOV, var origin = camera["from"]?.objectValue,
+               let point = LayoutGeometry.vector(origin["position"]?.arrayValue?.compactMap(\.doubleValue)) {
                 origin["behind"] = cast[anchor]["id"]
+                if cast[anchor]["at"]?["spot"] == .string(window),
+                   let opening = set.openings?.first(where: { $0.id == window }),
+                   let center = LayoutGeometry.vector(opening.position),
+                   let ahead = SceneLayoutBlocking.direction(from: point, to: center) {
+                    // Start just ahead of the observer's face while keeping the near plane inside the room.
+                    let distance = min(0.22, max(0, hypot(center.x - point.x, center.z - point.z) - 0.04))
+                    let eye = point + ahead * distance
+                    origin["position"] = .array([.double(eye.x), .double(eye.y), .double(eye.z)])
+                }
                 camera["from"] = .object(origin)
             }
         }
