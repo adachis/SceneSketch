@@ -430,6 +430,14 @@ enum SceneLayoutChecks {
             try expect(marks?[front.id] != nil && marks?[back.id] == nil,
                        "An edge named after along retains its direction")
         }
+        if let kitchen = catalog.set(for: "set.kitchen"), let corridor = catalog.set(for: "set.hospital_corridor") {
+            let rooms = [kitchen, corridor]
+            let action = "A guest walks into the bright kitchen hallway."
+            let named = SceneLayoutRules.namedRooms(in: action, options: rooms)
+            let scores = SceneLayoutRules.setPreferences(in: action, options: rooms, namedRooms: named)
+            try expect(named.contains(kitchen.id) && scores[kitchen.id, default: 0] > scores[corridor.id, default: 0],
+                       "A room that qualifies a hallway takes precedence over a generic corridor")
+        }
         if let bedroom = catalog.set(for: "set.bedroom_small"),
            let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
             let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)

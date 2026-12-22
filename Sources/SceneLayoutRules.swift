@@ -76,8 +76,13 @@ enum SceneLayoutRules {
             let location = #"(?i)\b(?:from|inside|in|within)\s+"# + determiner + name
             let threshold = #"(?i)\b(?:at|by|beside|around|past|through)\s+"# + determiner + name
                 + #"\s+(?:windows?|doors?|doorways?|entrances?)\b"#
-            return matches(location, action) || matches(threshold, action)
+            return matches(location, action) || matches(threshold, action) || passage(in: action, qualifiedBy: room)
         }.map(\.id)
+    }
+
+    private static func passage(in action: String, qualifiedBy room: String) -> Bool {
+        matches(#"(?i)\b"# + NSRegularExpression.escapedPattern(for: room) + #"(?:['’]s)?\s+(?:hallways?|halls?|corridors?)\b"#,
+                action)
     }
 
     static func setPreferences(in action: String, options: [CatalogSetInfo], namedRooms: [String]) -> [String: Float] {
@@ -109,7 +114,7 @@ enum SceneLayoutRules {
                 #"\b(?:at|in|inside|within|on|along|down|through|from|into|across)\s+(?:(?:the|a|an|his|her|their|my|our|your)\s+)?"#
                     + NSRegularExpression.escapedPattern(for: room) + #"\b"#, text
             )
-            if namedPlace { score += 20 }
+            if namedPlace || set.interior == true && passage(in: text, qualifiedBy: room) { score += 20 }
             let spots = set.spots ?? []
             let setting = vocabulary([set.id, set.name, set.description ?? ""]
                 .joined(separator: " ") + " " + (set.tags ?? []).joined(separator: " "))
