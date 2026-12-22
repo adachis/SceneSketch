@@ -3,8 +3,8 @@
   "catalog3D": {
     "path": "SceneSketchCatalog-v2.zip",
     "url": "https://github.com/adachis/SceneSketch/releases/download/catalog-v2/SceneSketchCatalog-v2.zip",
-    "bytes": 2063484,
-    "sha256": "3fa235cd4f41bcc86dd2162bcf838e9b8031f4eb4237f1620bc6008529e1ffee"
+    "bytes": 2067099,
+    "sha256": "86716f362ac28a5eb2e7da8fd59676007bde5c21e05688b962a1463c3aaeb4ee"
   },
   "catalog3DBase": {
     "path": "SceneSketchCatalog-v1.zip",

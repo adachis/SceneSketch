@@ -111,6 +111,13 @@ export function verifyDescriptionVisibility({
     item.owner === tightSubject && Math.abs(item.center.y - headAim.y) <= headSize * 0.75 &&
       item.center.distanceTo(headAim) > headSize * 0.45).flatMap((item) => item.points) : [];
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const landmarks = !pov && setGroup ? (setSpec.landmarks || []).flatMap((name) => {
+    const node = setGroup.getObjectByName(name);
+    if (!node) return [];
+    const bounds = new THREE.Box3().setFromObject(node);
+    return bounds.isEmpty() ? [] : [{ center: bounds.getCenter(new THREE.Vector3()),
+      size: bounds.getSize(new THREE.Vector3()) }];
+  }) : [];
   const routes = (camSpec.required_route || []).flatMap((id) => {
     const node = setGroup?.getObjectByName(id);
     const route = measureObject(node, id, 'route');
@@ -282,8 +289,18 @@ export function verifyDescriptionVisibility({
       const crowding = showEnvironment ? Math.max(0, Math.abs(ys[0] - ys[1]) - 1.3) : 0;
       return sum + 2 * clipping + 1.35 * crowding;
     }, 0) / Math.max(1, bodyLimits.length);
+    const hasSetting = landmarks.some(({center, size}) => {
+      const projected = center.clone().project(camera);
+      if (projected.z <= -1 || projected.z >= 1) return false;
+      const top = center.clone().addScaledVector(up, size.y * 0.48).project(camera);
+      const span = Math.abs(top.y - projected.y);
+      return Math.abs(projected.x) <= 1.04 && span > 0.035 &&
+        Math.min(projected.y + span, 1) - Math.max(projected.y - span, -1) >= 0.10;
+    });
+    const settingPenalty = landmarks.length && !hasSetting ? close ? 0.16 : 0.44 : 0;
     return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
-      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + heldDetailPenalty, obstructions: new Map(obstructions) };
+      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + heldDetailPenalty + settingPenalty,
+      obstructions: new Map(obstructions) };
   }
 
   function setCamera(position, target, fov) {

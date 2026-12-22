@@ -335,8 +335,11 @@ enum SceneLayoutRules {
     }
 
     static func cameraHeight(in action: String) -> String? {
-        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on|beside|along|to the ground|to the floor|at the curb)|close,\s*low shot|(?:street|ground|floor|curb)[- ]level|from (?:just )?below|from (?:just )?above (?:the )?(?:ground|floor|road)|from (?:the )?floor|looking up at)\b"#, action) { return "low" }
-        if matches(#"\b(?:high[- ]angle|high (?:shot|view|above)|from (?:high )?above|from high (?:at|by|beside)|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
+        let sizedView = #"\s*,?\s*(?:(?:wide|medium(?:[- ]close)?|close(?:[- ]up)?|tight)\s+)?(?:shot|view)\b"#
+        if matches(#"\blow\b"# + sizedView, action) ||
+            matches(#"\b(?:low[- ]angle|low (?:on|beside|along|to the ground|to the floor|at the curb)|(?:street|ground|floor|curb)[- ]level|from (?:just )?below|from (?:just )?above (?:the )?(?:ground|floor|road)|from (?:the )?floor|looking up at)\b"#, action) { return "low" }
+        if matches(#"\bhigh\b"# + sizedView, action) ||
+            matches(#"\b(?:high[- ]angle|high above|from (?:high )?above|from high (?:at|by|beside)|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
         return nil
     }
 
@@ -648,6 +651,7 @@ enum SceneLayoutRules {
                 var owners = [first.index]
                 var end = first.range.upperBound
                 var independent: (index: Int, range: Range<String.Index>)?
+                var connector: String.Index?
                 for next in mainNames.dropFirst() where next.range.lowerBound >= end {
                     let between = String(main[end..<next.range.lowerBound])
                     let article = descriptionDriven ? #"(?:(?:the|a|an|his|her|their)\s+)?"# : #"(?:(?:the|a|an)\s+)?"#
@@ -655,6 +659,13 @@ enum SceneLayoutRules {
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
+                    } else if descriptionDriven, !owners.contains(next.index),
+                              let conjunction = between.range(of: #"\band\s+"# + article + "$", options: .regularExpression),
+                              matches(#"^\s*(?:\([^()]*\)\s*)?(?:[\p{L}-]+(?:s|ed)\b|is|are|was|were|has|had|does|did|go|went|sat|stood|ran|took|gave|put|set|fell|held)\b"#,
+                                      String(main[next.range.upperBound...])) {
+                        independent = next
+                        connector = main.index(end, offsetBy: between.distance(from: between.startIndex, to: conjunction.lowerBound))
+                        break
                     } else if startsSecondaryAction(main[next.range.upperBound...]) {
                         independent = next
                         break
@@ -666,7 +677,7 @@ enum SceneLayoutRules {
                            String(main[..<independent.range.lowerBound])) {
                     endOfAction = independent.range.upperBound
                 } else {
-                    endOfAction = independent?.range.lowerBound ?? main.endIndex
+                    endOfAction = connector ?? independent?.range.lowerBound ?? main.endIndex
                 }
                 let owned = main[..<endOfAction]
                 let otherDetails = mainNames.compactMap { reference -> Range<String.Index>? in

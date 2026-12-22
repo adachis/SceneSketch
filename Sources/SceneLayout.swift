@@ -605,8 +605,9 @@ struct SceneLayout: Sendable {
         let betweenDividers = furniture.filter { feature in
             between.map { LayoutGeometry.mentions(feature.label, in: $0) } == true
         }
+        let inferredDividers = !namedSurfaces.isEmpty ? namedSurfaces : furniture.count == 1 ? furniture : []
         let dividers = !betweenDividers.isEmpty ? betweenDividers
-            : mentionedDividers.isEmpty && impliedDivider ? namedSurfaces : mentionedDividers
+            : mentionedDividers.isEmpty && impliedDivider ? inferredDividers : mentionedDividers
         let dividingSurfaces = dividers.map(\.bounds)
         let sideBySide = characters.count > 1 && SceneLayoutRules.matches(
             #"\b(?:side by side|walk\w* together|run\w* together|stand\w* together)\b"#, lowerAction

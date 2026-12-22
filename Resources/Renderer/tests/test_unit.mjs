@@ -85,6 +85,15 @@ const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js')
 const { removeCastMember } = await import('../editor.js');
 const { SceneSketchRenderer } = await import('../renderer.js');
 
+{
+  for (const hand of ['left', 'right']) {
+    const { cast } = normalizeScene({ cast: [{
+      id: 'caller', upper_pose: 'pose.talk_phone', hold: { [hand]: 'prop.smartphone' },
+    }] });
+    assert.equal(cast[0].upper_pose, 'pose.talk_phone');
+  }
+}
+
 // Generated blocking keeps its marks and resolves first-person and action coverage.
 {
   const { settleCastPositions } = await import('../settle.js');

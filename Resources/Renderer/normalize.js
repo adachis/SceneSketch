@@ -402,7 +402,8 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
     const upperPose = ownProp(rawMember, 'upper_pose');
     if (upperPose === 'pose.look_back_shoulder' ||
         (upperPose === 'pose.carry_box' && member.hold?.both) ||
-        (upperPose === 'pose.talk_phone' && member.hold?.right === 'prop.smartphone') ||
+        (upperPose === 'pose.talk_phone' &&
+          (member.hold?.right === 'prop.smartphone' || member.hold?.left === 'prop.smartphone')) ||
         (upperPose === 'pose.hold_flashlight' && member.hold?.right === 'prop.flashlight') ||
         (['pose.drink_cup', 'pose.eat_bite', 'pose.hold_out_give'].includes(upperPose) && member.hold?.right)) {
       member.upper_pose = upperPose;
