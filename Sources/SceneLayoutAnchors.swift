@@ -8,10 +8,14 @@ struct ScenePlacementCue {
 
     private let phrase: String
     private let relation: Relation
+    private let hasBarStools: Bool
     let onFloor: Bool
 
     static func find(in activity: String, set: CatalogSetInfo) -> Self? {
-        let text = activity.lowercased()
+        let text = activity.lowercased().replacingOccurrences(
+            of: #"^\s*(?:from (?!behind\b)|through )[^,.;!?]{1,85}(?:,|\b(?:we see|frame|see|shows?)\b)\s*"#,
+            with: "", options: .regularExpression
+        )
         let floor = SceneLayoutBlocking.floorRequested(text)
         let pattern = #"(?<!from )\b(on the (?:left|right|front|back) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
@@ -26,7 +30,7 @@ struct ScenePlacementCue {
 
             let target = text[tail].split(separator: " ").prefix(7).joined(separator: " ")
             let boundary = target.range(
-                of: #"\s+(?:as|while|and|but|where|who|with|then|facing|looking|watching|holding|stands?|sits?|walks?)\b"#,
+                of: #"\s+(?:as|while|and|but|where|who|with|then|facing|looking|watching|holding|stands?|sits?|walks?|beside|near|next to|behind|by|at)\b"#,
                 options: .regularExpression
             )
             let noun = boundary.map { String(target[..<$0.lowerBound]) } ?? target
@@ -46,7 +50,8 @@ struct ScenePlacementCue {
                 else if SceneLayoutRules.matches(#"\bback (?:edge|side) of\b"#, noun) { .behind }
                 else { .near }
             }
-            let cue = Self(phrase: noun, relation: relation, onFloor: floor)
+            let hasBarStools = (set.spots ?? []).contains { $0.kind == "seat" && $0.id.hasPrefix("stool_") }
+            let cue = Self(phrase: noun, relation: relation, hasBarStools: hasBarStools, onFloor: floor)
             if (set.spots ?? []).contains(where: cue.matches) ||
                 set.geometry?.features.contains(where: { cue.matches($0.label) }) == true {
                 return cue
@@ -67,7 +72,8 @@ struct ScenePlacementCue {
         }
         if label == "stool" {
             return LayoutGeometry.mentions(label, in: phrase) ||
-                SceneLayoutRules.matches(#"\bbar(?: counter)?$"#, phrase)
+                SceneLayoutRules.matches(#"\bbar[- ]?stools?\b"#, phrase) ||
+                hasBarStools && SceneLayoutRules.matches(#"\b(?:bar(?: counter)?|counter)$"#, phrase)
         }
         return LayoutGeometry.mentions(label, in: phrase)
     }

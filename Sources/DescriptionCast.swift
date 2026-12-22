@@ -164,7 +164,7 @@ enum DescriptionCast {
         let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
         let unseen = #"(?:off[- ]?screen|out of (?:the )?(?:shot|frame|view)|absent|elsewhere)"#
         let followedByObject = SceneLayoutRules.matches(
-            #"^\s+(?:side|seat|window|door|mirror|rail)\b"#, suffix
+            #"^\s+(?:side|seat|chair|bench|stool|window|door|mirror|rail)\b"#, suffix
         ) && !roleKey(String(action[mention])).isEmpty
         if followedByObject { return false }
         return !SceneLayoutRules.matches(

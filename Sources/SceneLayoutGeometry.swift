@@ -185,7 +185,9 @@ struct LayoutGeometry: Equatable, Sendable {
                   }),
                   feature.bounds.distance(to: point) > 0.25 else { return nil }
             let center = feature.bounds.center
-            let offset = [center.x - point.x, 0, center.z - point.z]
+            let yaw = (spot.yaw ?? 0) * .pi / 180
+            let delta = center - point
+            let offset = [delta.x * cos(yaw) - delta.z * sin(yaw), 0, delta.x * sin(yaw) + delta.z * cos(yaw)]
             let placement: JSONValue = .object([
                 "spot": .string(spot.id), "offset": .array(offset.map(JSONValue.double)),
             ])
@@ -232,6 +234,7 @@ struct LayoutGeometry: Equatable, Sendable {
         case "refrigerator": words = "fridge|refrigerator"
         case "chair": words = "chair|chairs"
         case "desk": words = "desk|workstation"
+        case "tv cabinet": words = "(?:tv|television) cabinet|dresser|bureau|chest of drawers"
         case "reception counter": words = "reception (?:counter|desk)|counter"
         case "bar counter": words = #"bar counter|counter|bar(?!\s+(?:table|stool|chair|booth)\b)"#
         case "porch steps": words = "porch|steps|stairs"

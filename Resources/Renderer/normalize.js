@@ -404,7 +404,7 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
         (upperPose === 'pose.carry_box' && member.hold?.both) ||
         (upperPose === 'pose.talk_phone' && member.hold?.right === 'prop.smartphone') ||
         (upperPose === 'pose.hold_flashlight' && member.hold?.right === 'prop.flashlight') ||
-        (upperPose === 'pose.drink_cup' && member.hold?.right)) {
+        (['pose.drink_cup', 'pose.eat_bite', 'pose.hold_out_give'].includes(upperPose) && member.hold?.right)) {
       member.upper_pose = upperPose;
     }
     const rawPinned = ownProp(rawMember, 'pinned');

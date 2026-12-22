@@ -453,12 +453,32 @@ struct SceneLayout: Sendable {
         let names = characters.map(\.name)
         let sexes = characters.map { looks[$0.id]?["sex"]?.stringValue }
         let actorActions = SceneLayoutRules.actorActions(names, in: action, sexes: sexes, descriptionDriven: descriptionDriven)
-        let anchorCues = actorActions.map { descriptionDriven ? ScenePlacementCue.find(in: $0, set: set) : nil }
+        let anchorCues = actorActions.map { local -> ScenePlacementCue? in
+            guard descriptionDriven else { return nil }
+            if let cue = ScenePlacementCue.find(in: local, set: set) { return cue }
+            let pronoun = #"\b(on|in|at|beside|next to|near|behind|in front of)\s+(?:it|that|the same one)\b"#
+            guard let range = local.range(of: pronoun, options: [.caseInsensitive, .regularExpression]) else { return nil }
+            let references = Set((set.geometry?.features ?? []).filter {
+                LayoutGeometry.mentions($0.label, in: action)
+            }.map(\.label))
+            guard references.count == 1, let reference = references.first,
+                  let connector = local[range].range(of: #"\s+(?:it|that|the same one)$"#, options: .regularExpression) else { return nil }
+            let explicit = local.replacingCharacters(in: connector, with: " the " + reference)
+            return ScenePlacementCue.find(in: explicit, set: set)
+        }
         let groupTargets = descriptionDriven ? actorActions.enumerated().map {
             DescriptionBlocking.groupTarget(for: $0.offset, names: names, activity: $0.element)
         } : names.map { _ in [Int]() }
         var roles = descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
             : names.map { _ in DescriptionBlocking.Role() }
+        if descriptionDriven, characters.count == 2, actorActions.allSatisfy({
+            SceneLayoutRules.matches(#"\b(?:hug|hugs|hugging|hugged|embrac(?:e|es|ed|ing))\b"#, $0)
+        }) {
+            for index in roles.indices where roles[index].peer == nil {
+                roles[index].peer = 1 - index
+                roles[index].gesture = "hug"
+            }
+        }
         for index in roles.indices where roles[index].posture == nil && !groupTargets[index].isEmpty {
             let local = actorActions[index].lowercased()
             if !SceneLayoutRules.seatedActivity(in: local) &&
@@ -1369,7 +1389,40 @@ struct SceneLayout: Sendable {
                     return true
                 }
             }
-            joint = SceneLayoutJointStaging.solve(domains, relations: jointRelations) ?? [:]
+            if let assignment = SceneLayoutJointStaging.solve(domains, relations: jointRelations) {
+                joint = assignment
+            } else {
+                // Keep the feasible selected marks when one performer's pose has no free support.
+                // Other poses are considered only after the selected poses cannot coexist.
+                let relaxed = domains.enumerated().map { index, domain -> [SceneLayoutJointStaging.Mark] in
+                    let key = characters[index].id.uuidString.lowercased()
+                    guard !pinnedIDs.contains(key) else { return domain }
+                    let floor = SceneLayoutBlocking.floorRequested(motionActions[index])
+                    let original = decisions[index].pose
+                    let standing = validPoses.first { $0.id == "pose.stand_neutral" }
+                    let genericSeat = validPoses.first { $0.id == (floor ? "pose.sit_floor" : "pose.sit_chair") }
+                    let alternate = (original.layoutPosture == .sitting ? [genericSeat, standing] : [standing])
+                        .compactMap { $0 }.filter { $0.id != original.id }
+                    let additional = alternate.flatMap { pose -> [SceneLayoutJointStaging.Mark] in
+                        let sides = geometry?.sideOptions(for: motionActions[index], pose: pose) ?? []
+                        let preferences = anchorCues[index]?.preferences(
+                            spots: spots, sideMarks: sides.map { $0.mark }, pose: pose
+                        ) ?? [:]
+                        let options = spots.filter { SceneLayoutBlocking.supports(pose, at: $0, floor: floor, in: set) }.map(\.id) +
+                            sides.map { $0.mark.id }
+                        let changesPosture = pose.layoutPosture != original.layoutPosture
+                        return options.flatMap { token in
+                            placementCandidates(token, for: pose).compactMap { at in
+                                candidate(at, token: token, index: index,
+                                          score: Double(preferences[token, default: 0]) - (changesPosture ? 28 : 12),
+                                          poseOverride: pose)
+                            }
+                        }.sorted { $0.score > $1.score }.prefix(12).map { $0 }
+                    }
+                    return domain + additional
+                }
+                joint = SceneLayoutJointStaging.solve(relaxed, relations: jointRelations) ?? [:]
+            }
             if LayoutDecisionTrace.enabled {
                 for (index, domain) in domains.enumerated() {
                     let scores = domain.map { "\($0.token) (\($0.score)) at \($0.point)" }
@@ -1535,7 +1588,12 @@ struct SceneLayout: Sendable {
                     actorActions[index].lowercased()
                 )
             }
-            if descriptionDriven, !explicitPeerGaze,
+            let explicitPlaceGaze = (face.hasPrefix("spot:") || face.hasPrefix("opening:")) &&
+                SceneLayoutRules.matches(
+                    SceneLayoutRules.gazeToward + #"(?:[\p{L}-]+\s+){0,3}(?:windows?|doors?|doorways?|entrances?|exits?)\b"#,
+                    motionActions[index]
+                )
+            if descriptionDriven, !explicitPeerGaze, !explicitPlaceGaze,
                let support = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
                let yaw = SceneLayoutBlocking.seatYaw(at: placement, spot: support, in: set) {
                 if physicalPose.layoutPosture == .lying && ["bed", "seat"].contains(support.kind ?? "") {
@@ -1562,10 +1620,11 @@ struct SceneLayout: Sendable {
                 "layout_lock": .bool(true),
             ]
             if let upperPose = decision.upperPose, pose.id != upperPose {
-                let validTravelGesture = pose.group == "locomotion" && ["pose.talk_phone", "pose.look_back_shoulder"].contains(upperPose)
-                let validSeatedGesture = physicalPose.layoutPosture == .sitting &&
-                    (upperPose == "pose.talk_phone" || upperPose == "pose.drink_cup" && decision.prop?.holdable == "one_hand")
-                if (validTravelGesture || validSeatedGesture) &&
+                let validTravelGesture = pose.group == "locomotion" && upperPose == "pose.look_back_shoulder"
+                let faceGesture = ["pose.talk_phone", "pose.drink_cup", "pose.eat_bite"].contains(upperPose) &&
+                    physicalPose.layoutPosture != .lying && decision.prop?.holdable == "one_hand"
+                let displayGesture = upperPose == "pose.hold_out_give" && decision.prop?.holdable == "one_hand"
+                if (validTravelGesture || faceGesture || displayGesture) &&
                     (upperPose != "pose.talk_phone" || decision.prop?.id == "prop.smartphone") {
                     member["upper_pose"] = .string(upperPose)
                 }
@@ -1587,7 +1646,10 @@ struct SceneLayout: Sendable {
                     let explicitLeft = descriptionDriven && SceneLayoutRules.matches(
                         #"\b(?:in|with) (?:his |her |their |the )?left hand\b"#, motionActions[index]
                     )
-                    let hand = prop.holdable == "two_hands" ? "both" : explicitLeft ? "left" : "right"
+                    let explicitBoth = descriptionDriven && decision.upperPose == nil && SceneLayoutRules.matches(
+                        #"\b(?:in|with) (?:his |her |their |the )?(?:both|two) hands\b"#, motionActions[index]
+                    )
+                    let hand = prop.holdable == "two_hands" || explicitBoth ? "both" : explicitLeft ? "left" : "right"
                     member["hold"] = .object([hand: .string(prop.id)])
                     if descriptionDriven && hand == "right" && prop.id == "prop.flashlight",
                        [.sitting, .kneeling, .crouching].contains(pose.layoutPosture),
@@ -1867,7 +1929,12 @@ struct SceneLayout: Sendable {
             let actorPoints = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
             let namedNodes = geometry?.requiredFurniture(in: lowered, near: actorPoints) ?? []
             camera["required_furniture"] = .array(namedNodes.map(JSONValue.string))
-            camera["required_props"] = .array(namedProps.filter { !setProps.contains($0) }.map(JSONValue.string))
+            let faceProps = cast.compactMap { member -> String? in
+                let gesture = member["upper_pose"]?.stringValue ?? member["pose"]?.stringValue
+                guard let gesture, ["pose.talk_phone", "pose.drink_cup", "pose.eat_bite"].contains(gesture) else { return nil }
+                return member["hold"]?["right"]?.stringValue
+            }
+            camera["required_props"] = .array(Set(namedProps + faceProps).subtracting(setProps).sorted().map(JSONValue.string))
             if let routes = geometry?.routeNodes, !routes.isEmpty,
                SceneLayoutRules.matches(#"\b(?:the|a|along|down|on)\s+(?:[\p{L}-]+\s+){0,4}?(?:paths?|trails?)\b"#, lowered) {
                 camera["required_route"] = .array(routes.map(JSONValue.string))

@@ -369,21 +369,33 @@ enum SceneLayoutRules {
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
+            (#"\b(?:hugs?|hugging|hugged|embrac(?:e|es|ing|ed)|to hug)\b"#, "pose.hug"),
         ]
         let exact = actions.compactMap { pattern, pose in
             matches(pattern, text) && !(pose == "pose.talk_phone" && (seated || insideVehicle)) ? pose : nil
         }
         let phone = phoneAtEar(in: text) && !seated && !insideVehicle ? ["pose.talk_phone"] : []
         let drink = drinking(in: text) && !seated && !insideVehicle ? ["pose.drink_cup"] : []
-        return exact + phone + drink + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+        let food = eating(in: text) && !seated && !insideVehicle ? ["pose.eat_bite"] : []
+        let showing = showingHeldObject(in: text) && !seated && !insideVehicle ? ["pose.hold_out_give"] : []
+        return exact + phone + drink + food + showing + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
     static func phoneAtEar(in text: String) -> Bool {
-        matches(#"\b(?:phone\b[^.!?]{0,32}\bear|(?:talk\w* on|answer\w*|listen\w* (?:on|to))[^.!?]{0,28}\bphone|on the phone)\b"#, text)
+        matches(#"\b(?:phone\b[^.!?]{0,34}\b(?:ear|cheek|face)|(?:talk\w* on|answer\w*|listen\w* (?:on|to)|murmur\w* into|speak\w* into)[^.!?]{0,28}\bphone|on the phone|(?:takes?|taking|answers?|answering) a (?:phone )?call)\b"#, text)
     }
 
     static func drinking(in text: String) -> Bool {
-        matches(#"\b(?:drinks|drinking|drank|sips?|sipping|sipped)\b"#, text)
+        matches(#"\b(?:drinks?|drinking|drank|sips?|sipping|sipped)\b"#, text)
+            || matches(#"\b(?:bottle|cup|mug|glass|flask|can of [\p{L}-]+)\b[^.!?]{0,32}\b(?:mouth|lips|face|cheek)\b"#, text)
+    }
+
+    static func eating(in text: String) -> Bool {
+        matches(#"\b(?:eats?|ate|eating|biting into|bites? into|takes? a bite|taking a bite)\b"#, text)
+    }
+
+    static func showingHeldObject(in text: String) -> Bool {
+        matches(#"\b(?:holds?|holding|held|lifts?|lifting|lifted) up\b|\b(?:raises?|raising|raised)\s+[^.!?;]{1,40}\b(?:to show|for .+ to see)\b"#, text)
     }
 
     struct PropMention {
@@ -402,6 +414,7 @@ enum SceneLayoutRules {
             (#"cups? of (?:tea|coffee)"#, "prop.cup_tea"),
             (#"cups?"#, "prop.cup"),
             (#"mugs?(?: of (?:ale|beer|mead))?|tankards?"#, "prop.mug_full"),
+            (#"bowls?(?: of soup)?"#, "prop.bowl_soup"),
             (#"silver coins?|coins?"#, "prop.coin_stack_small"),
             (#"pairs? of binoculars|field glasses|binoculars"#, "prop.binoculars"),
             (#"suitcases?|valises?|briefcases?"#, "prop.suitcase"),
@@ -551,7 +564,7 @@ enum SceneLayoutRules {
                 return true
             }
             return descriptionDriven && matches(
-                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*|approach\w*|head(?:s|ing|ed)|enter\w*)\b"#,
+                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s|visitor|office|desk)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*|approach\w*|head(?:s|ing|ed)|enter\w*|(?:at|by|near|beside|next to)\s+(?:[\p{L}-]+\s+){0,4}?(?:window|doorway|desk|counter|sofa|stool|bench|fence|steps|sidewalk))\b"#,
                 String(tail)
             )
         }
@@ -618,7 +631,8 @@ enum SceneLayoutRules {
                 var independent: (index: Int, range: Range<String.Index>)?
                 for next in mainNames.dropFirst() where next.range.lowerBound >= end {
                     let between = String(main[end..<next.range.lowerBound])
-                    if matches(#"^\s*(?:\([^()]*\)\s*)?(?:,\s*(?:and\s+)?|and\s+)(?:the\s+|a\s+|an\s+)?$"#, between),
+                    let article = descriptionDriven ? #"(?:(?:the|a|an|his|her|their)\s+)?"# : #"(?:(?:the|a|an)\s+)?"#
+                    if matches(#"^\s*(?:\([^()]*\)\s*)?(?:,\s*(?:and\s+)?|and\s+)"# + article + "$", between),
                        !owners.contains(next.index) {
                         owners.append(next.index)
                         end = next.range.upperBound
@@ -629,7 +643,7 @@ enum SceneLayoutRules {
                 }
                 let endOfAction: String.Index
                 if let independent, descriptionDriven,
-                   matches(#"\b(?:beside|next to|near|across from|opposite|behind|in front of|facing|looking at)\s+(?:the |a |an |his |her |their )?(?:seated |standing )?$"#,
+                   matches(#"\b(?:beside|next to|near|across from|opposite|behind|in front of|facing|looking at|watch\w*|turn\w* (?:to|toward))\s+(?:the |a |an |his |her |their )?(?:seated |standing )?$"#,
                            String(main[..<independent.range.lowerBound])) {
                     endOfAction = independent.range.upperBound
                 } else {

@@ -247,13 +247,15 @@ export async function poseForMember(store, entry, member, setGroup, verifyVisibi
     if (wheel) base = { ...base, steeringWheel: wheel };
   }
   const phoneGesture = member.upper_pose === 'pose.talk_phone' &&
-    (base.contact?.hips === 'seat' || entry.group === 'locomotion');
-  const drinkGesture = member.upper_pose === 'pose.drink_cup' && base.contact?.hips === 'seat';
+    (base.contact?.hips === 'seat' || entry.group === 'locomotion' || member.hold?.right === 'prop.smartphone');
+  const faceGesture = (member.upper_pose === 'pose.drink_cup' && base.contact?.hips === 'seat') ||
+    (['pose.drink_cup', 'pose.eat_bite'].includes(member.upper_pose) && member.hold?.right);
+  const displayGesture = member.upper_pose === 'pose.hold_out_give' && member.hold?.right;
   const lightGesture = member.upper_pose === 'pose.hold_flashlight' && member.hold?.right === 'prop.flashlight' &&
     (base.contact?.hips === 'seat' || /^pose\.(?:kneel|crouch|sit_floor)/.test(entry.id));
   const shoulderGesture = member.upper_pose === 'pose.look_back_shoulder' && entry.group === 'locomotion';
   const carryGesture = member.upper_pose === 'pose.carry_box' && entry.group === 'locomotion' && member.hold?.both;
-  if (!phoneGesture && !drinkGesture && !lightGesture && !shoulderGesture && !carryGesture) return base;
+  if (!phoneGesture && !faceGesture && !displayGesture && !lightGesture && !shoulderGesture && !carryGesture) return base;
   const gestureEntry = store.posesById.get(member.upper_pose);
   if (!gestureEntry) return base;
   const gesture = await store.getPoseData(gestureEntry);
@@ -477,8 +479,8 @@ export function applyPose(
     const head = wp('head');
     if (hand && bones.has('head')) {
       const reach = Math.max(0.67, Math.min(1.12, armLen / 0.50));
-      const palm = head.clone().addScaledVector(worldLeft, -0.106 * reach)
-        .addScaledVector(WORLD_UP, 0.02 * reach).addScaledVector(worldFwd, 0.018);
+      const palm = head.clone().addScaledVector(worldLeft, -0.13 * reach)
+        .addScaledVector(WORLD_UP, 0.035 * reach).addScaledVector(worldFwd, 0.038);
       const handOrientation = wq('hand_r');
       const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
       const pole = worldLeft.clone().multiplyScalar(-0.52).addScaledVector(WORLD_UP, -0.8)
@@ -488,7 +490,8 @@ export function applyPose(
     }
   }
 
-  if (poseDef?.upper_pose === 'pose.drink_cup' && bones.has('head') && bones.has('hand_r')) {
+  if (['pose.drink_cup', 'pose.eat_bite'].includes(poseDef?.upper_pose || poseId) &&
+      bones.has('head') && bones.has('hand_r')) {
     const palm = wp('head').addScaledVector(worldFwd, 0.13)
       .addScaledVector(worldLeft, -0.055).addScaledVector(WORLD_UP, -0.095);
     const handOrientation = wq('hand_r');
