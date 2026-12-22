@@ -416,6 +416,15 @@ enum SceneLayoutChecks {
                    "Speaking into a phone suggests bringing it beside the face")
         try expect(SceneLayoutRules.actionPoses(in: "she climbs halfway up the ladder", insideVehicle: false)
             .contains("pose.climb_ladder"), "Ladder climbing makes the catalog's supported pose available")
+        try expect(SceneLayoutRules.actionPoses(in: "he reaches down and lifts a heavy carton", insideVehicle: false).first == "pose.lift_two_hands",
+                   "The supported lift takes precedence over the preparatory reach")
+        try expect(SceneLayoutRules.actionPoses(in: "she pulls hard on the rope", insideVehicle: false).contains("pose.pull_back") &&
+                   !SceneLayoutRules.actionPoses(in: "she pulls up to the curb", insideVehicle: true).contains("pose.pull_back"),
+                   "An explicit tug offers a physical pose while a vehicle stopping does not")
+        let opposing = SceneLayoutRules.actorActions(["Ari", "Mara"], in: "Ari waits, but Mara quietly reaches for the handle.",
+                                                      descriptionDriven: true)
+        try expect(!opposing[0].contains("reaches") && opposing[1].contains("reaches"),
+                   "A contrasting clause assigns the second action to its subject")
         try expect(SceneLayoutRules.actionPoses(in: "she holds a tarp over them", insideVehicle: false)
             .contains("pose.hold_overhead") &&
             !SceneLayoutRules.actionPoses(in: "she holds a tarp over both hands", insideVehicle: false)

@@ -388,9 +388,9 @@ enum SceneLayoutRules {
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (turnToSee,
              seated ? "pose.sit_turn_look" : "pose.look_back_shoulder"),
+            (#"\b(?:lift\w*|hoist\w*|rais\w*)\b[^.!?;,]{0,40}\b(?:heavy|with (?:both|two) hands)\b"#, "pose.lift_two_hands"),
             (#"\breach(?:es|ed|ing)?\s+(?:over|across|past)\b"#, "pose.reach_lean"),
             (#"\breach(?:es|ed|ing)?\s+(?:out|forward|into|for|to|toward|back|down)\b"#, "pose.reach_forward"),
-            (#"\b(?:lift\w*|hoist\w*|rais\w*)\b[^.!?;,]{0,40}\b(?:heavy|with (?:both|two) hands)\b"#, "pose.lift_two_hands"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
             (#"\b(?:hugs?|hugging|hugged|embrac(?:e|es|ing|ed)|to hug)\b"#, "pose.hug"),
         ]
@@ -403,7 +403,11 @@ enum SceneLayoutRules {
         let showing = showingHeldObject(in: text) && !seated && !insideVehicle ? ["pose.hold_out_give"] : []
         let overhead = !seated && !insideVehicle && matches(liftingAbove + "(?:" + overheadGroup
             + #"|(?:his|her|their|the)\s+heads?\b)"#, text) ? ["pose.hold_overhead"] : []
-        return exact + phone + drink + food + showing + overhead + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+        let pull = !seated && !insideVehicle && matches(
+            #"\b(?:yank\w*|tug(?:s|ged|ging)?|haul\w*|drag(?:s|ged|ging))\s+(?:the|a|an|his|her|their|him|them)\b|\bpull\w*\s+(?:(?:hard\s+)?on\s+(?:the|a|an|his|her|their)\s+(?:[^.!?;,]{0,28}\s+)?(?:ropes?|chains?|cords?|cables?|handles?)\b|[^.!?;,]{2,50}\s+towards?\s+(?:him|her|them|himself|herself|themselves)\b)"#,
+            text
+        ) ? ["pose.pull_back"] : []
+        return exact + pull + phone + drink + food + showing + overhead + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
     static func catalogActions(_ poses: [CatalogPoseInfo], in activity: String) -> [String: Int] {
@@ -632,7 +636,8 @@ enum SceneLayoutRules {
         let mentionPatterns = patterns.map { try? NSRegularExpression(pattern: $0 + #"(?!['’]s)"#) }
         var actions = names.map { _ in [String]() }
         var active: [Int] = []
-        let breaks = #"\b(?:while|whereas|then|as)\b|[;!?]|(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)\.|\n"#
+        let contrast = descriptionDriven ? #"|(?<!\ball )(?<!\bnothing )(?<!\banything )(?<!\bnone )\bbut\b"# : ""
+        let breaks = #"\b(?:while|whereas|then|as)\b|[;!?]|(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)\.|\n"# + contrast
         let separator = "\u{1f}"
         let clauses = text.replacingOccurrences(of: breaks, with: separator, options: .regularExpression)
             .components(separatedBy: separator)
