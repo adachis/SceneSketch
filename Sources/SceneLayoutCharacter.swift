@@ -237,6 +237,8 @@ extension SceneLayout {
                 "crouching": "squatting low on feet",
             ]
             let localProps = SceneLayoutRules.propCandidates(in: localAction, catalog: props).map(\.id)
+            let workingProp = descriptionDriven ? SceneLayoutRules.workingProp(in: activity, named: localProps, catalog: props) : nil
+            let pageTurn = descriptionDriven && SceneLayoutRules.pageTurn(in: activity)
             let faceProp: CatalogPropInfo? = if phoneAtEar {
                 props.first { $0.id == "prop.smartphone" && $0.isHoldable }
             } else if drinking || eating {
@@ -246,7 +248,7 @@ extension SceneLayout {
             } else { nil }
             faceProps.append(faceProp)
             var seenProps = Set<String>()
-            let namedProps = [faceProp?.id].compactMap { $0 } + Array(localProps.reversed()) + mentions.map(\.id)
+            let namedProps = [faceProp?.id, workingProp?.id].compactMap { $0 } + Array(localProps.reversed()) + mentions.map(\.id)
             let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
@@ -261,6 +263,7 @@ extension SceneLayout {
                 }
                 for instrument in instruments { held.preferences[instrument] = 6 }
                 if let faceProp { held.preferences[faceProp.id, default: 0] += 21 }
+                if let workingProp { held.preferences[workingProp.id, default: 0] += 22 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,
                     activity
@@ -311,6 +314,14 @@ extension SceneLayout {
                     let specificity = catalogActions[id, default: 0]
                     posePreferences[id] = specificity >= 2 ? min(23, 12 + Float(specificity) * 3) : 7
                 }
+                let workingPose: String? = if pageTurn {
+                    stance == .sitting ? "pose.sit_read" : "pose.stand_read"
+                } else if workingProp?.id == "prop.pencil_a_long" {
+                    stance == .sitting ? "pose.sit_write" : "pose.stand_write"
+                } else if workingProp?.id == "prop.cloth" { "pose.wipe_surface" }
+                else { nil }
+                let compatibleWork = workingPose.flatMap { valid.contains($0) ? $0 : nil }
+                if let compatibleWork { posePreferences[compatibleWork, default: 0] += 18 }
                 if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
                 if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
                 for id in instrumentPoses { posePreferences[id, default: 0] += 8 }
@@ -354,7 +365,7 @@ extension SceneLayout {
                 }
                 if descriptionDriven, let match = ranked.first { posePreferences[match, default: 0] += 1 }
                 let tail = descriptionDriven ? compatible.map(\.id) : compatible.prefix(4).map(\.id)
-                let options = (exact + matched + instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
+                let options = ([compatibleWork].compactMap { $0 } + exact + matched + instrumentPoses + restPose + (descriptionDriven ? ranked : []) + [fallback.id]
                                + [earlier].compactMap { $0 } + ranked + usual + tail)
                     .filter { valid.contains($0) && seen.insert($0).inserted }
                 if seatedPhone { posePreferences[phoneGesture] = passenger ? 48 : 28 }

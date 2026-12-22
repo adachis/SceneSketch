@@ -418,6 +418,26 @@ enum SceneLayoutRules {
         matches(#"\b(?:holds?|holding|held|lifts?|lifting|lifted) up\b|\b(?:raises?|raising|raised)\s+[^.!?;]{1,40}\b(?:to show|for .+ to see)\b"#, text)
     }
 
+    static func pageTurn(in text: String) -> Bool {
+        matches(#"\b(?:turn\w*|flip\w*)\s+(?:(?:a|the|another|one|two|several|its)\s+)?pages?\b"#, text)
+    }
+
+    static func workingProp(in activity: String, named: [String], catalog: [CatalogPropInfo]) -> CatalogPropInfo? {
+        let actions: [(String, String)] = [
+            (#"\b(?:chops?|chopping|chopped|slic(?:e|es|ing|ed))\s+(?:(?:a|an|the|some|his|her|their)\s+)?(?:[^\s,.!?;]+\s+){0,2}(?:onions?|tomatoes?|vegetables?|peppers?|apples?|carrots?|bread|meat|fruit)\b"#, "prop.cooking_knife_chopping"),
+            (#"\b(?:wip(?:e|es|ing|ed)|dr(?:y|ies|ying|ied))\s+(?:[^\s,.!?;]+\s+){0,5}(?:counters?|tables?|chairs?|dishes|plates?|glasses|surfaces?|hands?)\b"#, "prop.cloth"),
+            (#"\b(?:writ(?:e|es|ing)|wrote|sign\w*)\s+(?:[^\s,.!?;]+\s+){0,4}(?:forms?|sheets?|papers?|notes?|pages?|letters?|checks?|clipboards?)\b"#, "prop.pencil_a_long"),
+        ]
+        // An action can imply a tool even when the text only names its workpiece.
+        let inferred = pageTurn(in: activity) ? "prop.journal_open"
+            : actions.first { matches($0.0, activity) }?.1
+        guard let inferred, !matches(#"\b(?:with|using)\s+(?:a|an|the|his|her|their)\b"#, activity) else { return nil }
+        if named.contains(where: { ["prop.knife", "prop.cooking_knife_chopping", "prop.cloth", "prop.pencil_a_long"].contains($0) }) {
+            return nil
+        }
+        return catalog.first { $0.id == inferred && $0.isHoldable }
+    }
+
     struct PropMention {
         let id: String
     }
