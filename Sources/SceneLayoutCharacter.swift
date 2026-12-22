@@ -348,6 +348,7 @@ extension SceneLayout {
                 if let compatibleWork { posePreferences[compatibleWork, default: 0] += 18 }
                 if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
                 if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
+                if exact.contains("pose.climb_ladder") { posePreferences["pose.climb_ladder", default: 0] += 16 }
                 if activity.isEmpty, stance == .standing, actorActions.contains(where: {
                     SceneLayoutRules.matches(SceneLayoutRules.turnToSee, $0.lowercased())
                 }) { posePreferences["pose.stand_neutral", default: 0] += 10 }
