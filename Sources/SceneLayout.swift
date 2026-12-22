@@ -1660,10 +1660,12 @@ struct SceneLayout: Sendable {
                     facing = ["toward": .string("camera")]
                 }
             }
-            if descriptionDriven, openingYaw == nil, !through,
+            if descriptionDriven,
                let mark = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
-               mark.layoutFeature != nil, face == "spot:" + mark.id,
-               let yaw = mark.yaw, placement["offset"] == nil {
+               let yaw = mark.yaw,
+               physicalPose.id == "pose.climb_ladder" ||
+               (openingYaw == nil && !through && mark.layoutFeature != nil &&
+                face == "spot:" + mark.id && placement["offset"] == nil) {
                 facing = ["yaw": .double(yaw)]
             }
             if face.hasPrefix("along:") {
