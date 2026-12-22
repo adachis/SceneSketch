@@ -210,18 +210,22 @@ enum SceneLayoutJointStaging {
     static func corridorPreference(for spot: CatalogSpotInfo, action: String, in set: CatalogSetInfo,
                                    viewOrigin: SIMD3<Double>? = nil) -> Double {
         let axis = #"(?:(?:the|a|an)\s+)?(?:[\p{L}-]+\s+){0,2}?(?:hallway|corridor|hall|path|trail|road|sidewalk|street)\b"#
-        let distant = SceneLayoutRules.matches(#"\b(?:down|(?:at\s+)?(?:the\s+)?(?:far|other|opposite) end(?:\s+of)?)\s+"# + axis, action)
+        let farDoor = SceneLayoutRules.matches(#"\b(?:far|farther|furthest|farthest)\s+(?:[\p{L}-]+\s+){0,2}?(?:door|doorway|threshold)\b"#, action)
+        let distant = farDoor || SceneLayoutRules.matches(#"\b(?:down|(?:at\s+)?(?:the\s+)?(?:far|other|opposite) end(?:\s+of)?)\s+"# + axis, action)
         let foreground = SceneLayoutRules.matches(#"\b(?:in|at) (?:the )?foreground\b"#, action)
         guard distant || foreground, let point = LayoutGeometry.vector(spot.position) else { return 0 }
         let entries = (set.spots ?? []).filter { $0.kind == "door" || $0.kind == "doorway" || $0.id.hasSuffix("_start") }
         let entry = entries.first { $0.id.hasSuffix("_start") || $0.id.contains("entrance") }
         let far = (set.spots ?? []).first { $0.id.hasSuffix("_far") }
-        let routeOrigin = LayoutGeometry.vector(far?.position).map { -$0 }
-        guard let origin = viewOrigin ?? LayoutGeometry.vector(entry?.position) ?? routeOrigin ??
+        let farPoint = LayoutGeometry.vector(far?.position)
+        guard let origin = viewOrigin ?? LayoutGeometry.vector(entry?.position) ?? farPoint.map({ -$0 }) ??
                 LayoutGeometry.vector(entries.first?.position) else { return 0 }
         let distance = hypot(point.x - origin.x, point.z - origin.z)
         let onRoute = spot.kind == "path" || spot.id.contains("hall") || spot.id.contains("sidewalk") || spot.id.contains("corridor")
         if foreground { return max(-8, 15 - distance * 5) }
-        return min(13, distance * 2.5) + (onRoute ? 6 : 0)
+        let doorRequested = farDoor || SceneLayoutRules.matches(#"\b(?:door|doorway|threshold)\b"#, action)
+        let isDoor = spot.kind == "door" || spot.kind == "doorway"
+        let nearFarEnd = farPoint.map { hypot(point.x - $0.x, point.z - $0.z) < 1.75 } ?? false
+        return min(13, distance * 2.5) + (onRoute ? 6 : 0) + (doorRequested && isDoor && nearFarEnd ? 14 : 0)
     }
 }
