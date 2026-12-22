@@ -260,7 +260,9 @@ extension SceneLayout {
             faceProps.append(faceProp)
             var seenProps = Set<String>()
             let retrieved = descriptionDriven ? SceneLayoutRules.retrievedProp(in: activity, catalog: props) : nil
-            let namedProps = [faceProp?.id, workingProp?.id, retrieved].compactMap { $0 } + Array(localProps.reversed()) + mentions.map(\.id)
+            let directlyHeld = descriptionDriven && localProps.count > 1 ? SceneLayoutRules.directlyHeldProp(in: localAction, catalog: props) : nil
+            let namedProps = [faceProp?.id, workingProp?.id, retrieved, directlyHeld].compactMap { $0 } +
+                Array(localProps.reversed()) + mentions.map(\.id)
             let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
@@ -278,6 +280,7 @@ extension SceneLayout {
                 if let faceProp { held.preferences[faceProp.id, default: 0] += 21 }
                 if let workingProp { held.preferences[workingProp.id, default: 0] += 22 }
                 if let retrieved { held.preferences[retrieved, default: 0] += 16 }
+                if let directlyHeld { held.preferences[directlyHeld, default: 0] += 15 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,
                     activity

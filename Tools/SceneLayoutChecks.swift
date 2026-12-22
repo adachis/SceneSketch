@@ -438,6 +438,9 @@ enum SceneLayoutChecks {
             known: [], group: UUID())
         try expect(overlapping.count == 2 && overlapping[0].description.contains("47 years old") && overlapping[1].name == "Dev",
                    "Overlapping names and unfinished age annotations identify one performer each")
+        let suffixed = DescriptionCast.characters(in: "Lou Ford Jr. (19) sits down.", detected: [], known: [], group: UUID())
+        try expect(suffixed.count == 1 && suffixed[0].description.contains("19 years old"),
+                   "A period at the end of a name preserves the adjacent age annotation")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())
@@ -459,6 +462,9 @@ enum SceneLayoutChecks {
             .first == "pose.reach_lean", "An extended reach offers a matching posture")
         try expect(SceneLayoutRules.retrievedProp(in: "she takes out a phone from her backpack", catalog: catalog.props) == "prop.smartphone",
                    "The retrieved object is distinguished from its container")
+        try expect(SceneLayoutRules.directlyHeldProp(in: "she holds a cup beside an open book", catalog: catalog.props) == "prop.cup"
+                   && SceneLayoutRules.directlyHeldProp(in: "she does not hold a cup", catalog: catalog.props) == nil,
+                   "An explicitly held object is distinct from a nearby object or a negated action")
         let companions = ["Cora", "Drew"]
         try expect(DescriptionCast.sentenceSubjects(in: "At the entrance, Cora takes Drew's hand.") == ["Cora"],
                    "A location preamble leaves the named performer as the subject")

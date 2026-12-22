@@ -115,7 +115,7 @@ enum DescriptionCast {
     }
 
     private static func annotatedMentions(in action: String) -> [DescriptionPerson] {
-        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\s*\(\s*\d{1,2}(?:\s+years? old)?\s*(?=[,)])"#
+        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\.?\s*\(\s*\d{1,2}(?:\s+years? old)?\s*(?=[,)])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         return regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match in
             guard let name = Range(match.range(at: 1), in: action), isVisible(name, in: action) else { return nil }
@@ -341,7 +341,7 @@ enum DescriptionCast {
                   seen.insert(key).inserted else { continue }
 
             let afterMention = action[mentionRange.upperBound...]
-            let parenthetical = afterMention.range(of: #"^\s*\([^)]{1,100}\)"#, options: .regularExpression)
+            let parenthetical = afterMention.range(of: #"^\.?\s*\([^)]{1,100}\)"#, options: .regularExpression)
                 .map { String(afterMention[$0]) } ?? ""
             let explicitLook = mention + " " + parenthetical
             let inferredLook = String((person.appearance ?? "").prefix(200))

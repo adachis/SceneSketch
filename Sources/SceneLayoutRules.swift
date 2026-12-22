@@ -438,6 +438,17 @@ enum SceneLayoutRules {
         return propCandidates(in: object, catalog: catalog).first?.id
     }
 
+    static func directlyHeldProp(in text: String, catalog: [CatalogPropInfo]) -> String? {
+        let cue = #"\b(?:holds?|holding|held|carr(?:y|ies|ied|ying)|clutch\w*|grip\w*)\s+(?:up\s+)?(?=(?:the|a|an|his|her|their|some)\b)"#
+        guard let range = text.range(of: cue, options: [.regularExpression, .backwards]),
+              !matches(#"\b(?:not|never|\w+['’]t)\s*$"#, String(text[..<range.lowerBound].suffix(32))) else { return nil }
+        let phrase = String(text[range.upperBound...].prefix(105).prefix { !".!?;,".contains($0) })
+        let boundary = phrase.range(of: #"\s+\b(?:and|along|as|at|beside|behind|before|from|in|near|on|over|through|towards?|while|with)\b"#,
+                                    options: .regularExpression)
+        let directObject = boundary.map { String(phrase[..<$0.lowerBound]) } ?? phrase
+        return propCandidates(in: directObject, catalog: catalog).first?.id
+    }
+
     static func pageTurn(in text: String) -> Bool {
         matches(#"\b(?:turn\w*|flip\w*)\s+(?:(?:a|the|another|one|two|several|its)\s+)?pages?\b"#, text)
     }
