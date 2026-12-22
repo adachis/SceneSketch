@@ -134,7 +134,7 @@ export function verifyDescriptionVisibility({
   if (headAim) headAim.y += 0.035;
   const closeFramingPoints = headAim ? [
     faceShot.clone().addScaledVector(up, headSize * 0.32),
-    faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.68),
+    tightSubject.chestWorld || faceShot,
     ...measuredProps.filter((item) => item.owner === tightSubject &&
       (camSpec.frame_action || Math.abs(item.center.y - headAim.y) <= headSize * 0.75)).flatMap((item) => item.points),
   ] : [];

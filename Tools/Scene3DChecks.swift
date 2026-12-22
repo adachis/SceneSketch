@@ -1480,7 +1480,7 @@ enum Scene3DChecks {
                 }
             }
         }
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitFor("model job to begin") { await fluxGate.entered }
         precondition(!host.hasLiveWebGLResources, "Editor host must release WebGL before FLUX model loads")
         let previewDuringFlux = Task {
             _ = try await service1.render3DPreview(scene3D: scene)
