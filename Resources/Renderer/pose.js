@@ -646,6 +646,21 @@ export function getPalmWorldPos(bones, side) {
   return p;
 }
 
+const handContactRotations = new WeakMap();
+
+export function clearHandContacts(cast) {
+  const restored = new Set();
+  for (const entry of cast) {
+    const rotations = handContactRotations.get(entry.charRoot);
+    if (!rotations) continue;
+    for (const [bone, rotation] of rotations) bone.quaternion.copy(rotation);
+    entry.charRoot.updateWorldMatrix(true, true);
+    handContactRotations.delete(entry.charRoot);
+    restored.add(entry);
+  }
+  return restored;
+}
+
 export function poseHandContacts(cast, castById) {
   const changed = new Set();
   function hands(entry) {
@@ -658,7 +673,7 @@ export function poseHandContacts(cast, castById) {
       const shoulder = upper.getWorldPosition(new THREE.Vector3());
       const elbow = lower.getWorldPosition(new THREE.Vector3());
       const hand = wrist.getWorldPosition(new THREE.Vector3());
-      return [{ entry, side, shoulder, wrist, length: shoulder.distanceTo(elbow) + elbow.distanceTo(hand) }];
+      return [{ entry, side, shoulder, upper, lower, wrist, length: shoulder.distanceTo(elbow) + elbow.distanceTo(hand) }];
     });
   }
 
@@ -684,7 +699,8 @@ export function poseHandContacts(cast, castById) {
     }
     if (!pair) continue;
     for (const hand of [pair.a, pair.b]) {
-      const { entry: actor, side, shoulder, wrist } = hand;
+      const { entry: actor, side, shoulder, upper, lower, wrist } = hand;
+      handContactRotations.set(actor.charRoot, [[upper, upper.quaternion.clone()], [lower, lower.quaternion.clone()]]);
       const destination = pair.target.clone().lerp(shoulder, 0.025);
       const down = new THREE.Vector3(0, -1, 0);
       for (let attempt = 0; attempt < 2; attempt++) {

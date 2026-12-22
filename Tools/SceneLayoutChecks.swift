@@ -414,6 +414,8 @@ enum SceneLayoutChecks {
                    "Reading in bed suggests sitting unless the description supplies a different posture")
         try expect(SceneLayoutRules.phoneAtEar(in: "he talks into his phone"),
                    "Speaking into a phone suggests bringing it beside the face")
+        try expect(SceneLayoutRules.actionPoses(in: "she climbs halfway up the ladder", insideVehicle: false)
+            .contains("pose.climb_ladder"), "Ladder climbing makes the catalog's supported pose available")
         try expect(SceneLayoutRules.propCandidates(in: "She carries the chart to the staff desk.", catalog: catalog.props)
             .map(\.id) == ["prop.medical_chart"], "A chart is handheld and the staff desk identifies a location")
         let sharedBook = SceneLayoutRules.propCandidates(in: "The students gather around a book.", catalog: catalog.props,

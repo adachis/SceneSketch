@@ -8,6 +8,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  clearHandContacts,
   poseHandContacts,
   poseForMember,
   attachPropToHand,
@@ -557,8 +558,9 @@ export async function render(sceneInput, options = {}) {
   // Final camera resolution using settled, posed character coordinates and bounds.
   const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, { width, height });
   const faceCamera = (from, to) => {
-    if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
-    let refreshed = false;
+    if (gridPos(from.distanceTo(to)) <= gridPos(0.25) ||
+        !castList.some((entry) => ['camera', 'away_from_camera'].includes(entry.spec.facing?.toward))) return;
+    const restored = clearHandContacts(castList);
     for (const entry of castList) {
       if (['camera', 'away_from_camera'].includes(entry.spec.facing?.toward)) {
         entry.yaw = computeYawToward(entry.position, to) + (entry.spec.facing.toward === 'away_from_camera' ? 180 : 0);
@@ -570,12 +572,10 @@ export async function render(sceneInput, options = {}) {
           poseId: entry.poseEntry.id,
         });
         updateCastWorldTelemetry(entry);
-        refreshed = true;
       }
     }
-    if (refreshed) {
-      for (const entry of poseHandContacts(castList, castMap)) updateCastWorldTelemetry(entry);
-    }
+    const changed = poseHandContacts(castList, castMap);
+    for (const entry of new Set([...restored, ...changed])) updateCastWorldTelemetry(entry);
   };
   faceCamera(initCam.position, finalCam.position);
   if (!camSpec?.pinned && castList.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {

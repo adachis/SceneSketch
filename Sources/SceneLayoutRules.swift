@@ -379,6 +379,7 @@ enum SceneLayoutRules {
             (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
+            (#"\bclimb\w*\b[^.!?;,]{0,48}\bladders?\b"#, "pose.climb_ladder"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (#"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|face)|towards?)\b"#,

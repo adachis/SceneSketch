@@ -10,6 +10,7 @@ import { buildSet } from './setBuilder.js';
 import { composeCastMember, resolveCastSelection } from './castBuilder.js';
 import {
   applyPose,
+  clearHandContacts,
   poseHandContacts,
   poseForMember,
   attachPropToHand,
@@ -75,6 +76,7 @@ export function removeCastMember(scene, id) {
     typeof val === 'string' && !val.startsWith('spot:') && (val === id || val.startsWith(`${id}.`));
 
   for (const m of next.cast) {
+    if (m.hand_contact === id) delete m.hand_contact;
     if (isPlainObj(m.facing) && isRefToDeleted(m.facing.toward)) {
       m.facing = { ...m.facing, toward: 'camera' };
       delete m.facing.through;
@@ -521,6 +523,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
 
   function recomputeOccluders({ duringDrag = false, excludedNodes = [] } = {}) {
     if (!setGroup) return;
+    refreshHandContacts();
     if (duringDrag && occluderDragSlow) return;
     const now = performance.now();
     if (duringDrag && lastDragOccCostMs > 12 && now - lastDragOccAt < 32) return;
@@ -648,7 +651,14 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     }
   }
 
+  function refreshHandContacts() {
+    const restored = clearHandContacts(castEntries);
+    const changed = poseHandContacts(castEntries, castMap);
+    for (const entry of new Set([...restored, ...changed])) updateCastTransforms(entry);
+  }
+
   function refreshTowardFacing() {
+    clearHandContacts(castEntries);
     for (const entry of castEntries) {
       const facing = entry.spec.facing || {};
       if (typeof facing.yaw === 'number') {
@@ -675,6 +685,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
     warnings = [];
     const propCatalogIds = new Map();
     const sceneJson = normalizeScene(sceneInput, warnings, propCatalogIds);
+    clearHandContacts(castEntries);
 
     const setCfg = sceneJson.set || {};
     let resolvedSetSpec = resolveCatalogEntry(
@@ -1104,7 +1115,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       updateCastTransforms(entry);
     }
 
-    for (const entry of poseHandContacts(castEntries, castMap)) updateCastTransforms(entry);
+    refreshHandContacts();
 
     // Final camera resolution using settled, posed character coordinates and bounds.
     const finalCam = resolveCameraGeometry(camSpec, castMap, setSpec, {
@@ -1113,8 +1124,9 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       applyFramingFixes: !hasExplicitPos,
     });
     const faceCamera = (from, to) => {
-      if (gridPos(from.distanceTo(to)) <= gridPos(0.25)) return;
-      let refreshed = false;
+      if (gridPos(from.distanceTo(to)) <= gridPos(0.25) ||
+          !castEntries.some((entry) => ['camera', 'away_from_camera'].includes(entry.spec.facing?.toward))) return;
+      for (const entry of clearHandContacts(castEntries)) updateCastTransforms(entry);
       for (const entry of castEntries) {
         const toward = entry.spec.facing?.toward;
         if (toward === 'camera' || toward === 'away_from_camera') {
@@ -1133,12 +1145,9 @@ export async function mountEditor(store, container, initialScene, options = {}) 
             });
           }
           updateCastTransforms(entry);
-          refreshed = true;
         }
       }
-      if (refreshed) {
-        for (const entry of poseHandContacts(castEntries, castMap)) updateCastTransforms(entry);
-      }
+      refreshHandContacts();
     };
     faceCamera(initCam.position, finalCam.position);
     if (!camSpec?.pinned && castEntries.length === 0 && propEntries.length > 0 && typeof camSpec?.look_at === 'string' && camSpec.look_at.startsWith('spot:')) {
@@ -1497,6 +1506,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       item.root.rotation.y = newYaw * DEG2RAD;
       if (item.kind === 'cast') {
         updateCastTransforms(item.entry);
+        refreshHandContacts();
       }
       updateRingVisual();
       renderer.shadowMap.needsUpdate = true;
@@ -1600,6 +1610,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
       item.root.rotation.y = state.startYaw * DEG2RAD;
       if (item.kind === 'cast') {
         updateCastTransforms(item.entry);
+        refreshHandContacts();
       }
       updateRingVisual();
       renderer.shadowMap.needsUpdate = true;
