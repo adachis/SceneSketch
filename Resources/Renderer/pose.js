@@ -479,8 +479,8 @@ export function applyPose(
     const head = wp('head');
     if (hand && bones.has('head')) {
       const reach = Math.max(0.67, Math.min(1.12, armLen / 0.50));
-      const palm = head.clone().addScaledVector(worldLeft, -0.13 * reach)
-        .addScaledVector(WORLD_UP, 0.035 * reach).addScaledVector(worldFwd, 0.038);
+      const palm = head.clone().addScaledVector(worldLeft, -0.122 * reach)
+        .addScaledVector(WORLD_UP, -0.025 * reach).addScaledVector(worldFwd, 0.038);
       const handOrientation = wq('hand_r');
       const handToPalm = getPalmWorldPos(bones, 'r').sub(wp('hand_r'));
       const pole = worldLeft.clone().multiplyScalar(-0.52).addScaledVector(WORLD_UP, -0.8)
@@ -739,6 +739,26 @@ export function attachPropToHand(propObj, propSpec, bones, handKey, { charRoot, 
     const q = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(ry), THREE.MathUtils.degToRad(rz), 'XYZ')
     );
+    const head = bones.get('head');
+    const neck = bones.get('neck_01');
+    if (propSpec.id === 'prop.smartphone' && head && neck && charRoot) {
+      const headPosition = head.getWorldPosition(new THREE.Vector3());
+      const outward = getPalmWorldPos(bones, side).sub(headPosition);
+      if (outward.length() < 0.25) {
+        // Use the ear and neck to orient the handset and keep its top clear of the fingers.
+        const up = headPosition.clone().sub(neck.getWorldPosition(new THREE.Vector3())).normalize();
+        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(charRoot.getWorldQuaternion(new THREE.Quaternion()));
+        const normal = outward.normalize().addScaledVector(forward, 0.42);
+        normal.addScaledVector(up, -normal.dot(up)).normalize();
+        const right = up.clone().cross(normal);
+        if (right.lengthSq() > 0.01) {
+          const basis = new THREE.Matrix4().makeBasis(right.normalize(), up, normal);
+          const rotation = new THREE.Quaternion().setFromRotationMatrix(basis);
+          q.copy(handBone.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(rotation));
+          gy *= 0.64;
+        }
+      }
+    }
     const gp = new THREE.Vector3(gx, gy, gz);
     propObj.quaternion.copy(q);
     propObj.position.copy(palmOffset).sub(gp.clone().applyQuaternion(q));
