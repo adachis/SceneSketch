@@ -375,6 +375,7 @@ enum SceneLayoutRules {
     static let liftingAbove = #"\b(?:hold\w*|held|lift\w*|rais\w*)\b[^.!?;,]{0,58}\b(?:above|over)\s+"#
     static let overheadGroup = #"(?:both(?: of (?:them|us))?(?!\s+(?:hands?|arms?)\b)|them|us)\b"#
     static let turnToSee = #"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|see|face)|towards?)\b"#
+    static let looksOutWindow = #"\b(?:look\w*|peer\w*|gaz\w*)\s+(?:(?:straight|directly)\s+)?out(?:side)?\s+(?:through\s+)?(?:(?:the|a|an)\s+)?(?:[\p{L}-]+\s+){0,2}windows?\b"#
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
@@ -383,7 +384,7 @@ enum SceneLayoutRules {
             (#"\b(?:on (?:both|his|her|their) knees|kneel\w*[^.!?]{0,25}\b(?:prays?|praying))\b"#, "pose.kneel_both_knees"),
             (#"\b(?:kneels?|kneeling|knelt|on one knee)\b"#, "pose.kneel_one_knee"),
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
-            (#"\bclimb\w*\b[^.!?;,]{0,48}\bladders?\b"#, "pose.climb_ladder"),
+            (#"\b(?:climb\w*|(?:halfway|part[- ]?way)\s+up)\b[^.!?;,]{0,48}\bladders?\b"#, "pose.climb_ladder"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
             (turnToSee,

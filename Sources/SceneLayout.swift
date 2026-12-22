@@ -438,6 +438,7 @@ struct SceneLayout: Sendable {
                                     uniquingKeysWith: { first, _ in first })
         let pinnedPropIDs = Set(pinnedProps.compactMap { $0["id"]?.stringValue })
         let names = characters.map(\.name)
+        let cue = SceneLayoutRules.cameraCue(in: action, names: names)
         let sexes = characters.map { looks[$0.id]?["sex"]?.stringValue }
         let actorActions = SceneLayoutRules.actorActions(names, in: action, sexes: sexes, descriptionDriven: descriptionDriven)
         let anchorCues = actorActions.map { local -> ScenePlacementCue? in
@@ -891,7 +892,11 @@ struct SceneLayout: Sendable {
                         }
                     }
                 }
-                if let mark = windowMark, lookingOut[index] { spotSlot.preferences[mark] = 6 }
+                if let mark = windowMark, lookingOut[index] {
+                    let windowPOV = cue?.size == .pov && cue?.anchor == index && !seated &&
+                        SceneLayoutRules.matches(SceneLayoutRules.looksOutWindow, localAction)
+                    spotSlot.preferences[mark] = windowPOV ? 22 : 6
+                }
                 for mark in SceneLayoutRules.namedSpots(in: localAction, spots: spots).prefix(2) {
                     spotSlot.preferences[mark, default: 0] += 1.5
                 }
@@ -978,7 +983,6 @@ struct SceneLayout: Sendable {
         }
 
         let lowered = action.lowercased()
-        let cue = SceneLayoutRules.cameraCue(in: lowered, names: names)
         let windshield = #"(?:the |a )?(?:front )?(?:windshield|windscreen)\b"#
         let lookingOutWindshield = SceneLayoutRules.matches(
             #"\b(?:look\w*|gaz\w*|peer\w*|stare\w*)\s+(?:[\p{L}-]+\s+){0,5}through\s+"# + windshield, lowered
@@ -1130,7 +1134,8 @@ struct SceneLayout: Sendable {
             }
             if explicitRear && closeFace { slots[slots.count - 1].preferences["behind"] = 33 }
             if let viewer = namedEyes ?? (describedSize == .pov ? pronounViewer : nil) {
-                slots[slots.count - 1].preferences["pov:" + codes[viewer]] = 8
+                let throughRoomWindow = set.id != "set.car_interior" && lookingOut[viewer] && !windows.isEmpty
+                slots[slots.count - 1].preferences["pov:" + codes[viewer]] = cue?.explicit == true && !throughRoomWindow ? 28 : 8
             } else if describedSize == .pov {
                 for code in codes { slots[slots.count - 1].preferences["pov:" + code] = 5 }
             }
@@ -1899,6 +1904,7 @@ struct SceneLayout: Sendable {
         })
         SceneLayoutBlocking.resolve(in: &cast, set: set, locked: locked.union(supported).union(keptFormation).union(fixedMarks))
         if descriptionDriven {
+            var restored = Set<Int>()
             for index in cast.indices {
                 guard let id = cast[index]["id"]?.stringValue, supported.contains(id),
                       var member = cast[index].objectValue else { continue }
@@ -1910,6 +1916,7 @@ struct SceneLayout: Sendable {
                       !floorIsClear(placement, for: pose), var member = cast[index].objectValue else { continue }
                 member["at"] = originalCast[index]["at"]
                 cast[index] = .object(member)
+                restored.insert(index)
             }
             let points = cast.compactMap { SceneLayoutBlocking.position($0["at"], in: spots) }
             let overlaps = points.indices.contains { index in
@@ -1920,7 +1927,18 @@ struct SceneLayout: Sendable {
                     guard var member = cast[index].objectValue else { continue }
                     member["at"] = originalCast[index]["at"]
                     cast[index] = .object(member)
+                    restored.insert(index)
                 }
+            }
+            for index in restored {
+                guard var member = cast[index].objectValue, member["pinned"] != .bool(true),
+                      let sourceID = member["leaving_from"] ?? member["flees_from"],
+                      let source = cast.first(where: { $0["id"] == sourceID }),
+                      let sourcePoint = SceneLayoutBlocking.position(source["at"], in: spots),
+                      let point = SceneLayoutBlocking.position(member["at"], in: spots),
+                      let away = SceneLayoutBlocking.direction(from: sourcePoint, to: point) else { continue }
+                member["facing"] = SceneLayoutBlocking.facing(away)
+                cast[index] = .object(member)
             }
         }
         let observed = codes.firstIndex(of: subject) ?? (cast.isEmpty ? nil : 0)

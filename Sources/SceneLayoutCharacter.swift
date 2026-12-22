@@ -201,6 +201,8 @@ extension SceneLayout {
                 #"\b(?:standing|upright)\s+"# + namedActor, lowerAction
             ) { .standing } else { nil }
             let observing = activity.isEmpty && cameraCue?.explicit == true && cameraCue?.anchor == index
+            let windowObserver = descriptionDriven && !insideVehicle && cameraCue?.size == .pov && cameraCue?.anchor == index &&
+                !explicitSeat && SceneLayoutRules.matches(SceneLayoutRules.looksOutWindow, activity)
             let waitingPartner = descriptionDriven && activity.isEmpty && actorActions.indices.contains { actor in
                 actor != index && SceneLayoutRules.matches(
                     DescriptionBlocking.verticalGaze + namedActor + #"(?!['’]s)"#, actorActions[actor].lowercased()
@@ -209,6 +211,7 @@ extension SceneLayout {
             let favored: LayoutPosture? = if let posture = role.posture { posture }
                 else if driver || passenger { .sitting }
                 else if let describedPosture { describedPosture }
+                else if windowObserver { .standing }
                 else if observing { previousPose?.layoutPosture ?? .standing }
                 else if waitingPartner { previousPose?.layoutPosture ?? .standing }
                 else if let firstActionPose, [.kneeling, .crouching].contains(firstActionPose.layoutPosture) { firstActionPose.layoutPosture }
@@ -238,7 +241,7 @@ extension SceneLayout {
             if let favored {
                 posture.preferences[favored.rawValue] = role.addressingGroup ? 17
                     : passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ||
-                        anchor?.favorsGround == true ? 15
+                        anchor?.favorsGround == true || windowObserver ? 15
                     : observing || waitingPartner ? 12 : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [
