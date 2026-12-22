@@ -102,7 +102,25 @@ export function verifyDescriptionVisibility({
   const requiredObjects = [...requiredFurniture, ...requiredStaticProps, ...measuredProps, ...requiredSetParts];
   const missing = [...furniture, ...propIDs].filter((id) => !requiredObjects.some((object) => object.id === id));
   const tightSubject = close && castList.find((entry) => entry.id === camSpec.tight_subject);
+  const faceShot = tightSubject && (tightSubject.headWorld || tightSubject.headBoneWorld);
+  const headAim = faceShot && faceShot.clone().lerp(tightSubject.chestWorld || faceShot, 0.33);
+  const headSize = faceShot && Math.max(0.35, Math.min(0.60,
+    faceShot.distanceTo(tightSubject.chestWorld || faceShot) * 1.25 + 0.19));
+  if (headAim) headAim.y += 0.025;
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
+  const routes = (camSpec.required_route || []).flatMap((id) => {
+    const node = setGroup?.getObjectByName(id);
+    const route = measureObject(node, id, 'route');
+    if (!route) return [];
+    const { min, max } = route.bounds;
+    const along = max.x - min.x > max.z - min.z ? 'x' : 'z';
+    const points = Array.from({ length: 9 }, (_, index) => {
+      const point = route.center.clone().setY(max.y + 0.01);
+      point[along] = THREE.MathUtils.lerp(min[along], max[along], (index + 0.5) / 9);
+      return point;
+    });
+    return [{ ...route, points }];
+  });
   const showEnvironment = camSpec.show_environment && !close && !pov;
   const wholeBodies = !close && !pov ? requiredActors.filter((entry) => entry.bounds &&
     (showEnvironment || entry.poseEntry?.group === 'locomotion') && entry !== foreground) : [];
@@ -234,6 +252,13 @@ export function verifyDescriptionVisibility({
       const result = samples(object.points, object.node, object.owner, object.kind === 'prop');
       visibility.push({ id: object.id, kind: object.kind, ...result });
     }
+    if (routes.length) {
+      const visible = Math.max(...routes.map((route) => route.points.filter((point) =>
+        inView(point, camera) && !blocked(point, route.node, null, false)).length));
+      const needed = tightSubject ? 2 : 4;
+      visibility.push({ id: routes[0].id, kind: 'route', inFrustum: visible > 0,
+        visible: Math.min(1, visible / needed) });
+    }
     const passing = (item) => item.inFrustum && item.visible >= 0.6;
     const passingCount = visibility.filter(passing).length;
     const deficit = visibility.reduce((sum, item) => sum +
@@ -283,27 +308,38 @@ export function verifyDescriptionVisibility({
 
   let best = null;
   const seen = new Set();
+  const tightCast = tightSubject && new Map([[tightSubject.id, tightSubject]]);
+  const startsWide = initialFov + Math.max(10, initialFov * 0.27);
   function tryView(position, target, fov, penalty) {
     if (interior && !exterior) position = clampInsideRoom(position, setSpec, pov ? 0.055 : 0.14, true);
+    if (headAim) {
+      target = headAim;
+      const cameraDistance = Math.max(0.28, position.distanceTo(headAim));
+      const frameHeight = headSize * (fov >= startsWide - 0.05 ? 1.21 : 1);
+      fov = THREE.MathUtils.clamp(2 * Math.atan(frameHeight / (2 * cameraDistance)) / degrees, 8, 78);
+    }
     const key = [...position.toArray(), ...target.toArray(), fov].map((n) => Math.round(n * 100)).join(',');
     if (seen.has(key)) return false;
     seen.add(key);
     setCamera(position, target, fov);
     if (!positionAllowed(position)) return false;
     const evaluation = evaluate();
-    const side = tightSubject && cameraSide(position, camSpec, new Map([[tightSubject.id, tightSubject]]), setSpec);
+    const side = tightCast && cameraSide(position, camSpec, tightCast, setSpec);
     const changedSide = side && side.requestedSide && side.side !== side.requestedSide;
-    const score = evaluation.deficit + evaluation.framingPenalty + penalty + (changedSide ? 0.8 : 0);
-    if (!best || evaluation.passingCount > best.evaluation.passingCount ||
-        (evaluation.passingCount === best.evaluation.passingCount && score < best.score)) {
-      best = { position, target, fov, evaluation, score };
+    const reversed = tightCast && (side.requestedSide === 'behind' && side.side === 'front' ||
+      side.requestedSide === 'front' && side.side === 'behind');
+    const score = evaluation.deficit + evaluation.framingPenalty + penalty + (changedSide ? 0.48 : 0);
+    if (!best || Boolean(best.reversed) > Boolean(reversed) ||
+        Boolean(best.reversed) === Boolean(reversed) && (evaluation.passingCount > best.evaluation.passingCount ||
+          evaluation.passingCount === best.evaluation.passingCount && score < best.score)) {
+      best = { position, target, fov, evaluation, score, reversed };
     }
     return evaluation.passing && !changedSide && evaluation.framingPenalty <= 0.035;
   }
 
   const baseline = initialPosition.clone().sub(initialTarget).setY(0);
   if (baseline.lengthSq() < 0.01) baseline.set(0, 0, 1);
-  const wide = Math.min(88, initialFov + Math.max(10, initialFov * 0.27));
+  const wide = Math.min(88, startsWide);
   const motionAim = strideFloor && framedPoint(soloTraveler).clone().lerp(strideFloor, 0.47);
   const bodyAim = bodyLimits.length > 0 && bodyLimits.reduce((center, [head, feet]) =>
     center.add(head.clone().lerp(feet, 0.48)), new THREE.Vector3()).divideScalar(bodyLimits.length);

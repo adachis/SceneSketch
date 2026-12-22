@@ -218,7 +218,7 @@ function normalizeCamera(rawCam, warnings) {
     const value = ownProp(rawCam, key);
     if (typeof value === 'string' && value) out[key] = value;
   }
-  for (const key of ['required_furniture', 'required_props']) {
+  for (const key of ['required_furniture', 'required_props', 'required_route']) {
     const value = ownProp(rawCam, key);
     if (Array.isArray(value)) out[key] = value.filter((id) => typeof id === 'string' && id);
   }

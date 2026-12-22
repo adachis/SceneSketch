@@ -52,6 +52,7 @@ struct LayoutGeometry: Equatable, Sendable {
     let walls: [LayoutBounds]
     let road: LayoutBounds?
     let limits: SIMD2<Double>
+    var routeNodes: [String] = []
 
     func isFree(_ point: SIMD3<Double>, radius: Double = 0.22) -> Bool {
         Self.isFree(point, radius: radius, limits: limits, features: features, walls: walls)
@@ -150,7 +151,10 @@ struct LayoutGeometry: Equatable, Sendable {
                 }
             }
         }
-        return Self(features: features, marks: marks, walls: walls, road: road, limits: limits)
+        let routeNodes = exterior.map(\.0).filter {
+            SceneLayoutRules.matches(#"(?:^|_)(?:path|trail)(?:_|$)"#, $0)
+        }
+        return Self(features: features, marks: marks, walls: walls, road: road, limits: limits, routeNodes: routeNodes)
     }
 
     func acrossRoad(in set: CatalogSetInfo) -> SIMD3<Double>? {
@@ -567,7 +571,7 @@ struct LayoutVantage {
             }
         }
 
-        if SceneLayoutRules.matches(#"\bfrom across (?:the |a )?(?:road|street)\b"#, source),
+        if SceneLayoutRules.matches(#"\bfrom (?:across (?:the |a )?|(?:the )?(?:far|other|opposite) side of (?:the |a )?)(?:road|street)\b"#, source),
            let point = set.geometry?.acrossRoad(in: set) {
             result.append(Self(id: "vantage:across_road", label: "from the far side of the road",
                                preference: 18, point: point))
@@ -575,11 +579,13 @@ struct LayoutVantage {
         let alongRoute = SceneLayoutRules.matches(
             #"\b(?:shot|view|camera|look\w*)\s+(?:straight\s+)?(?:along|down)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|corridor|hall|trail|path)\b"#, text
         )
-        if alongRoute, !SceneLayoutRules.matches(#"\bfrom behind\b"#, source),
+        let depthOnRoute = SceneLayoutRules.matches(#"\b(?:far|other|opposite) end of (?:the |a )?(?:[\p{L}-]+\s+){0,3}(?:path|trail|hallway|corridor)\b"#, text)
+            && SceneLayoutRules.matches(#"\bforeground\b"#, text)
+        if (alongRoute || depthOnRoute), !SceneLayoutRules.matches(#"\bfrom behind\b"#, source),
            let start = set.spots?.first(where: { $0.id.hasSuffix("_start") || $0.id.contains("entrance") }),
            let point = LayoutGeometry.vector(start.position) {
             result.append(Self(id: "vantage:route_start", label: "looking down the route from its near end",
-                               preference: 18, point: point))
+                               preference: depthOnRoute ? 32 : 23, point: point))
         }
 
         for spot in set.spots ?? [] {
@@ -608,7 +614,7 @@ struct LayoutVantage {
                 source
             )
             result.append(Self(id: "behind_person:" + code, label: "from behind " + name,
-                               preference: named ? 14 : -2))
+                               preference: named ? 26 : -2))
         }
         return result.sorted { $0.preference == $1.preference ? $0.id < $1.id : $0.preference > $1.preference }
     }

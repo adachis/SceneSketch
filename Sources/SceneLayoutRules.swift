@@ -330,7 +330,7 @@ enum SceneLayoutRules {
     }
 
     static func cameraHeight(in action: String) -> String? {
-        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on)|close,\s*low shot|(?:street|ground|floor)[- ]level|from (?:just )?below|from (?:just )?above (?:the )?(?:ground|floor|road)|from (?:the )?floor|looking up at)\b"#, action) { return "low" }
+        if matches(#"\b(?:low[- ]angle|low (?:shot|view|on|beside|along|to the ground|to the floor|at the curb)|close,\s*low shot|(?:street|ground|floor|curb)[- ]level|from (?:just )?below|from (?:just )?above (?:the )?(?:ground|floor|road)|from (?:the )?floor|looking up at)\b"#, action) { return "low" }
         if matches(#"\b(?:high[- ]angle|high (?:shot|view|above)|from (?:high )?above|from high (?:at|by|beside)|overhead|bird['’]s[- ]eye|looking down on)\b"#, action) { return "high" }
         return nil
     }
@@ -339,7 +339,7 @@ enum SceneLayoutRules {
         let sizes: [(String, CameraShot)] = [
             (#"\b(?:extreme|tight) close[- ]up\b"#, .extremeClose),
             (#"\bmedium close[- ]up\b"#, .mediumClose),
-            (#"\b(?:close[- ]up|close on|close(?:,\s*low)? (?:shot|view)|tight (?:on|from|shot|view|framing))\b"#, .close),
+            (#"\b(?:close[- ]up|close (?:on|from)|close(?:,\s*low)? (?:shot|view)|tight (?:on|from|shot|view|framing)|head[- ]and[- ]shoulders)\b"#, .close),
             (#"\b(?:extreme|very) wide (?:shot|view|angle)\b"#, .extremeWide),
             (#"\bwide (?:shot|view|angle)\b"#, .wide),
             (#"\bmedium (?:shot|view|angle)\b"#, .medium),

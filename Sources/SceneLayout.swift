@@ -987,7 +987,7 @@ struct SceneLayout: Sendable {
                 + vantages.filter { $0.preference <= 0 }.map(\.id)
         }
         let timeCues: [(String, String)] = [
-            (#"\b(?:dawn|daybreak|sunrise|first light|before (?:the )?sun comes up)\b"#, "dawn"),
+            (#"\b(?:dawn|daybreak|sunrise|first light|(?:the )?sun (?:comes? up|rises?|rising))\b"#, "dawn"),
             (#"\b(?:dusk|sunset|sundown|twilight)\b"#, "dusk"),
             (#"\b(?:night|nighttime|midnight|after dark|moonlight)\b"#, "night"),
             (#"\bevening\b"#, "evening"),
@@ -997,7 +997,7 @@ struct SceneLayout: Sendable {
         let heightIndex = slots.count
         if let angle {
             var height = LayoutSlot("camera height", ["low", "eye", "high"])
-            height.preferences[angle] = 16
+            height.preferences[angle] = 26
             slots.append(height)
         }
         if let timeCue {
@@ -1013,13 +1013,19 @@ struct SceneLayout: Sendable {
         if descriptionDriven {
             var sizeSlot = slots[slots.count - 3]
             sizeSlot.preferences = ["medium": 1.5, "wide": 1.25]
-            if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 15 : 8 }
+            if let describedSize { sizeSlot.preferences[Scene3DHelper.sceneShotString(for: describedSize)] = closeFace ? 29 : 10 }
             slots[slots.count - 3] = sizeSlot
             var subjectSlot = slots[slots.count - 2]
             if closeFace {
                 for code in codes {
-                    subjectSlot.preferences[code] = 6
-                    subjectSlot.preferences[code + ".hands"] = -5
+                    subjectSlot.preferences[code] = 16
+                    subjectSlot.preferences[code + ".hands"] = -12
+                }
+                for (index, name) in namePatterns.enumerated() where SceneLayoutRules.matches(
+                    #"\b(?:close[- ]up|close|tight|head[- ]and[- ]shoulders)\s+(?:shot\s+)?(?:on|of)\s+(?:(?:the|a|an)\s+)?"# + name,
+                    lowered
+                ) {
+                    subjectSlot.preferences[codes[index], default: 0] += 12
                 }
             } else if describedSize == nil || !SceneLayoutRules.matches(#"\b(?:hands?|insert)\b"#, lowered) {
                 subjectSlot.preferences = Dictionary(uniqueKeysWithValues: codes.map { ($0, Float(1.5)) })
@@ -1029,9 +1035,11 @@ struct SceneLayout: Sendable {
             if followView { slots[slots.count - 1].preferences["follow_behind"] = 13 }
             if !exteriorWindshield && !outsideView {
                 for window in windows { slots[slots.count - 1].preferences["outside_window:" + window] = -3 }
-                slots[slots.count - 1].preferences["front"] = closeFace && !explicitRear ? 12 : towardView || angle != nil ? 6 : 1.5
+                let namedCamera = vantages.contains { $0.preference >= 15 }
+                slots[slots.count - 1].preferences["front"] = closeFace && !explicitRear
+                    ? namedCamera ? 14 : 25 : towardView || angle != nil ? 6 : 1.5
             }
-            if explicitRear && closeFace { slots[slots.count - 1].preferences["behind"] = 16 }
+            if explicitRear && closeFace { slots[slots.count - 1].preferences["behind"] = 33 }
             if let viewer = namedEyes ?? (describedSize == .pov ? pronounViewer : nil) {
                 slots[slots.count - 1].preferences["pov:" + codes[viewer]] = 8
             } else if describedSize == .pov {
@@ -1739,6 +1747,12 @@ struct SceneLayout: Sendable {
             }
         }
         let observed = codes.firstIndex(of: subject) ?? (cast.isEmpty ? nil : 0)
+        if closeFace && explicitRear && side == "behind", let observed,
+           var fields = cast[observed].objectValue, fields["pinned"] != .bool(true),
+           fields["facing"]?["toward"] == .string("camera") {
+            fields["facing"] = .object(["toward": .string("away_from_camera")])
+            cast[observed] = .object(fields)
+        }
         if side == "follow_behind" || descriptionDriven && (followView || towardView) {
             let directed: Set<Int> = descriptionDriven && !travelers.isEmpty ? travelers : Set([observed].compactMap { $0 })
             let orientation = side == "follow_behind" || followView ? "away_from_camera" : "camera"
@@ -1854,6 +1868,10 @@ struct SceneLayout: Sendable {
             let namedNodes = geometry?.requiredFurniture(in: lowered, near: actorPoints) ?? []
             camera["required_furniture"] = .array(namedNodes.map(JSONValue.string))
             camera["required_props"] = .array(namedProps.filter { !setProps.contains($0) }.map(JSONValue.string))
+            if let routes = geometry?.routeNodes, !routes.isEmpty,
+               SceneLayoutRules.matches(#"\b(?:the|a|along|down|on)\s+(?:[\p{L}-]+\s+){0,4}?(?:paths?|trails?)\b"#, lowered) {
+                camera["required_route"] = .array(routes.map(JSONValue.string))
+            }
             if let vantage = vantages.first(where: { $0.id == side }) {
                 vantage.configure(&camera, set: set, height: angle == nil ? "eye" : all[heightIndex],
                                   anchor: chosenAnchor.flatMap { id(for: codes[$0]) })

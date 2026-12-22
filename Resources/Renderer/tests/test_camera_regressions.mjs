@@ -270,3 +270,24 @@ test('an interior feature viewpoint clears a performer already occupying the mar
   assert.ok(!performer.bounds.containsPoint(camera.position));
   assert.ok(camera.position.distanceTo(performer.headWorld) >= 0.28);
 });
+
+test('a rear close shot fits head and shoulders without including the knees', () => {
+  const performer = actor('person');
+  performer.headWorld.set(0, 1.57, 0);
+  performer.chestWorld = new THREE.Vector3(0, 1.28, 0);
+  performer.hipsWorld = new THREE.Vector3(0, 0.85, 0);
+  const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.55, 2.6);
+  camera.lookAt(performer.headWorld);
+  const finalCam = { position: camera.position.clone(), target: performer.headWorld.clone(), fov: camera.fov };
+  resolveCameraAndHideOccluders({
+    camera, finalCam, castList: [performer], setGroup: new THREE.Group(), staticPropGroups: [], walls: new Map(),
+    camSpec: { shot: 'close-up', verify_visibility: true, tight_subject: 'person',
+      from: { behind: 'person' }, look_at: 'person.head' },
+    setSpec: { interior: false },
+  });
+  assert.ok(camera.position.z > 0);
+  assert.ok(Math.abs(performer.headWorld.clone().project(camera).y) < 0.9);
+  assert.ok(Math.abs(performer.chestWorld.clone().project(camera).y) < 1);
+  assert.ok(new THREE.Vector3(0, 0.48, 0).project(camera).y < -1);
+});
