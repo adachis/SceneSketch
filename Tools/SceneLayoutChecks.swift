@@ -416,6 +416,10 @@ enum SceneLayoutChecks {
                    "Speaking into a phone suggests bringing it beside the face")
         try expect(SceneLayoutRules.actionPoses(in: "she climbs halfway up the ladder", insideVehicle: false)
             .contains("pose.climb_ladder"), "Ladder climbing makes the catalog's supported pose available")
+        try expect(SceneLayoutRules.actionPoses(in: "she holds a tarp over them", insideVehicle: false)
+            .contains("pose.hold_overhead") &&
+            !SceneLayoutRules.actionPoses(in: "she holds a tarp over both hands", insideVehicle: false)
+                .contains("pose.hold_overhead"), "The overhead selection distinguishes shared cover from an ordinary grip")
         try expect(SceneLayoutRules.propCandidates(in: "She carries the chart to the staff desk.", catalog: catalog.props)
             .map(\.id) == ["prop.medical_chart"], "A chart is handheld and the staff desk identifies a location")
         let sharedBook = SceneLayoutRules.propCandidates(in: "The students gather around a book.", catalog: catalog.props,

@@ -464,6 +464,15 @@ struct SceneLayout: Sendable {
         } : names.map { _ in [Int]() }
         var roles = descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
             : names.map { _ in DescriptionBlocking.Role() }
+        if descriptionDriven, characters.count == 2 {
+            let holders = actorActions.indices.filter {
+                SceneLayoutRules.matches(SceneLayoutRules.liftingAbove + SceneLayoutRules.overheadGroup, actorActions[$0].lowercased())
+            }
+            if holders.count == 1, let holder = holders.first {
+                roles[holder].peer = 1 - holder
+                roles[holder].reachesPeer = true
+            }
+        }
         if descriptionDriven, characters.count == 2, actorActions.allSatisfy({
             SceneLayoutRules.matches(#"\b(?:hug|hugs|hugging|hugged|embrac(?:e|es|ed|ing))\b"#, $0)
         }) {

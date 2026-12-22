@@ -372,6 +372,9 @@ enum SceneLayoutRules {
         return posture || tableActivity || seatActivity || inBed
     }
 
+    static let liftingAbove = #"\b(?:hold\w*|held|lift\w*|rais\w*)\b[^.!?;,]{0,58}\b(?:above|over)\s+"#
+    static let overheadGroup = #"(?:both(?: of (?:them|us))?(?!\s+(?:hands?|arms?)\b)|them|us)\b"#
+
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
         let actions: [(String, String)] = [
@@ -397,7 +400,9 @@ enum SceneLayoutRules {
         let drink = drinking(in: text) && !seated && !insideVehicle ? ["pose.drink_cup"] : []
         let food = eating(in: text) && !seated && !insideVehicle ? ["pose.eat_bite"] : []
         let showing = showingHeldObject(in: text) && !seated && !insideVehicle ? ["pose.hold_out_give"] : []
-        return exact + phone + drink + food + showing + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
+        let overhead = !seated && !insideVehicle && matches(liftingAbove + "(?:" + overheadGroup
+            + #"|(?:his|her|their|the)\s+heads?\b)"#, text) ? ["pose.hold_overhead"] : []
+        return exact + phone + drink + food + showing + overhead + [DescriptionBlocking.travelPose(in: text, insideVehicle: insideVehicle)].compactMap { $0 }
     }
 
     static func catalogActions(_ poses: [CatalogPoseInfo], in activity: String) -> [String: Int] {
