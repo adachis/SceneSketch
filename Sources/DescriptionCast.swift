@@ -98,16 +98,22 @@ enum DescriptionCast {
     private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?)"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     private static let visibleBody = #"(?:eyes?|face|head|hands?|wrists?|arms?|elbows?|shoulders?|backs?|feet|legs?|knees?|body|silhouette|point of view|pov)"#
+    private static let spatialPreamble = #"(?:(?:above|at|behind|below|beneath|beside|by|from|in|near|of|on|over|past|through|toward|under|with)\s+)*"#
 
     static func personName(from mention: String) -> String {
-        mention.replacingOccurrences(of: #"(?i)['’]s\s+"# + visibleBody + #"\s*$"#, with: "", options: .regularExpression)
+        let owner = mention.replacingOccurrences(
+            of: #"(?i)['’]s\s+"# + visibleBody + #"\s*$"#, with: "", options: .regularExpression
+        )
+        guard owner != mention else { return mention }
+        return owner.replacingOccurrences(of: "(?i)^" + spatialPreamble, with: "", options: .regularExpression)
     }
 
     static func missingPossessors(in action: String, placed: [StoryEntity], group: UUID) -> [StoryEntity] {
         guard placed.count < 12, action.contains("'") || action.contains("’") else { return [] }
         let role = #"(?i:(?:a|an|the|his|her|their)\s+(?:[\p{L}-]+\s+){0,2}?"# + personRoles + ")"
         let name = #"\p{Lu}[\p{L}-]*(?:[ \t]+\p{Lu}[\p{L}-]*){0,2}"#
-        let pattern = #"\b("# + role + "|" + name + #")(?i:['’]s\s+"# + visibleBody + #")\b"#
+        let pattern = #"\b(?i:"# + spatialPreamble + ")(" + role + "|" + name
+            + #")(?i:['’]s\s+"# + visibleBody + #")\b"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let mentions = regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match -> DescriptionPerson? in
             guard let phrase = Range(match.range, in: action), let owner = Range(match.range(at: 1), in: action),

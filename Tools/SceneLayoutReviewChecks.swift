@@ -408,6 +408,10 @@ enum SceneLayoutReviewChecks {
                 let person = DescriptionPerson(mention: "Priya's wrists", count: 1, appearance: nil)
                 let detected = DescriptionCast.characters(in: draft.frames[0].description, detected: [person], known: [], group: id)
                 try expect(detected.map(\.name) == ["Priya"], "A model mention of a body part keeps the owner's identity")
+                let shoulder = "Over Priya’s shoulder, the desk is visible."
+                try expect(DescriptionCast.personName(from: "Over Priya’s shoulder") == "Priya" &&
+                           DescriptionCast.missingPossessors(in: shoulder, placed: detected, group: id).isEmpty,
+                           "A camera preposition cannot become part of a second actor's name")
             }),
             ("25 named pursuit has a single direction", {
                 let links = DescriptionBlocking.namedFollowers(in: "Remy runs after Val along the path.", names: ["Remy", "Val"])
