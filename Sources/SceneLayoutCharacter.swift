@@ -436,7 +436,8 @@ extension SceneLayout {
                     return LayoutRelation.match(in: activity, toward: #"(?:\w+\s+){0,2}"# + feature + #"\b"#) == .beside
                 } : []
             let alongOpening = besideOpenings.map { "along:" + $0.id }
-            var facingOptions = alongOpening + [facingHint].compactMap { $0 } + suggestedMarks + namedOpenings +
+            let surfaceFacing = anchor?.worksOnSurface == true && descriptionDriven ? ScenePlacementCue.workSurfaceFacing : nil
+            var facingOptions = [surfaceFacing].compactMap { $0 } + alongOpening + [facingHint].compactMap { $0 } + suggestedMarks + namedOpenings +
                 ["camera", "away_from_camera"] + others.map { codes[$0] } + unmarkedOpenings.map { "opening:" + $0.id } + facingMarks
             if silent {
                 let target = prior?["facing"]?["toward"]?.stringValue ?? "camera"
@@ -465,6 +466,10 @@ extension SceneLayout {
             facing.labels = Dictionary(uniqueKeysWithValues: others.map { (codes[$0], characters[$0].name) })
             facing.labels["camera"] = "forward with no specific target"
             facing.labels["away_from_camera"] = "turned away from the viewer with no specific target"
+            if let surfaceFacing {
+                facing.labels[surfaceFacing] = "face the surface this actor is working on"
+                facing.preferences[surfaceFacing] = peerGaze == nil ? 22 : 7
+            }
             for opening in besideOpenings {
                 let token = "along:" + opening.id
                 facing.labels[token] = "parallel to the wall beside the \(Scene3DHelper.humanLabel(opening.id))"

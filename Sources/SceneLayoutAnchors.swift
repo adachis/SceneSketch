@@ -10,6 +10,9 @@ struct ScenePlacementCue {
     private let relation: Relation
     private let hasBarStools: Bool
     let onFloor: Bool
+    let worksOnSurface: Bool
+
+    static let workSurfaceFacing = "work_surface"
 
     static func find(in activity: String, set: CatalogSetInfo) -> Self? {
         let text = activity.lowercased().replacingOccurrences(
@@ -27,7 +30,7 @@ struct ScenePlacementCue {
             let modifier = tail.range(of: #"\s+(?:at|by|beside|behind|near|next to|while|as|and|with)\b"#,
                                       options: .regularExpression)
             let noun = modifier.map { String(tail[..<$0.lowerBound]) } ?? tail
-            let cue = Self(phrase: noun, relation: .near, hasBarStools: hasBarStools, onFloor: floor)
+            let cue = Self(phrase: noun, relation: .near, hasBarStools: hasBarStools, onFloor: floor, worksOnSurface: true)
             if set.geometry?.features.contains(where: { cue.matches($0.label) }) == true { return cue }
         }
         let pattern = #"(?<!from )\b((?:on|at) the (?:left|right|front|back|staff|service|public|customer) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
@@ -68,7 +71,7 @@ struct ScenePlacementCue {
             case "at", "by": namedSide ?? .at
             default: namedSide ?? .near
             }
-            let cue = Self(phrase: noun, relation: relation, hasBarStools: hasBarStools, onFloor: floor)
+            let cue = Self(phrase: noun, relation: relation, hasBarStools: hasBarStools, onFloor: floor, worksOnSurface: false)
             if (set.spots ?? []).contains(where: cue.matches) ||
                 set.geometry?.features.contains(where: { cue.matches($0.label) }) == true {
                 return cue
@@ -191,5 +194,11 @@ struct ScenePlacementCue {
         }
         if !targets.isEmpty { return targets }
         return (set.spots ?? []).filter(matches).compactMap { LayoutGeometry.vector($0.position) }
+    }
+
+    func surfaceHeading(from position: SIMD3<Double>, in set: CatalogSetInfo) -> SIMD3<Double>? {
+        let offsets = targets(in: set).map { $0 - position }
+        guard let nearest = offsets.min(by: { hypot($0.x, $0.z) < hypot($1.x, $1.z) }) else { return nil }
+        return SceneLayoutBlocking.direction(from: position, to: position + nearest)
     }
 }

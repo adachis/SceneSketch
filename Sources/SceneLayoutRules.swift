@@ -374,7 +374,7 @@ enum SceneLayoutRules {
 
     static let liftingAbove = #"\b(?:hold\w*|held|lift\w*|rais\w*)\b[^.!?;,]{0,58}\b(?:above|over)\s+"#
     static let overheadGroup = #"(?:both(?: of (?:them|us))?(?!\s+(?:hands?|arms?)\b)|them|us)\b"#
-    static let turnToSee = #"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|face)|towards?)\b"#
+    static let turnToSee = #"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|see|face)|towards?)\b"#
 
     static func actionPoses(in text: String, insideVehicle: Bool) -> [String] {
         let seated = seatedActivity(in: text)
@@ -762,7 +762,7 @@ enum SceneLayoutRules {
                 }
                 let endOfAction: String.Index
                 if let independent, descriptionDriven,
-                   matches(#"\b(?:beside|next to|near|across from|opposite|behind|in front of|facing|looking at|watch\w*|turn\w* (?:to|toward))\s+(?:the |a |an |his |her |their )?(?:seated |standing )?$"#,
+                   matches(#"\b(?:beside|next to|near|across from|opposite|behind|in front of|facing|looking at|watch\w*|turn\w* (?:towards?|to(?: (?:see|face|(?:look|glance) (?:at|towards?)))?))\s+(?:the |a |an |his |her |their )?(?:seated |standing )?$"#,
                            String(main[..<independent.range.lowerBound])) {
                     endOfAction = independent.range.upperBound
                 } else {

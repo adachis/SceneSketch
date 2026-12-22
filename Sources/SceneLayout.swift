@@ -1023,9 +1023,19 @@ struct SceneLayout: Sendable {
                     : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide]
         let describedSize = statedSize ?? SceneLayoutRules.shotSize(in: lowered)
         let handContactActor = roles.firstIndex { $0.handPeer != nil }
+        let turningActor = actorActions.indices.first { index in
+            let activity = actorActions[index].lowercased()
+            guard let turn = activity.range(of: SceneLayoutRules.turnToSee, options: .regularExpression) else { return false }
+            let destination = String(activity[turn.upperBound...])
+            let introduction = #"^\s+(?:(?:at|to|towards?)\s+)?(?:(?:the|a|an)\s+)?"#
+            return namePatterns.indices.contains { peer in
+                let target = names.count == 2 ? "(?:" + namePatterns[peer] + #"|\b(?:him|her|them)\b)"# : namePatterns[peer]
+                return peer != index && SceneLayoutRules.matches(introduction + target + #"(?!['’]s)"#, destination)
+            }
+        }
         let readableGestureActor = describedSize == nil && frame.layoutShotSize == nil && !explicitRear &&
             !cameraOutside && !lookingOut.contains(true)
-            ? verticalPartners.firstIndex { $0 != nil } ?? handContactActor : nil
+            ? verticalPartners.firstIndex { $0 != nil } ?? handContactActor ?? turningActor : nil
         let sizes = if let explicit = frame.layoutShotSize { [explicit] }
             else if descriptionDriven { [describedSize].compactMap { $0 } + defaultSizes }
             else { statedSize.map { [$0] } ?? defaultSizes }
@@ -1636,6 +1646,15 @@ struct SceneLayout: Sendable {
             }
             var facing: [String: JSONValue] = ["toward": .string(face)]
             if let openingYaw { facing = ["yaw": openingYaw] }
+            if face == ScenePlacementCue.workSurfaceFacing {
+                let surface = anchorCues[index]
+                let origin = SceneLayoutBlocking.position(placement, in: spots)
+                if let origin, let direction = surface?.surfaceHeading(from: origin, in: set) {
+                    facing = SceneLayoutBlocking.facing(direction).objectValue ?? ["toward": .string("camera")]
+                } else {
+                    facing = ["toward": .string("camera")]
+                }
+            }
             if descriptionDriven, openingYaw == nil, !through,
                let mark = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
                mark.layoutFeature != nil, face == "spot:" + mark.id,
@@ -1799,7 +1818,10 @@ struct SceneLayout: Sendable {
         if side == "through_window", let window = cast.first(where: { $0["facing"]?["through"] == .bool(true) })?["at"]?["spot"]?.stringValue {
             subject = "spot:" + window
         }
+        let insideWindowPOV = descriptionDriven && requestedSize == .pov && side.hasPrefix("vantage:inside:")
+            ? windows.first { side == "vantage:inside:" + $0 } : nil
         let chosenAnchor = side.split(separator: ":", maxSplits: 1).last.flatMap { codes.firstIndex(of: String($0)) }
+            ?? (insideWindowPOV == nil ? nil : namedEyes)
         if side.hasPrefix("behind_person:"), let anchor = chosenAnchor, characters.count > 1 {
             let target = cameraDepth?.target ?? codes.firstIndex(of: subject).flatMap { $0 == anchor ? nil : $0 }
                 ?? characters.indices.first { $0 != anchor }
@@ -1957,6 +1979,7 @@ struct SceneLayout: Sendable {
             for index in characters.indices {
                 guard var fields = cast[index].objectValue, fields["pinned"] != .bool(true),
                       !(index == chosenAnchor && [.pov, .shoulder].contains(requestedSize)),
+                      decisions[index].facing != ScenePlacementCue.workSurfaceFacing,
                       !SceneLayoutRules.matches(forwardCue, motionActions[index]),
                       fields["leaving_from"] == nil else { continue }
                 if let peer = partners[index], let target = cast[peer]["id"] {
@@ -2054,9 +2077,15 @@ struct SceneLayout: Sendable {
             if !descriptionDriven && cameraOutside { camera["outside_opening"] = .string("driver_window") }
             else { camera["inside_vehicle"] = .bool(true) }
         }
-        if let anchor = chosenAnchor, requestedSize == .pov,
-           let mark = cast[anchor]["at"]?["spot"]?.stringValue, windows.contains(mark), subject != "spot:" + mark {
-            camera["through_opening"] = .string(mark)
+        if let anchor = chosenAnchor, requestedSize == .pov {
+            if let mark = insideWindowPOV ?? cast[anchor]["at"]?["spot"]?.stringValue,
+               windows.contains(mark), subject != "spot:" + mark {
+                camera["through_opening"] = .string(mark)
+            }
+            if insideWindowPOV != nil, var origin = camera["from"]?.objectValue, origin["position"] != nil {
+                origin["behind"] = cast[anchor]["id"]
+                camera["from"] = .object(origin)
+            }
         }
         let cameraFocus = camera.removeValue(forKey: "focus")
         var root: [String: JSONValue] = [

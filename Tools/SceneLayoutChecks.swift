@@ -470,6 +470,23 @@ enum SceneLayoutChecks {
                                               detected: [.init(mention: "we", count: 2, appearance: nil)],
                                               known: [], group: UUID())
         try expect(view.map(\.name) == ["Inez"], "A named viewpoint provides the observer for editorial first person")
+        let viewpointText = "Over Carter's shoulder, Dr. Carter (52) listens to Mei (30)."
+        let aliasedView = DescriptionCast.characters(in: viewpointText,
+            detected: [.init(mention: "Carter", count: 1, appearance: nil)], known: [], group: UUID())
+        try expect(aliasedView.map(\.name) == ["Dr. Carter", "Mei"] &&
+                   SceneLayoutRules.cameraCue(in: viewpointText, names: aliasedView.map(\.name))?.anchor == 0,
+                   "A unique surname viewpoint resolves to the full name without adding a second person")
+        let distinctPeople = DescriptionCast.characters(
+            in: "Over Carter's shoulder, Carter (30) watches Dr. Carter (52) leave.",
+            detected: [], known: [], group: UUID())
+        try expect(distinctPeople.map(\.name) == ["Carter", "Dr. Carter"],
+                   "A separately annotated short name remains a distinct person")
+        try expect(DescriptionCast.sentenceSubjects(in: "In the woods, but as Niko reaches for the door, it swings open.")
+            .contains("Niko"), "An introductory connective retains the subject for verification")
+        let turnTarget = SceneLayoutRules.actorActions(["Niko", "Mei"], in: "Niko turns to see Mei lying by the door.",
+                                                        descriptionDriven: true)
+        try expect(turnTarget[0].contains("turns to see mei") && turnTarget[1].contains("mei lying"),
+                   "A named actor remains the gaze target even with their own separate posture")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())
@@ -557,7 +574,8 @@ enum SceneLayoutChecks {
             if office.geometry?.features.contains(where: { $0.label == "desk" }) == true {
                 let cleaned = ScenePlacementCue.find(in: "She wipes dust off the desk by the window.", set: office)
                 let reachable = cleaned?.preferences(spots: [], sideMarks: [front, back], pose: standing)
-                try expect(reachable?[front.id] != nil && reachable?[back.id] != nil,
+                let heading = cleaned?.surfaceHeading(from: front.position, in: office)
+                try expect(reachable?[front.id] != nil && reachable?[back.id] != nil && heading != nil && cleaned?.worksOnSurface == true,
                            "Cleaning a named fixture offers its usable sides even when a landmark qualifies its location")
             }
         }

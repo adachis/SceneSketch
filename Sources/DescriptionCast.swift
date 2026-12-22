@@ -92,7 +92,8 @@ enum DescriptionCast {
 
     static func sentenceSubjects(in action: String) -> [String] {
         let setting = "(?:(?i:" + locationLead + #"\b)[^,.!?;]{1,90},\s+)?"#
-        let boundary = #"(?:^|[.!?;]\s+)"# + setting
+        let transition = #"(?i:(?:(?:but|and|then)(?:,\s*|\s+))?(?:(?:as|while)\s+)?)"#
+        let boundary = #"(?:^|[.!?;]\s+)"# + setting + transition
         let capitalized = #"(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2})(?=[ \t]+\p{Ll})"#
         let determiner = #"(?i:(?:[\p{L}-]{2,24},\s+)?(?:a|an|the|another)\s+)"#
         let animate = #"(?i:reach(?:es|ed|ing)?|speaks?|spoke|speaking|listens?|listening|looks?|looks? over|walks?|walked|walking|kneels?|kneeling|knelt|sits?|sitting|runs?|running|turns?|turning|grabs?|grabbing|waves?|waving|smiles?|smiling)"#
@@ -115,7 +116,7 @@ enum DescriptionCast {
     }
 
     private static func annotatedMentions(in action: String) -> [DescriptionPerson] {
-        let pattern = #"\b(\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\.?\s*\(\s*\d{1,2}(?:['’]?s|\s+years? old)?\s*(?=[,)])"#
+        let pattern = #"\b((?:(?i:mr|mrs|ms|dr|prof|capt|lt|sgt)\.[ \t]+)?\p{Lu}[\p{L}’'-]*(?:[ \t]+\p{Lu}[\p{L}’'-]*){0,2}(?:[ \t]+#\d+)?)\.?\s*\(\s*\d{1,2}(?:['’]?s|\s+years? old)?\s*(?=[,)])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         return regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match in
             guard let name = Range(match.range(at: 1), in: action), isVisible(name, in: action) else { return nil }
@@ -262,8 +263,7 @@ enum DescriptionCast {
     }
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
-                                         known: [StoryEntity]) -> [DescriptionPerson] {
-        let hasObserver = !viewpointMentions(in: action).isEmpty
+                                         known: [StoryEntity], hasObserver: Bool) -> [DescriptionPerson] {
         let candidates = detected.map { person in
             DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
         } + annotatedMentions(in: action) + namedInteractionPartners(in: action)
@@ -351,13 +351,21 @@ enum DescriptionCast {
         var seen = Set(known.map { $0.name.normalizedName })
         let trimmed = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
         let viewpoints = viewpointMentions(in: action).map { DescriptionPerson(mention: $0, count: 1, appearance: nil) }
-        for person in completeMentions(in: action, detected: detected, known: known) + viewpoints {
+        let people = completeMentions(in: action, detected: detected, known: known, hasObserver: !viewpoints.isEmpty)
+        let labels = Set(people.map { $0.mention.normalizedName }).union(seen)
+        let annotated = viewpoints.isEmpty ? Set<String>() : Set(annotatedMentions(in: action).map { $0.mention.normalizedName })
+        let viewpointAliases = Set(viewpoints.map { $0.mention.normalizedName }.filter { short in
+            !short.contains(" ") && !annotated.contains(short) && roleKey(short).isEmpty && labels.filter { label in
+                label != short && label.split(separator: " ").last == Substring(short)
+            }.count == 1
+        })
+        for person in people + viewpoints {
             guard characters.count < 12 else { break }
             let mention = person.mention.trimmingCharacters(in: trimmed)
             let name = mention.replacingOccurrences(of: #"(?i)^(?:a|an|the|another|both|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[1-9][0-9]?)\s+"#,
                                                      with: "", options: .regularExpression)
             let key = name.normalizedName
-            guard !key.isEmpty, mention.count <= 100,
+            guard !key.isEmpty, mention.count <= 100, !viewpointAliases.contains(key),
                   let mentionRange = presentMention(of: mention, in: action),
                   !known.contains(where: { isAlias(key, for: $0.name.normalizedName) }),
                   seen.insert(key).inserted else { continue }
