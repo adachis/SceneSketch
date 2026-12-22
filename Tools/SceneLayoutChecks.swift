@@ -419,6 +419,17 @@ enum SceneLayoutChecks {
         try expect(trio[0].contains("door") && !trio[0].contains("bench") &&
                    trio[1].contains("bench") && !trio[1].contains("window") && trio[2].contains("window"),
                    "Each action in a three-performer sentence stays with its subject")
+        if let office = catalog.set(for: "set.office"),
+           let standing = catalog.poses.first(where: { $0.id == "pose.stand_neutral" }) {
+            let front = LayoutGeometry.Mark(id: "front", feature: "desk", direction: "customer", uses: ["customer"],
+                                            position: SIMD3(0, 0, 1), yaw: 0)
+            let back = LayoutGeometry.Mark(id: "back", feature: "desk", direction: "service", uses: ["service"],
+                                           position: SIMD3(0, 0, -1), yaw: 180)
+            let desk = ScenePlacementCue.find(in: "She leans along the front edge of the desk.", set: office)
+            let marks = desk?.preferences(spots: [], sideMarks: [front, back], pose: standing)
+            try expect(marks?[front.id] != nil && marks?[back.id] == nil,
+                       "An edge named after along retains its direction")
+        }
         if let bedroom = catalog.set(for: "set.bedroom_small"),
            let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
             let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)

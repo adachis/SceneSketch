@@ -618,6 +618,7 @@ struct SceneLayout: Sendable {
         ).flatMap { lowerAction[$0].split(separator: " ").last }.map(String.init) : nil
         let groupNames = names.map { $0.replacingOccurrences(of: #" #[0-9]+$"#, with: "", options: .regularExpression) }
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
+        let sharedRoute = anchorCues.filter { $0?.namesRoute == true }.count > 1
         var formationActors = Set<Int>()
         for (index, character) in characters.enumerated() {
             let code = codes[index]
@@ -659,9 +660,7 @@ struct SceneLayout: Sendable {
                 else { nil }
             let markRequest = if let exchangeSide, let handoffSurface { sideRequest + " \(exchangeSide) side of the \(handoffSurface)" }
                 else { sideRequest }
-            let sideMarks = (geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []).filter {
-                characters.count > 1 || decision.pose.group == "locomotion" || !$0.mark.uses.contains("lane")
-            }
+            let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []
             var explicitMarks = anchorCues[index]?.preferences(
                 spots: spots, sideMarks: sideMarks.map { $0.mark }, pose: decision.pose
             ) ?? [:]
@@ -817,7 +816,8 @@ struct SceneLayout: Sendable {
                 }
                 for (mark, score) in sideMarks {
                     spotSlot.labels[mark.id] = mark.label
-                    spotSlot.preferences[mark.id] = travelingAlongFeature ? score - 8 : score
+                    let alternateLane = mark.uses.contains("lane") && !sharedRoute && !travelers.contains(index)
+                    spotSlot.preferences[mark.id] = score - (travelingAlongFeature ? 8 : 0) - (alternateLane ? 22 : 0)
                     if let exchangeSide, mark.uses.contains(exchangeSide) {
                         spotSlot.preferences[mark.id, default: 0] += 14
                     }

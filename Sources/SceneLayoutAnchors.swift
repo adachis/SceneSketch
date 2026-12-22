@@ -34,11 +34,15 @@ struct ScenePlacementCue {
                 options: .regularExpression
             )
             let noun = boundary.map { String(target[..<$0.lowerBound]) } ?? target
+            let namedSide = noun.range(of: #"\b(?:front|back|left|right)(?=\s+(?:edge|side)\s+of\b)"#,
+                                       options: .regularExpression).flatMap { range -> Relation? in
+                noun[range] == "back" ? .behind : Relation(rawValue: String(noun[range]))
+            }
             let relation: Relation = switch text[lead] {
             case "on": Relation.on
             case "at the edge of": Relation.edge
             case "in": Relation.inObject
-            case "along", "alongside": Relation.along
+            case "along", "alongside": namedSide ?? .along
             case "behind", "at the back of", "on the back side of", "on the back edge of": Relation.behind
             case "in front of", "on the front side of", "on the front edge of": Relation.front
             case "on the left side of", "on the left edge of", "to the left of": Relation.left
@@ -46,11 +50,8 @@ struct ScenePlacementCue {
             case "at the top of", "at the head of": Relation.top
             case "at the bottom of", "at the foot of": Relation.bottom
             case "at the end of": Relation.end
-            case "at", "by": Relation.at
-            default:
-                if SceneLayoutRules.matches(#"\bfront (?:edge|side) of\b"#, noun) { .front }
-                else if SceneLayoutRules.matches(#"\bback (?:edge|side) of\b"#, noun) { .behind }
-                else { .near }
+            case "at", "by": namedSide ?? .at
+            default: namedSide ?? .near
             }
             let hasBarStools = (set.spots ?? []).contains { $0.kind == "seat" && $0.id.hasPrefix("stool_") }
             let cue = Self(phrase: noun, relation: relation, hasBarStools: hasBarStools, onFloor: floor)
@@ -100,6 +101,8 @@ struct ScenePlacementCue {
 
     var namesStool: Bool { matches("stool") }
 
+    var namesRoute: Bool { matches("path") }
+
     var impliesSeating: Bool { namesSeat && [.on, .inObject, .edge].contains(relation) }
 
     var favorsGround: Bool {
@@ -109,7 +112,7 @@ struct ScenePlacementCue {
     func preferences(spots: [CatalogSpotInfo], sideMarks: [LayoutGeometry.Mark], pose: CatalogPoseInfo) -> [String: Float] {
         let seated = pose.layoutPosture == .sitting && pose.id != "pose.sit_floor"
         let supported = seated || pose.layoutPosture == .lying && !onFloor
-        let routeEdge = matches("path") && [.near, .edge].contains(relation)
+        let routeEdge = namesRoute && [.near, .edge].contains(relation)
         var result: [String: Float] = [:]
         for spot in spots where matches(spot) {
             let support = spot.kind == "seat" || spot.kind == "bed"
