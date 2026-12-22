@@ -259,7 +259,8 @@ extension SceneLayout {
             } else { nil }
             faceProps.append(faceProp)
             var seenProps = Set<String>()
-            let namedProps = [faceProp?.id, workingProp?.id].compactMap { $0 } + Array(localProps.reversed()) + mentions.map(\.id)
+            let retrieved = descriptionDriven ? SceneLayoutRules.retrievedProp(in: activity, catalog: props) : nil
+            let namedProps = [faceProp?.id, workingProp?.id, retrieved].compactMap { $0 } + Array(localProps.reversed()) + mentions.map(\.id)
             let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
             let heldOptions = silent ? [previousProps.first ?? "none"] : instruments + ["none"] + Array(candidates.prefix(8))
@@ -276,6 +277,7 @@ extension SceneLayout {
                 for instrument in instruments { held.preferences[instrument] = 6 }
                 if let faceProp { held.preferences[faceProp.id, default: 0] += 21 }
                 if let workingProp { held.preferences[workingProp.id, default: 0] += 22 }
+                if let retrieved { held.preferences[retrieved, default: 0] += 16 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,
                     activity
@@ -287,6 +289,8 @@ extension SceneLayout {
             held.labels["none"] = "empty hands"
             var optionsByPosture: [String: [String]] = [:]
             var posePreferences: [String: Float] = [:]
+            let unaidedGaze = descriptionDriven && localProps.isEmpty && previousProps.isEmpty && instruments.isEmpty &&
+                SceneLayoutRules.matches(#"\b(?:turn\w*|glanc\w*|look\w*)\s+(?:to (?:look|glance|face)\b|towards?\b|(?:right |straight )?(?:up|down|back|across|at)\b)"#, activity)
             for stance in postures {
                 let compatible = byPosture[stance, default: []]
                 let ranked = SceneLayoutRules.rank(compatible.map { ($0.id, $0.tags ?? []) },
@@ -364,6 +368,11 @@ extension SceneLayout {
                 if role.posture != nil && localProps.isEmpty {
                     for propPose in compatible where propPose.requiredProp != nil {
                         posePreferences[propPose.id, default: 0] -= 3
+                    }
+                }
+                if unaidedGaze {
+                    for propPose in compatible where propPose.group == "lean_look" && propPose.requiredProp != nil {
+                        posePreferences[propPose.id, default: 0] -= 18
                     }
                 }
                 if (backgroundForShoulder || cameraBehind || peerGaze != nil) && !bodyTurn {

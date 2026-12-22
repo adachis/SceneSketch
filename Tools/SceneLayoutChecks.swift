@@ -446,6 +446,10 @@ enum SceneLayoutChecks {
         }
         try expect(SceneLayoutRules.actionPoses(in: "he collapses face down onto the rug", insideVehicle: false)
             .first == "pose.lie_floor_facedown", "An explicitly prone fall can finish lying face down")
+        try expect(SceneLayoutRules.actionPoses(in: "she reaches across a table", insideVehicle: false)
+            .first == "pose.reach_lean", "An extended reach offers a matching posture")
+        try expect(SceneLayoutRules.retrievedProp(in: "she takes out a phone from her backpack", catalog: catalog.props) == "prop.smartphone",
+                   "The retrieved object is distinguished from its container")
         let companions = ["Cora", "Drew"]
         let roles = companions.map { _ in DescriptionBlocking.Role() }
         let beside = "Cora and Drew sit beside each other, looking out over the trail."

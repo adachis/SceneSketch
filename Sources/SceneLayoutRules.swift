@@ -381,6 +381,11 @@ enum SceneLayoutRules {
             (#"\b(?:crouch\w*|squat\w*|ducks? down)\b"#, "pose.crouch_hide"),
             (#"\blean\w*[^.!?]{0,45}\b(?:counter|bar|desk|table|island)\b"#, "pose.lean_counter"),
             (#"\b(?:glanc\w*|look\w*|looked|turn\w*) (?:back|over (?:his|her|their) shoulder)\b"#, "pose.look_back_shoulder"),
+            (#"\bturn\w*\s+(?:(?:his|her|their) (?:head|shoulders?)\s+)?(?:to (?:look|glance|face)|towards?)\b"#,
+             seated ? "pose.sit_turn_look" : "pose.look_back_shoulder"),
+            (#"\breach(?:es|ed|ing)?\s+(?:over|across|past)\b"#, "pose.reach_lean"),
+            (#"\breach(?:es|ed|ing)?\s+(?:out|forward|into|for|to|toward|back|down)\b"#, "pose.reach_forward"),
+            (#"\b(?:lift\w*|hoist\w*|rais\w*)\b[^.!?;,]{0,40}\b(?:heavy|with (?:both|two) hands)\b"#, "pose.lift_two_hands"),
             (#"\b(?:reads?|reading)\b"#, seated ? "pose.sit_read" : "pose.stand_read"),
             (#"\b(?:hugs?|hugging|hugged|embrac(?:e|es|ing|ed)|to hug)\b"#, "pose.hug"),
         ]
@@ -421,6 +426,15 @@ enum SceneLayoutRules {
 
     static func showingHeldObject(in text: String) -> Bool {
         matches(#"\b(?:holds?|holding|held|lifts?|lifting|lifted) up\b|\b(?:raises?|raising|raised)\s+[^.!?;]{1,40}\b(?:to show|for .+ to see)\b"#, text)
+    }
+
+    static func retrievedProp(in text: String, catalog: [CatalogPropInfo]) -> String? {
+        let takeOut = #"\b(?:pull\w*|takes?|taking|took|draw\w*|drew|lift\w*|retriev\w*)\s+(?:out|free)\s+"#
+        guard let cue = text.range(of: takeOut, options: [.regularExpression, .backwards]) else { return nil }
+        let rest = String(text[cue.upperBound...].prefix { !".!?;,".contains($0) })
+        let source = rest.range(of: #"\b(?:from|out of)\b"#, options: .regularExpression)
+        let object = source.map { String(rest[..<$0.lowerBound]) } ?? rest
+        return propCandidates(in: object, catalog: catalog).first?.id
     }
 
     static func pageTurn(in text: String) -> Bool {
