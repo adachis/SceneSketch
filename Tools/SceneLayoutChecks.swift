@@ -411,6 +411,24 @@ enum SceneLayoutChecks {
                    "POV and shoulder cues identify the foreground actor and use short names")
         try expect(SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
                    .first?.id.hasPrefix("stool") == true, "Seat cues select a physical seat")
+        if let bedroom = catalog.set(for: "set.bedroom_small"),
+           let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
+            let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)
+            let scores = cue?.preferences(spots: bedroom.spots ?? [], sideMarks: [], pose: chairPose) ?? [:]
+            try expect(scores["desk_1", default: 0] > 20 && scores["bed_1"] == nil,
+                       "The named desk outranks unrelated seating in the same room")
+            let gaze = ScenePlacementCue.find(in: "He glances at the window.", set: bedroom)
+            try expect(gaze == nil, "A gaze target does not establish a placement")
+        }
+        if let bar = catalog.set(for: "set.bar"), let geometry = bar.geometry {
+            let spots = bar.spots ?? []
+            let original = spots.filter { $0.id.hasPrefix("stool_") }.compactMap { LayoutGeometry.vector($0.position) }
+            let discovered = geometry.extraStoolPlacements(in: spots)
+                .compactMap { SceneLayoutBlocking.position($0.placement, in: spots) }
+            try expect(discovered.count == 2 && discovered.allSatisfy { point in
+                original.allSatisfy { hypot($0.x - point.x, $0.z - point.z) > 0.55 }
+            }, "Stool meshes contribute distinct existing seats")
+        }
 
         guard let trail = catalog.set(for: "set.forest_trail") else { throw SceneLayoutError.unavailableCatalog }
         func actor(_ id: String, _ point: SIMD3<Double>, _ relation: [String: JSONValue] = [:]) -> JSONValue {

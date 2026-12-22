@@ -65,6 +65,28 @@ struct LayoutQuestionGroup: Sendable {
             return value
         }
     }
+
+    func trace(_ values: [String]) {
+        guard LayoutDecisionTrace.enabled else { return }
+        var answers: [String: String] = [:]
+        for (slot, value) in zip(slots, values) {
+            let options = slot.options(after: answers).map { option in
+                let preference = slot.preferences[option, default: 0]
+                return preference == 0 ? option : "\(option) (\(preference))"
+            }
+            LayoutDecisionTrace.write("\(slot.name) → \(value) | \(options.joined(separator: ", "))")
+            answers[slot.name] = value
+        }
+    }
+}
+
+enum LayoutDecisionTrace {
+    static let enabled = ProcessInfo.processInfo.environment["SCENESKETCH_LAYOUT_TRACE"] == "1"
+
+    static func write(_ message: String) {
+        guard enabled else { return }
+        FileHandle.standardError.write(Data("layout: \(message)\n".utf8))
+    }
 }
 
 protocol SceneLayoutChoosing: Sendable {
@@ -387,7 +409,9 @@ struct SceneLayout: Sendable {
         let group = LayoutQuestionGroup(context: context, slots: slots)
         let active = group.activeSlots
         let values = active.isEmpty ? [] : try await model.choose(context: context, slots: active, scratchpad: scratchpad)
-        return try group.resolving(values)
+        let resolved = try group.resolving(values)
+        group.trace(resolved)
+        return resolved
     }
 
     private func layoutShot(
@@ -395,6 +419,7 @@ struct SceneLayout: Sendable {
         action: String, period: ProductionPeriod, previous: JSONValue?, setSubstitution: JSONValue?,
         looks: [UUID: JSONValue], unlisted: Set<UUID>
     ) async throws -> (JSONValue, CameraShot) {
+        LayoutDecisionTrace.write("shot \(action)")
         let spots = set.spots ?? []
         let spotIDs = spots.map(\.id)
         let windows = spots.filter { $0.kind == "window" }.map(\.id)
@@ -428,6 +453,7 @@ struct SceneLayout: Sendable {
         let names = characters.map(\.name)
         let sexes = characters.map { looks[$0.id]?["sex"]?.stringValue }
         let actorActions = SceneLayoutRules.actorActions(names, in: action, sexes: sexes, descriptionDriven: descriptionDriven)
+        let anchorCues = actorActions.map { descriptionDriven ? ScenePlacementCue.find(in: $0, set: set) : nil }
         let groupTargets = descriptionDriven ? actorActions.enumerated().map {
             DescriptionBlocking.groupTarget(for: $0.offset, names: names, activity: $0.element)
         } : names.map { _ in [Int]() }
@@ -445,7 +471,8 @@ struct SceneLayout: Sendable {
             ? SceneLayoutRules.vehicleSeats(names: names, activities: actorActions, action: action) : nil
         let decisions = try await characterChoices(action: action, characters: characters, codes: codes, set: set,
                                                    poses: validPoses, props: validProps, priorCast: priorCast.merging(pinnedByID) { _, pin in pin },
-                                                   actorActions: actorActions, roles: roles, namedVehicleSeats: vehicleSeats)
+                                                   actorActions: actorActions, roles: roles, namedVehicleSeats: vehicleSeats,
+                                                   anchorCues: anchorCues)
         let namePatterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
         let lowerAction = action.lowercased()
         let cameraDepth = descriptionDriven ? SceneLayoutRules.cameraDepth(in: action, names: names) : nil
@@ -465,6 +492,8 @@ struct SceneLayout: Sendable {
             }
         }
         let geometry = descriptionDriven ? set.geometry : nil
+        let extraStools = anchorCues.contains { $0?.namesStool == true }
+            ? geometry?.extraStoolPlacements(in: spots) ?? [] : []
         let namedSurfaces = geometry?.features.filter {
             ($0.label.contains("table") || $0.label.contains("counter") || ["desk", "bar", "island"].contains($0.label)) &&
                 LayoutGeometry.mentions($0.label, in: lowerAction)
@@ -519,6 +548,7 @@ struct SceneLayout: Sendable {
         var slots: [LayoutSlot] = []
         var castContext: [String] = []
         var actorSpots: [[String]] = []
+        var anchorPreferences: [[String: Float]] = []
         var spatialRelations: [Int: Int] = [:]
         var jointRelations: [SceneLayoutJointStaging.Relation] = []
         let supportKinds = Set(["seat", "bed", "table", "counter"])
@@ -610,6 +640,12 @@ struct SceneLayout: Sendable {
             let markRequest = if let exchangeSide, let handoffSurface { sideRequest + " \(exchangeSide) side of the \(handoffSurface)" }
                 else { sideRequest }
             let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []
+            var explicitMarks = anchorCues[index]?.preferences(
+                spots: spots, sideMarks: sideMarks.map { $0.mark }, pose: decision.pose
+            ) ?? [:]
+            let meshSeats = seated && anchorCues[index]?.namesStool == true ? extraStools.map { $0.token } : []
+            for token in meshSeats { explicitMarks[token] = 43 }
+            anchorPreferences.append(explicitMarks)
             let oppositeSideMarks = if !dividers.isEmpty && characters.count == 2 {
                 geometry?.sideOptions(for: dividers.map(\.label).joined(separator: " "), pose: decision.pose) ?? []
             } else { [(mark: LayoutGeometry.Mark, preference: Float)]() }
@@ -683,13 +719,16 @@ struct SceneLayout: Sendable {
                 let selectedTarget = decision.facing.split(separator: ":", maxSplits: 1)
                 let facedSpot = selectedTarget.count == 2 && spotIDs.contains(String(selectedTarget[1]))
                     ? [String(selectedTarget[1])] : []
-                let preferred = [specificSpot].compactMap { $0 } + named + facedSpot
+                let anchorMarks = explicitMarks.keys.sorted {
+                    explicitMarks[$0] == explicitMarks[$1] ? $0 < $1 : explicitMarks[$0, default: 0] > explicitMarks[$1, default: 0]
+                }
+                let preferred = anchorMarks + [specificSpot].compactMap { $0 } + named + facedSpot
                 let suitable = seated ? availableSeats.map(\.id) : actionMarks.map(\.id)
                 let floor = SceneLayoutBlocking.floorRequested(localAction)
                 let allowed = Set(spots.filter { SceneLayoutBlocking.supports(decision.pose, at: $0, floor: floor, in: set) }.map(\.id))
                 let canUseCenter = SceneLayoutBlocking.supports(decision.pose, at: nil, floor: floor, in: set)
                 let keep = canStay && SceneLayoutBlocking.supports(decision.pose, at: previousSpot, floor: floor, in: set)
-                spotOptions = (keep ? ["keep"] : []) + [helper].compactMap { $0 } + sideMarks.map { $0.mark.id } + nearFurniture
+                spotOptions = (keep ? ["keep"] : []) + [helper].compactMap { $0 } + sideMarks.map { $0.mark.id } + nearFurniture + meshSeats
                     + oppositeSideMarks.map { $0.mark.id }
                     + (preferred + suitable + spotIDs).filter(allowed.contains)
                     + (canUseCenter ? ["center"] : [])
@@ -811,6 +850,11 @@ struct SceneLayout: Sendable {
                 if seated, let mark = availableSeats.first?.id, mark != "table_1" {
                     spotSlot.preferences[mark, default: 0] += 1
                 }
+                for mark in spotSlot.options {
+                    let anchorScore = mark == "keep" ? previousSpot.flatMap { explicitMarks[$0.id] } : explicitMarks[mark]
+                    if let anchorScore { spotSlot.preferences[mark, default: 0] += anchorScore }
+                }
+                for token in meshSeats { spotSlot.labels[token] = "another seat at the bar on a distinct stool" }
             }
             var relationSlot = LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation)
             if let leader = namedFollowers[index] {
@@ -1122,6 +1166,7 @@ struct SceneLayout: Sendable {
         }
         func placementCandidates(_ token: String, for pose: CatalogPoseInfo,
                                  relativeTo peers: [Int: JSONValue]? = nil) -> [JSONValue] {
+            if let extra = extraStools.first(where: { $0.token == token }) { return [extra.placement] }
             if token.hasPrefix("relative:") {
                 let pieces = token.split(separator: ":")
                 guard pieces.count == 3, let relation = LayoutRelation(rawValue: String(pieces[1])),
@@ -1176,7 +1221,7 @@ struct SceneLayout: Sendable {
             return LayoutSlot("mark", explicit + actorSpots[index]).options
         }
         let joint: [Int: SceneLayoutJointStaging.Mark]
-        if descriptionDriven && characters.count > 1 {
+        if descriptionDriven && (characters.count > 1 || anchorCues.contains { $0 != nil }) {
             let relativeTokens = characters.indices.map { index in markChoices(for: index).filter { $0.hasPrefix("relative:") } }
             let cameraOrigin = vantages.first(where: { $0.id == all.last })?.point
             if let cameraOrigin, angle == "low" {
@@ -1191,6 +1236,7 @@ struct SceneLayout: Sendable {
             let furnitureCues = motionActions.map { local in
                 geometry.map { SceneLayoutJointStaging.furnitureCues(for: local, geometry: $0) } ?? []
             }
+            let anchorPoints = anchorCues.map { $0?.targets(in: set) ?? [] }
             let corridorScores = actorActions.enumerated().map { index, local in
                 let activity = index == cameraDepth?.anchor ? "in the foreground"
                     : index == cameraDepth?.target ? "at the far end of the corridor" : local.lowercased()
@@ -1214,6 +1260,10 @@ struct SceneLayout: Sendable {
                 let mark = SceneLayoutJointStaging.Mark(token: token, placement: placement, point: point,
                     yaw: yaw, support: support, posture: pose.layoutPosture, score: score)
                 let affinity = furnitureCues[index].reduce(0.0) { $0 + $1.score(at: mark) }
+                let namedMark = anchorPreferences[index][token] != nil ||
+                    (token == "keep" && spot.map { anchorPreferences[index][$0.id] != nil } == true)
+                let distance = anchorPoints[index].map { hypot($0.x - point.x, $0.z - point.z) }.min()
+                let proximity = namedMark ? 0 : distance.map { 19 - 9 * $0 } ?? 0
                 let clearance: Double
                 if let cameraOrigin, index != cameraDepth?.anchor, angle != "high" {
                     let needsFloorRoom = angle == "low" && [LayoutPosture.kneeling, .crouching, .lying].contains(pose.layoutPosture)
@@ -1221,7 +1271,7 @@ struct SceneLayout: Sendable {
                     clearance = max(0, (needsFloorRoom ? 1.25 : 0.65) - distance) * 18
                 } else { clearance = 0 }
                 return .init(token: token, placement: placement, point: point, yaw: yaw,
-                             support: support, posture: pose.layoutPosture, score: score + affinity - clearance,
+                             support: support, posture: pose.layoutPosture, score: score + affinity + proximity - clearance,
                              poseOverride: poseOverride)
             }
             let base = characters.indices.map { index -> [SceneLayoutJointStaging.Mark] in
@@ -1312,6 +1362,12 @@ struct SceneLayout: Sendable {
                 }
             }
             joint = SceneLayoutJointStaging.solve(domains, relations: jointRelations) ?? [:]
+            if LayoutDecisionTrace.enabled {
+                for (index, domain) in domains.enumerated() {
+                    let scores = domain.map { "\($0.token) (\($0.score)) at \($0.point)" }
+                    LayoutDecisionTrace.write("joint \(codes[index]) → \(joint[index]?.token ?? "none") | \(scores.joined(separator: ", "))")
+                }
+            }
         } else {
             joint = [:]
         }

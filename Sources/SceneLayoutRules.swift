@@ -87,11 +87,12 @@ enum SceneLayoutRules {
         let vehicleInterior = matches(#"\b(?:windshield|windscreen|passenger seat|driver['’]s seat|back seat|behind the wheel|at the wheel|parked car interior)\b"#, text)
         let waitingArea = matches(#"\bwaiting (?:room|area|lounge)\b"#, text)
         let namedHospital = matches(#"\b(?:hospital|clinic)\s+(?:reception|corridor|hallway|entrance|waiting)\b"#, text)
+            || matches(#"\b(?:reception (?:desk|counter|area)|receptionist)\b"#, text)
         let namedBedroom = matches(#"\bbedroom\s+(?:desk|bed|window|door|doorway|dresser)\b"#, text)
         let placeTerms: [(String, String)] = [
             (#"\b(?:hallways?|halls?|lockers?|corridors?|lobb(?:y|ies))\b"#, "corridor"),
             (#"\b(?:porch|stoop|front steps|back steps)\b"#, "porch"),
-            (#"\b(?:streets?|sidewalks?|storefronts?|crosswalks?)\b"#, "street"),
+            (#"\b(?:streets?|sidewalks?|storefronts?|crosswalks?|curbs?|intersections?|city blocks?|street corners?)\b|\b(?:toward|around|across) (?:a|the) corner\b"#, "street"),
             (#"\b(?:park|wooded path|forest path|trail)\b"#, "trail"),
         ]
         let places = placeTerms.filter { matches($0.0, text) }.map(\.1)
@@ -100,14 +101,22 @@ enum SceneLayoutRules {
         let outsideEntrance = matches(#"\b(?:front door|entrance|steps|doorway)\s+(?:to|of)\s+(?:a |the )?(?:house|home)\b|\b(?:outside|up to|in front of)\s+(?:of )?(?:a |the |their |his |her )?(?:house|home)\b"#, text)
         let houseApproach = matches(#"\b(?:up (?:the |a )?path (?:to|toward)|walk\w* (?:up to|toward)|approach\w*)\s+(?:a |the |their |his |her )?(?:house|home)\b"#, text)
         return Dictionary(uniqueKeysWithValues: options.map { set in
-            var score: Float = namedRooms.contains(set.id) ? 6 : 0
+            var score: Float = namedRooms.contains(set.id) ? 18 : 0
+            let setName = (set.id.split(separator: ".").last ?? "")
+                .replacingOccurrences(of: "_", with: " ")
+            let room = setName == "bedroom small" ? "bedroom" : setName
+            let namedPlace = matches(
+                #"\b(?:at|in|inside|within|on|along|down|through|from|into|across)\s+(?:(?:the|a|an|his|her|their|my|our|your)\s+)?"#
+                    + NSRegularExpression.escapedPattern(for: room) + #"\b"#, text
+            )
+            if namedPlace { score += 20 }
             let spots = set.spots ?? []
             let setting = vocabulary([set.id, set.name, set.description ?? ""]
                 .joined(separator: " ") + " " + (set.tags ?? []).joined(separator: " "))
             let marks = vocabulary(spots.map(\.id).joined(separator: " "))
             for place in places {
-                if setting.contains(place) { score += 4.5 }
-                else if marks.contains(place) { score += 3.5 }
+                if setting.contains(place) { score += 14 }
+                else if marks.contains(place) { score += 6 }
             }
             if roomAndPassage {
                 let room = set.name.lowercased()
@@ -125,8 +134,8 @@ enum SceneLayoutRules {
             }
             if vehicleInterior, (set.spots ?? []).contains(where: { $0.id == "driver_seat" }) { score += 5 }
             if waitingArea, set.interior == true, (set.spots ?? []).contains(where: { $0.id.hasPrefix("bench_") }) { score += 5 }
-            if namedHospital && setting.contains("hospital") { score += 12 }
-            if namedBedroom && setting.contains("bedroom") { score += 10 }
+            if namedHospital && setting.contains("hospital") { score += 18 }
+            if namedBedroom && setting.contains("bedroom") { score += 18 }
             return (set.id, score)
         })
     }

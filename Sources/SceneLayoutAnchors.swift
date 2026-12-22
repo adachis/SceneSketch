@@ -1,0 +1,153 @@
+import Foundation
+
+/// A place stated in one performer's action clause.
+struct ScenePlacementCue {
+    private enum Relation: String {
+        case at, on, inObject = "in", near, behind, front, left, right, end, bottom, top
+    }
+
+    private let phrase: String
+    private let relation: Relation
+    let onFloor: Bool
+
+    static func find(in activity: String, set: CatalogSetInfo) -> Self? {
+        let text = activity.lowercased()
+        let floor = SceneLayoutBlocking.floorRequested(text)
+        let pattern = #"(?<!from )\b(on the (?:left|right|front|back) (?:side|edge) of|to the (?:left|right) of|at the (?:head|foot|edge|end|top|bottom) of|in front of|at the back of|next to|by|beside|near|behind|against|alongside|along|at|on|in)\s+(?=([^.!?;,:]{1,85}))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) {
+            guard let lead = Range(match.range(at: 1), in: text),
+                  let tail = Range(match.range(at: 2), in: text) else { continue }
+            if SceneLayoutRules.matches(
+                #"\b(?:look\w*|gaz\w*|glanc\w*|star\w*|peer\w*|point\w*|aim\w*)\s*(?:(?:up|down|back|over)\s+)?$"#,
+                String(text[..<lead.lowerBound].suffix(40))
+            ) { continue }
+
+            let target = text[tail].split(separator: " ").prefix(7).joined(separator: " ")
+            let boundary = target.range(
+                of: #"\s+(?:as|while|and|but|where|who|with|then|facing|looking|watching|holding|stands?|sits?|walks?)\b"#,
+                options: .regularExpression
+            )
+            let noun = boundary.map { String(target[..<$0.lowerBound]) } ?? target
+            let relation: Relation = switch text[lead] {
+            case "on", "at the edge of": Relation.on
+            case "in": Relation.inObject
+            case "behind", "at the back of", "on the back side of", "on the back edge of": Relation.behind
+            case "in front of", "on the front side of", "on the front edge of": Relation.front
+            case "on the left side of", "on the left edge of", "to the left of": Relation.left
+            case "on the right side of", "on the right edge of", "to the right of": Relation.right
+            case "at the top of", "at the head of": Relation.top
+            case "at the bottom of", "at the foot of": Relation.bottom
+            case "at the end of": Relation.end
+            case "at", "by": Relation.at
+            default:
+                if SceneLayoutRules.matches(#"\bfront (?:edge|side) of\b"#, noun) { .front }
+                else if SceneLayoutRules.matches(#"\bback (?:edge|side) of\b"#, noun) { .behind }
+                else { .near }
+            }
+            let cue = Self(phrase: noun, relation: relation, onFloor: floor)
+            if (set.spots ?? []).contains(where: cue.matches) ||
+                set.geometry?.features.contains(where: { cue.matches($0.label) }) == true {
+                return cue
+            }
+        }
+        return nil
+    }
+
+    private func matches(_ label: String) -> Bool {
+        if label == "door" || label == "doorway" || label.hasSuffix(" door") {
+            let qualified = label != "door" && label != "doorway"
+            return LayoutGeometry.mentions(label, in: phrase) ||
+                (!qualified && SceneLayoutRules.matches(#"\b(?:doorways?|entrances?|exits?)\b"#, phrase))
+        }
+        if label.hasSuffix(" window") { return LayoutGeometry.mentions("window", in: phrase) }
+        if label.hasPrefix("trail") || label == "path" {
+            return SceneLayoutRules.matches(#"\b(?:trail|path)\b"#, phrase)
+        }
+        if label == "stool" {
+            return LayoutGeometry.mentions(label, in: phrase) ||
+                SceneLayoutRules.matches(#"\bbar(?: counter)?$"#, phrase)
+        }
+        return LayoutGeometry.mentions(label, in: phrase)
+    }
+
+    private func matches(_ spot: CatalogSpotInfo) -> Bool {
+        let label = LayoutGeometry.featureName(spot.id)
+        if label == "desk chair" || label == "desk front" {
+            return matches("desk") || matches(label)
+        }
+        if label.hasPrefix("visitor chair") {
+            return matches("visitor chair") || (!phrase.contains("desk") && matches("chair"))
+        }
+        return matches(label)
+    }
+
+    var namesSeat: Bool {
+        ["armchair", "chair", "bench", "stool", "booth", "couch", "bed", "desk", "table", "porch steps"]
+            .contains(where: matches)
+    }
+
+    var namesBed: Bool { matches("bed") && [.on, .inObject, .at].contains(relation) }
+
+    var namesStool: Bool { matches("stool") }
+
+    var favorsGround: Bool {
+        onFloor || !namesSeat || [.near, .behind, .front, .left, .right, .end, .bottom, .top].contains(relation)
+    }
+
+    func preferences(spots: [CatalogSpotInfo], sideMarks: [LayoutGeometry.Mark], pose: CatalogPoseInfo) -> [String: Float] {
+        let seated = pose.layoutPosture == .sitting && pose.id != "pose.sit_floor"
+        let supported = seated || pose.layoutPosture == .lying && !onFloor
+        var result: [String: Float] = [:]
+        for spot in spots where matches(spot) {
+            let support = spot.kind == "seat" || spot.kind == "bed"
+            guard supported == support else { continue }
+            // The counter mark is an approach point. Furniture mesh bounds govern clearance.
+            result[spot.id] = [.at, .on, .inObject].contains(relation) || supported ? 44 : 38
+        }
+        guard !supported else { return result }
+
+        let side: [String] = switch relation {
+        case .behind: ["service", "back"]
+        case .front: ["customer", "front"]
+        case .left: ["left"]
+        case .right: ["right"]
+        case .end: ["end"]
+        case .bottom: ["foot", "front"]
+        case .top: ["head", "back"]
+        default: []
+        }
+        for mark in sideMarks where matches(mark.feature) {
+            if side.isEmpty {
+                result[mark.id] = [.near, .inObject].contains(relation) || onFloor ? 45 : 42
+            } else if let rank = side.firstIndex(where: mark.uses.contains) {
+                result[mark.id] = 49 - Float(rank) * 2
+            }
+        }
+        return result
+    }
+
+    func targets(in set: CatalogSetInfo) -> [SIMD3<Double>] {
+        let features = set.geometry?.features.filter { matches($0.label) } ?? []
+        let targets = features.map { feature -> SIMD3<Double> in
+            let box = feature.bounds
+            let spot = set.spots?.first { $0.id == feature.spot }
+            let yaw = (spot?.yaw ?? 0) * .pi / 180
+            let front = SIMD3(-sin(yaw), 0, -cos(yaw))
+            let right = SIMD3(-front.z, 0, front.x)
+            let direction: SIMD3<Double> = switch relation {
+            case .behind, .top: -front
+            case .front, .bottom: front
+            case .left: -right
+            case .right: right
+            default: .zero
+            }
+            let half = (box.max - box.min) / 2
+            let extent = abs(direction.x) * half.x + abs(direction.z) * half.z
+            return box.center + direction * (extent + 0.28)
+        }
+        if !targets.isEmpty { return targets }
+        return (set.spots ?? []).filter(matches).compactMap { LayoutGeometry.vector($0.position) }
+    }
+}

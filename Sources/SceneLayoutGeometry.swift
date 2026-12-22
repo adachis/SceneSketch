@@ -171,6 +171,24 @@ struct LayoutGeometry: Equatable, Sendable {
                      min(limits.y - 0.1, max(-limits.y + 0.1, point.z)))
     }
 
+    func extraStoolPlacements(in spots: [CatalogSpotInfo]) -> [(token: String, placement: JSONValue)] {
+        let stools = spots.filter { $0.kind == "seat" && Self.featureName($0.id) == "stool" }
+        let reference = stools.compactMap { spot in Self.vector(spot.position).map { (spot, $0) } }
+        return features.compactMap { feature in
+            guard feature.label == "stool",
+                  let (spot, point) = reference.min(by: {
+                      feature.bounds.distance(to: $0.1) < feature.bounds.distance(to: $1.1)
+                  }),
+                  feature.bounds.distance(to: point) > 0.25 else { return nil }
+            let center = feature.bounds.center
+            let offset = [center.x - point.x, 0, center.z - point.z]
+            let placement: JSONValue = .object([
+                "spot": .string(spot.id), "offset": .array(offset.map(JSONValue.double)),
+            ])
+            return ("support:" + feature.node, placement)
+        }
+    }
+
     static func vector(_ values: [Double]?) -> SIMD3<Double>? {
         guard let values, values.count == 3, values.allSatisfy(\.isFinite) else { return nil }
         return SIMD3(values[0], values[1], values[2])
@@ -198,7 +216,7 @@ struct LayoutGeometry: Equatable, Sendable {
     }
 
     private static func matchesFurniture(_ label: String) -> Bool {
-        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|boulder|porch|fence|storefront|exterior)\b"#, label)
+        SceneLayoutRules.matches(#"\b(?:bed|desk|table|counter|chair|couch|bench|stove|sink|stool|booth|car|cabinet|dresser|refrigerator|boulder|porch|fence|storefront|exterior)\b"#, label)
     }
 
     static func mentions(_ feature: String, in text: String) -> Bool {
