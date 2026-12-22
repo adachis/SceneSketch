@@ -95,7 +95,7 @@ enum DescriptionCast {
         return matches.compactMap { Range($0.range(at: 1), in: action).map { String(action[$0]) } }
     }
 
-    private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?)"#
+    private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?|clients?|employees?|supervisors?|volunteers?|orderl(?:y|ies)|attendants?|servers?|waiters?|waitress(?:es)?|cyclists?|riders?|vendors?|lawyers?|counselors?|teachers?|students?|workers?|soldiers?|applicants?|directors?|performers?|patients?)"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     private static let visibleBody = #"(?:eyes?|face|head|hands?|wrists?|arms?|elbows?|shoulders?|backs?|feet|legs?|knees?|body|silhouette|point of view|pov)"#
     private static let spatialPreamble = #"(?:(?:above|at|behind|below|beneath|beside|by|from|in|near|of|on|over|past|through|toward|under|with)\s+)*"#
@@ -129,7 +129,7 @@ enum DescriptionCast {
 
     private static func roleMentions(in action: String) -> [DescriptionPerson] {
         let modifiers = #"(?:young|little|older|old|elderly|small|tall|seated|standing|front|rear|back[- ]seat)"#
-        let article = "(?:a|an|the|his|her|their|my|your|" + numberWords.joined(separator: "|") + "|[2-9]|1[0-2])"
+        let article = "(?:a|an|the|his|her|their|my|your|another|both|" + numberWords.joined(separator: "|") + "|[2-9]|1[0-2])"
         let pattern = "(?i)\\b(" + article + ")\\s+((?:" + modifiers + "\\s+){0,3}" + personRoles + ")\\b(?!['’]s)"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         var seen = Set<String>()
@@ -140,7 +140,7 @@ enum DescriptionCast {
             guard !key.isEmpty, seen.insert(key).inserted else { return nil }
             let quantifier = action[determiner].lowercased()
             let count = Int(quantifier) ?? numberWords.firstIndex(of: quantifier).map { $0 + 1 }
-            return DescriptionPerson(mention: String(action[phrase]), count: count ?? 1, appearance: nil)
+            return DescriptionPerson(mention: String(action[phrase]), count: count ?? (quantifier == "both" ? 2 : 1), appearance: nil)
         }
     }
 
@@ -155,6 +155,9 @@ enum DescriptionCast {
         case "people": "person"
         case "wives": "wife"
         case "babies": "baby"
+        case "orderlies": "orderly"
+        case "waitresses": "waitress"
+        case "waitress": "waitress"
         default: role.hasSuffix("s") ? String(role.dropLast()) : role
         }
     }
@@ -224,7 +227,7 @@ enum DescriptionCast {
         for person in completeMentions(in: action, detected: detected, known: known) + viewpoints {
             guard characters.count < 12 else { break }
             let mention = person.mention.trimmingCharacters(in: trimmed)
-            let name = mention.replacingOccurrences(of: #"(?i)^(?:a|an|the|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[1-9][0-9]?)\s+"#,
+            let name = mention.replacingOccurrences(of: #"(?i)^(?:a|an|the|another|both|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[1-9][0-9]?)\s+"#,
                                                      with: "", options: .regularExpression)
             let key = name.normalizedName
             guard !key.isEmpty, mention.count <= 100,

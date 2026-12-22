@@ -363,6 +363,7 @@ struct SceneLayout: Sendable {
                             }
                         }
                         characters = DescriptionCast.characters(in: action, detected: detected, known: characters, group: group)
+                        characters += DescriptionCast.missingPossessors(in: action, placed: characters, group: group)
                     }
                     for character in characters where result.looks[character.id] == nil {
                         let canRefresh = document.automaticCharacterLookIDs.contains(character.id) && !protectedCast.contains(character.id)
@@ -370,26 +371,12 @@ struct SceneLayout: Sendable {
                             result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
                         }
                     }
-                    func stage(_ performers: [StoryEntity]) async throws -> (JSONValue, CameraShot) {
-                        try await layoutShot(
-                            frame: frame, set: set, characters: performers, action: action, period: period,
-                            previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
-                            setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated },
-                            unlisted: Set(performers.map(\.id)).subtracting(entities.keys)
-                        )
-                    }
-                    var shot = try await stage(characters)
-                    if descriptionDriven && explicitCast == nil {
-                        let stagedIDs = Scene3DHelper.castIDs(in: shot.0)
-                        let placed = characters.filter { stagedIDs.contains($0.id) }
-                        let missing = DescriptionCast.missingPossessors(in: action, placed: placed, group: group)
-                        if !missing.isEmpty {
-                            for character in missing {
-                                result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
-                            }
-                            shot = try await stage(characters + missing)
-                        }
-                    }
+                    let shot = try await layoutShot(
+                        frame: frame, set: set, characters: characters, action: action, period: period,
+                        previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
+                        setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated },
+                        unlisted: Set(characters.map(\.id)).subtracting(entities.keys)
+                    )
                     try Task.checkCancellation()
                     let time = start.duration(to: .now).components
                     let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18

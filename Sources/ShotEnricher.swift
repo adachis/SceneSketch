@@ -122,10 +122,12 @@ enum ShotEnricher {
         func people(in description: String) async throws -> [DescriptionPerson] {
             guard let container else { throw CancellationError() }
             let shot = String(description.prefix(2400))
+            let start = ContinuousClock.now
+            defer { LayoutDecisionTrace.write("cast inference elapsed \(start.duration(to: .now))") }
             let groupMentions = DescriptionCast.groupMentions(in: shot)
             let instructions = """
             List each person physically present in the described shot. Return a JSON array only, with one entry per distinct person or group.
-            Use {"mention":"exact words from the shot","count":1,"appearance":"age, sex, and other physical traits supported by the text"}.
+            Use {"mention":"exact words from the shot","count":1,"appearance":"short explicit traits"}. Omit count for individuals and omit appearance when unknown.
             Include the performer of the main action even when only an occupation or a descriptive role identifies them. If camera wording starts the sentence, still list the people appearing in the frame.
             Use just the name for a named person. For unnamed people, copy their role or noun phrase. Resolve repeated mentions and pronouns to the same person. A lone acting pronoun can identify an unnamed person.
             Include the observer in an over-the-shoulder shot and the person whose eyes define a POV, even when the observer has no other action. Exclude people only named as owners, offscreen voices, and people only discussed. Objects, animals, and places are not people.
@@ -133,7 +135,7 @@ enum ShotEnricher {
             """
             let chat = ChatSession(
                 container, instructions: instructions,
-                generateParameters: .init(maxTokens: 384, temperature: 0),
+                generateParameters: .init(maxTokens: min(256, max(112, shot.split(whereSeparator: \.isWhitespace).count * 4)), temperature: 0),
                 additionalContext: ["enable_thinking": false]
             )
             let groupHint = groupMentions.isEmpty ? "" :
@@ -145,28 +147,14 @@ enum ShotEnricher {
             let companionHint = companions.isEmpty ? "" :
                 "\nPossible additional performers outside the named group: " + companions.joined(separator: ", ")
             let request = shot + groupHint + viewpointHint + companionHint
-            var firstValid: [DescriptionPerson]?
-            for attempt in 0..<2 {
-                let format = attempt == 0 ? "" : "\nReread who performs the visible action, even after a camera direction. List each person once. A pronoun that points back to a named person or role is the same person. Locations and furniture are never performers. Return a single JSON array with mention, count, and appearance."
-                let response = try await chat.respond(to: request + format + "\n/no_think")
-                try Task.checkCancellation()
-                if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
-                   let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)) {
-                    let ambiguousReference = people.count > 1 && people.contains { person in
-                        SceneLayoutRules.matches(#"(?i)^\s*(?:her|him|them)\s*$"#, person.mention)
-                    }
-                    if attempt > 0 {
-                        if !people.isEmpty { return people }
-                        if let firstValid, !firstValid.isEmpty { return firstValid }
-                        return try await verifySentenceSubjects(in: shot, with: container)
-                    }
-                    if !people.isEmpty && !ambiguousReference { return people }
-                    firstValid = people
-                }
-                await chat.clear()
+            let response = try await chat.respond(to: request + "\n/no_think")
+            try Task.checkCancellation()
+            if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
+               let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)),
+               !people.isEmpty {
+                return people
             }
-            if let firstValid { return firstValid }
-            throw SceneLayoutError.invalidChoices
+            return try await verifySentenceSubjects(in: shot, with: container)
         }
 
         private func verifySentenceSubjects(in shot: String, with container: ModelContainer) async throws -> [DescriptionPerson] {
