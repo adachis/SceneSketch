@@ -564,7 +564,7 @@ enum SceneLayoutRules {
                 return true
             }
             return descriptionDriven && matches(
-                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s|visitor|office|desk)\s+){0,2}(?:stool|seat|chair|bench|booth)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*|approach\w*|head(?:s|ing|ed)|enter\w*|(?:at|by|near|beside|next to)\s+(?:[\p{L}-]+\s+){0,4}?(?:window|doorway|desk|counter|sofa|stool|bench|fence|steps|sidewalk))\b"#,
+                #"^\s*(?:(?:on|in) (?:an? |the )?(?:(?:front|back|rear|passenger|driver['’]s|visitor|office|desk|porch)\s+){0,2}(?:stool|seat|chair|bench|booth|sofa|couch|bed|mattress|steps|stairs|boulder)|at the (?:steering )?wheel|carr\w*|read\w*|lean\w*|crouch\w*|kneel\w*|wait\w*|approach\w*|head(?:s|ing|ed)|enter\w*|(?:at|by|near|beside|next to)\s+(?:[\p{L}-]+\s+){0,4}?(?:window|doorway|desk|counter|sofa|stool|bench|fence|steps|sidewalk))\b"#,
                 String(tail)
             )
         }

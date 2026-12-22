@@ -100,6 +100,8 @@ struct ScenePlacementCue {
 
     var namesStool: Bool { matches("stool") }
 
+    var impliesSeating: Bool { namesSeat && [.on, .inObject, .edge].contains(relation) }
+
     var favorsGround: Bool {
         onFloor || !namesSeat || [.along, .near, .behind, .front, .left, .right, .end, .bottom, .top].contains(relation)
     }

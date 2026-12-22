@@ -411,6 +411,9 @@ enum SceneLayoutChecks {
                    "POV and shoulder cues identify the foreground actor and use short names")
         try expect(SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
                    .first?.id.hasPrefix("stool") == true, "Seat cues select a physical seat")
+        let seatedPeer = SceneLayoutRules.actorActions(["Nora", "Lee"], in: "Nora watches Lee on the couch.", descriptionDriven: true)
+        try expect(seatedPeer[0].contains("watches lee") && !seatedPeer[0].contains("couch") && seatedPeer[1].contains("couch"),
+                   "A watched performer's support stays with that performer")
         if let bedroom = catalog.set(for: "set.bedroom_small"),
            let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
             let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)

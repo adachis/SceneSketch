@@ -206,7 +206,8 @@ extension SceneLayout {
                 else if travel == "pose.sit_drive" || passenger { .sitting }
                 else if travel != nil || upright { .standing }
                 else if anchor?.favorsGround == true { .standing }
-                else if descriptionDriven && (seatCue || (role.furniture != nil && role.peer == nil)) && !upwardCue { .sitting }
+                else if descriptionDriven && (seatCue || anchor?.impliesSeating == true ||
+                    (role.furniture != nil && role.peer == nil)) && !upwardCue { .sitting }
                 else { nil }
             let orderedPostures = postures.sorted {
                 if $0 == favored { return $1 != favored }
