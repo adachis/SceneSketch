@@ -229,6 +229,7 @@ enum SceneLayoutRules {
                     if let seat = vehicleSeat(for: names[index], activity: String(text[cue])) { return seat }
                 }
             }
+            if let seat = vehicleSeat(for: "", activity: names[index]) { return seat }
             return vehicleSeat(for: names[index], activity: activities[index])
         }
         guard names.count == 2, let driver = seats.firstIndex(of: "driver_seat"),

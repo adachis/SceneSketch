@@ -182,7 +182,7 @@ enum DescriptionCast {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let mentions = regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match -> DescriptionPerson? in
             guard let phrase = Range(match.range, in: action), let owner = Range(match.range(at: 1), in: action),
-                  isVisible(phrase, in: action) else { return nil }
+                  isVisible(phrase, in: action), !vehicleSide(owner, in: action) else { return nil }
             let mention = String(action[owner])
             let role = roleKey(mention)
             guard role.isEmpty || !placed.contains(where: { roleKey($0.name) == role }) else { return nil }
@@ -190,6 +190,12 @@ enum DescriptionCast {
         }
         guard !mentions.isEmpty else { return [] }
         return Array(characters(in: action, detected: mentions, known: placed, group: group).dropFirst(placed.count))
+    }
+
+    private static func vehicleSide(_ owner: Range<String.Index>, in action: String) -> Bool {
+        let following = String(action[owner.upperBound...].prefix(24))
+        guard SceneLayoutRules.matches(#"(?i)^['’]s\s+side\b"#, following) else { return false }
+        return ["driver", "passenger"].contains(roleKey(String(action[owner])))
     }
 
     private static func roleMentions(in action: String) -> [DescriptionPerson] {
@@ -479,7 +485,7 @@ enum DescriptionCast {
         return matches.lazy.compactMap { Range($0.range, in: action) }.first { range in
             let following = String(action[range.upperBound...].prefix(40))
             // A possessive can identify an actor's body or viewpoint, but a neighbor's yard does not show the neighbor.
-            return isVisible(range, in: action) &&
+            return isVisible(range, in: action) && !vehicleSide(range, in: action) &&
                 (!SceneLayoutRules.matches(#"(?i)^['’]s\b"#, following)
                 || SceneLayoutRules.matches(#"(?i)^['’]s\s+"# + visibleBody + #"\b"#, following))
         }

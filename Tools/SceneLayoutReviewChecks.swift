@@ -402,6 +402,21 @@ enum SceneLayoutReviewChecks {
                 let seats = SceneLayoutRules.vehicleSeats(names: seatNames,
                     activities: SceneLayoutRules.actorActions(seatNames, in: carAction, descriptionDriven: true), action: carAction)
                 try expect(seats == ["passenger_seat", "driver_seat"], "Named seats stay with the actors they describe")
+                let driverSide = "From the driver's side of the van, see Mina at the wheel and Luis in the passenger seat."
+                let present = seatNames.map { StoryEntity(kind: .character, name: $0) }
+                try expect(DescriptionCast.presentMention(of: "driver", in: driverSide) == nil &&
+                           DescriptionCast.missingPossessors(in: driverSide, placed: present, group: UUID()).isEmpty,
+                           "A vehicle-side viewpoint does not add a duplicate occupant")
+                let occupants = ["woman at the wheel", "her companion"]
+                let occupantsAction = "A woman at the wheel and her companion in the passenger seat watch the road."
+                let describedSeats = SceneLayoutRules.vehicleSeats(names: occupants,
+                    activities: [occupantsAction, occupantsAction], action: occupantsAction)
+                try expect(describedSeats == ["driver_seat", "passenger_seat"],
+                           "A seat embedded in an occupant's description belongs to that occupant")
+                let portrayed = "The driver's face fills the frame."
+                try expect(DescriptionCast.presentMention(of: "driver", in: portrayed) != nil &&
+                           DescriptionCast.missingPossessors(in: portrayed, placed: [], group: UUID()).count == 1,
+                           "A visible feature of the driver's body still identifies an occupant")
             }),
             ("24 post-layout cast audit recovers visible possessors", {
                 var draft = StoryboardDocument()
