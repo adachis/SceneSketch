@@ -266,6 +266,31 @@ const { settleLayout } = await import('../settle.js');
 
 {
   const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.56, 1.65);
+  const head = new THREE.Vector3(0, 1.55, 0);
+  const held = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.05), new THREE.MeshBasicMaterial());
+  held.name = 'held_book';
+  held.userData.pickInfo = { heldPropId: 'prop.book' };
+  held.position.set(0, 1.42, 0.44);
+  const charRoot = new THREE.Group().add(held);
+  charRoot.updateMatrixWorld(true);
+  const actor = { id: 'reader', yaw: 180, position: new THREE.Vector3(), charRoot, headWorld: head,
+    chestWorld: new THREE.Vector3(0, 1.18, 0) };
+  verifyDescriptionVisibility({
+    camera, finalCam: { position: camera.position.clone(), target: head.clone() },
+    camSpec: { shot: 'close-up', from: { front: actor.id }, tight_subject: actor.id, required_props: ['prop.book'] },
+    castList: [actor], candidates: [], setGroup: new THREE.Group(), walls: new Map(), setSpec: {},
+  });
+  const lowerFace = head.clone().add(new THREE.Vector3(0, -0.07, 0));
+  const offset = lowerFace.sub(camera.position);
+  const ray = new THREE.Raycaster(camera.position, offset.clone().normalize(), 0.05, offset.length() - 0.045);
+  assert.equal(ray.intersectObject(held).length, 0, 'a readable prop should leave the lower face clear');
+  console.log('PASS: close framing keeps the lower face clear of a held prop');
+}
+
+{
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
   const geometry = new THREE.BoxGeometry(0.75, 1.35, 0.15);
   const count = geometry.getAttribute('position').count;
   const weights = new Float32Array(count * 4);

@@ -138,6 +138,7 @@ export function verifyDescriptionVisibility({
     ...measuredProps.filter((item) => item.owner === tightSubject &&
       (camSpec.frame_action || Math.abs(item.center.y - headAim.y) <= headSize * 0.75)).flatMap((item) => item.points),
   ] : [];
+  const closeHeldProp = tightSubject && measuredProps.some((item) => item.owner === tightSubject);
   const requiredActors = tightSubject ? [tightSubject] : castList.filter((entry) => !pov || entry.id !== camSpec.from?.behind);
   const landmarks = !pov && setGroup ? (setSpec.landmarks || []).flatMap((name) => {
     const node = setGroup.getObjectByName(name);
@@ -270,6 +271,11 @@ export function verifyDescriptionVisibility({
       const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
       let visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
         : headSamples.visible * 0.55 + (close && !torsoSamples.inFrustum ? headSamples.visible : torsoSamples.visible) * 0.45;
+      if (closeHeldProp && entry === tightSubject) {
+        const lowerFace = head.clone().addScaledVector(up, -headSize * 0.15);
+        const lowerFaceSamples = samples(offsets(lowerFace, 0.045), entry.charRoot, entry, true);
+        obstructionPenalty += Math.max(0, headSamples.visible - lowerFaceSamples.visible) * 1.4;
+      }
       if (!shoulder && !close && camSpec.frame_action) {
         // A clear head can mask a clipped torso in the aggregate visibility score.
         const visibleBody = Math.min(headSamples.visible, torsoSamples.visible);
