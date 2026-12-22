@@ -217,7 +217,7 @@ export function verifyDescriptionVisibility({
       }
       const lowPose = /^pose\.(?:kneel|crouch|lie)/.test(entry.spec?.pose || '');
       const floor = lowPose && entry.bounds ? new THREE.Vector3(entry.position.x, entry.bounds.min.y, entry.position.z) : null;
-    const supportInFrame = close || floor == null || inView(floor, camera);
+      const supportInFrame = close || floor == null || inView(floor, camera);
       subjectCoverage.set(entry.id, { headVisible: headSamples.visible, torsoVisible: torsoSamples.visible });
       return { id: entry.id, kind: 'cast', inFrustum: inFrustum && supportInFrame, visible };
     };
@@ -313,7 +313,10 @@ export function verifyDescriptionVisibility({
   ];
   const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
   const orbitHeights = windowObserver ? [0.3, 0.6, 0.9] : [0.3];
-  search: for (const fov of checkOnly ? [] : [initialFov, wide]) {
+  const lensChoices = camSpec.vantage && !close && !pov && requiredActors.length > 1
+    ? [initialFov, wide, Math.min(88, Math.max(wide + 12, initialFov * 1.52))]
+    : [initialFov, wide];
+  search: for (const fov of checkOnly ? [] : lensChoices) {
     if (tryView(initialPosition, initialTarget, fov, fov === initialFov ? 0 : 0.12)) break;
     if (motionAim && tryView(initialPosition, motionAim, fov, 0.06)) break;
     if (!foreground && tryView(initialPosition, aim, fov, 0.06)) break;
@@ -325,6 +328,14 @@ export function verifyDescriptionVisibility({
       const penalty = 0.09 + position.distanceTo(initialPosition) * 0.14;
       if ((motionAim && tryView(position, motionAim, fov, penalty)) || tryView(position, aim, fov, penalty) ||
           (castCenter && tryView(position, castCenter, fov, penalty + 0.025))) break search;
+    }
+    if (camSpec.vantage && !close && !pov && castCenter) {
+      // Give a doorway view enough room to include people spread across its interior.
+      for (const [shift, rise] of [[-0.50, 0.38], [0.50, 0.38], [0, 0.86], [-0.38, 0.76], [0.38, 0.76]]) {
+        const position = initialPosition.clone().addScaledVector(truck, shift);
+        if (!angled) position.y += rise;
+        if (tryView(position, castCenter, fov, 0.24 + Math.abs(shift) * 0.12)) break search;
+      }
     }
     if (constrained) continue;
     if (dashboard?.position && !angled) {

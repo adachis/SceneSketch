@@ -93,6 +93,41 @@ enum DescriptionBlocking {
         return nil
     }
 
+    static func namedFollowers(in action: String, names: [String]) -> [Int: Int] {
+        guard names.count > 1 else { return [:] }
+        let text = action.lowercased()
+        let span = NSRange(text.startIndex..., in: text)
+        let patterns = names.map { SceneLayoutRules.namePattern($0, among: names) + #"(?!['’]s)"# }
+        let mentions = patterns.enumerated().flatMap { index, pattern in
+            (try? NSRegularExpression(pattern: pattern))?.matches(in: text, range: span).compactMap { match in
+                Range(match.range, in: text).map { (actor: index, range: $0) }
+            } ?? []
+        }
+        let motion = #"\b(?:follow\w*|trail\w*|chas\w*|pursu\w*|(?:walk|run|sprint|jog|march|hurry|stride|dash)\w*\s+(?:(?:close|right|just)\s+)?(?:behind|after))\b"#
+        let verb = try! NSRegularExpression(pattern: motion)
+        var followers: [Int: Int] = [:]
+        for match in verb.matches(in: text, range: span) {
+            guard let cue = Range(match.range, in: text) else { continue }
+            let boundary = text[..<cue.lowerBound].lastIndex(where: { ".!?;".contains($0) }) ?? text.startIndex
+            let subjects = mentions.filter { $0.range.lowerBound >= boundary && $0.range.upperBound <= cue.lowerBound }
+            guard let subject = subjects.max(by: { $0.range.upperBound < $1.range.upperBound }),
+                  subjects.filter({ $0.range == subject.range }).count == 1 else { continue }
+            let suffix = String(text[cue.upperBound...].prefix { !".!?;".contains($0) })
+            let leadIn = #"^\s*(?:(?:close|closely|right|directly|just)\s+)?(?:behind\s+)?"#
+            let target = names.indices.first { peer in
+                peer != subject.actor && SceneLayoutRules.matches(
+                    leadIn + #"(?:(?:a|an|the|his|her|their)\s+)?"# + patterns[peer], suffix
+                )
+            }
+            let pronoun = names.count == 2 && SceneLayoutRules.matches(leadIn + #"(?:him|her|them)\b"#, suffix)
+            if let leader = target ?? (pronoun ? 1 - subject.actor : nil),
+               followers[leader] != subject.actor {
+                followers[subject.actor] = leader
+            }
+        }
+        return followers
+    }
+
     static func interactionPartners(in action: String, names: [String], activities: [String],
                                     roles: [Role]) -> [Int: Int] {
         let text = action.lowercased()

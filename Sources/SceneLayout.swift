@@ -484,7 +484,13 @@ struct SceneLayout: Sendable {
             return (facing.hasPrefix("window:") || matchesOpening) &&
                 SceneLayoutRules.matches(lookOutPattern, actorActions[index].lowercased())
         }
-        let movements = decisions.map(\.movement)
+        let namedFollowers = descriptionDriven ? DescriptionBlocking.namedFollowers(in: action, names: names) : [:]
+        let movements = decisions.indices.map { index -> LayoutMovement in
+            if namedFollowers[index] != nil { return .following }
+            let selected = decisions[index].movement
+            if selected == .following, names.count == 2, namedFollowers.values.contains(index) { return .approaching }
+            return selected
+        }
         let motionActions = actorActions.map { $0.isEmpty && characters.count == 1 ? lowerAction : $0.lowercased() }
         let driverWindow = windows.first { $0.hasPrefix("driver_") }
         let windowViewers = actorActions.map {
@@ -694,10 +700,10 @@ struct SceneLayout: Sendable {
             }
             let relation: [String]
             if moves && movements[index].departs {
-                let observers = otherIndices.filter { decisions[$0].facing == code }
+                let observers = otherIndices.filter { decisions[$0].facing == code && namedFollowers[$0] != index }
                 relation = targets(observers, prefix: "leaving_from") + (observers.isEmpty ? ["leaving_from:set"] : [])
             } else if moves && movements[index] == .following {
-                relation = targets([], prefix: "follows")
+                relation = targets([namedFollowers[index]].compactMap { $0 }, prefix: "follows")
             } else if moves && movements[index] == .passing {
                 relation = targets([], prefix: "leads")
             } else {
@@ -791,10 +797,14 @@ struct SceneLayout: Sendable {
                     spotSlot.preferences[mark, default: 0] += 1
                 }
             }
+            var relationSlot = LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation)
+            if let leader = namedFollowers[index] {
+                relationSlot.preferences["follows:" + codes[leader]] = 18
+            }
             slots += [
                 spotSlot,
                 destinationSlot,
-                LayoutSlot("\(label) movement relation", relation.isEmpty ? ["none"] : relation),
+                relationSlot,
             ]
         }
         if characters.count == 2, !dividingSurfaces.isEmpty,
@@ -1654,6 +1664,7 @@ struct SceneLayout: Sendable {
         if descriptionDriven, let anchor = chosenAnchor, let observed, anchor != observed,
            [.pov, .shoulder].contains(requestedSize), var fields = cast[anchor].objectValue,
            fields["pinned"] != .bool(true), let target = cast[observed]["id"],
+           !(requestedSize == .shoulder && fields["at"]?["spot"] == .string("driver_seat")),
            cue?.explicit == true || ["camera", "away_from_camera"].contains(fields["facing"]?["toward"]?.stringValue ?? "") {
             fields["facing"] = .object(["toward": target])
             cast[anchor] = .object(fields)

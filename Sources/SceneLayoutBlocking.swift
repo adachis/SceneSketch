@@ -106,6 +106,8 @@ enum SceneLayoutBlocking {
             (#"\b(?:yard|garden)\b"#, { $0.kind == "yard" }),
             (#"\bfence\b"#, { $0.id.hasPrefix("fence_") }),
             (#"\b(?:exit|entry|entrance|doorway|door)\b"#, { $0.kind == "door" || $0.kind == "doorway" }),
+            (#"\b(?:house|home|building)\b(?!\s+(?:door|entry|entrance|window|wall|fence))"#,
+             { movement && $0.kind == "door" && $0.sides?.contains("outside") == true }),
             (#"\bdesk\b"#, { movement ? $0.id.hasSuffix("desk_front") : $0.id.contains("desk") }),
             (#"\bladder\b"#, { $0.id.contains("ladder") }),
             (#"\bwindow\b"#, { $0.kind == "window" }),
