@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 enum SceneLayoutRules {
     static func sceneHeading(_ scene: StoryScene?) -> String {
@@ -160,6 +161,33 @@ enum SceneLayoutRules {
         }
     }
 
+    private struct RankingLabel: Hashable {
+        let id: String
+        let tags: [String]
+    }
+
+    private struct RankingTerms {
+        let phrase: String
+        let primary: Set<String>
+        let related: Set<String>
+    }
+
+    private static let rankedCatalog = Mutex<[RankingLabel: RankingTerms]>([:])
+
+    private static func rankingTerms(for label: RankingLabel) -> RankingTerms {
+        if let cached = rankedCatalog.withLock({ $0[label] }) { return cached }
+        let name = label.id.split(separator: ".", maxSplits: 1).last ?? Substring(label.id)
+        let phrase = name.replacingOccurrences(of: "_", with: " ")
+        let primary = vocabulary(phrase)
+        let terms = RankingTerms(phrase: phrase, primary: primary,
+                                 related: vocabulary(label.tags.joined(separator: " ")).subtracting(primary))
+        rankedCatalog.withLock { entries in
+            if entries.count >= 4_096 { entries.removeAll(keepingCapacity: true) }
+            entries[label] = terms
+        }
+        return terms
+    }
+
     static func rank(
         _ candidates: [(id: String, tags: [String])], action: String, limit: Int, threshold: Int = 1
     ) -> [String] {
@@ -167,12 +195,10 @@ enum SceneLayoutRules {
         let action = action.lowercased()
         var ranked: [(id: String, score: Int)] = []
         for item in candidates {
-            let name = item.id.split(separator: ".", maxSplits: 1).last ?? Substring(item.id)
-            let phrase = name.replacingOccurrences(of: "_", with: " ")
-            let primary = vocabulary(phrase)
-            let tags = vocabulary(item.tags.joined(separator: " "))
-            let direct = words.intersection(primary).count * 7
-            let related = words.intersection(tags).subtracting(primary).count * 2
+            let terms = rankingTerms(for: RankingLabel(id: item.id, tags: item.tags))
+            let phrase = terms.phrase
+            let direct = words.intersection(terms.primary).count * 7
+            let related = words.intersection(terms.related).count * 2
             let phraseMatch = phrase.count > 3 && action.range(of: phrase, options: .literal) != nil &&
                 matches("\\b" + NSRegularExpression.escapedPattern(for: phrase) + "\\b", action)
             let score = direct + related + (phraseMatch ? 12 : 0)
@@ -544,6 +570,7 @@ enum SceneLayoutRules {
             (#"back[- ]?packs?|ruck[- ]?sacks?"#, "prop.backpack"),
         ]
         let lower = splitCompoundWords(action).lowercased()
+        let range = NSRange(lower.startIndex..., in: lower)
         let eligible = catalog.filter { $0.isHoldable || (includingFixtures && $0.aliases?.isEmpty == false) }
         let available = Set(eligible.map(\.id))
         // Keep longer catalog names ahead of their generic aliases.
@@ -551,7 +578,6 @@ enum SceneLayoutRules {
         func collect(_ pattern: String, _ mention: PropMention, requiresObjectCue: Bool = false) {
             guard available.contains(mention.id),
                   let regex = try? NSRegularExpression(pattern: "\\b(?:" + pattern + ")\\b") else { return }
-            let range = NSRange(lower.startIndex..., in: lower)
             candidates += regex.matches(in: lower, range: range).compactMap { match in
                 if asInstruments || requiresObjectCue {
                     guard let matched = Range(match.range, in: lower) else { return nil }
@@ -566,14 +592,19 @@ enum SceneLayoutRules {
                 return (match.range, mention)
             }
         }
+        func collectName(_ name: String, id: String, plural: Bool = false) {
+            guard !name.isEmpty, lower.range(of: name, options: .literal) != nil else { return }
+            let ending = plural ? #"(?:s|es)?"# : ""
+            collect(NSRegularExpression.escapedPattern(for: name) + ending, .init(id: id))
+        }
         for (pattern, id) in aliases { collect(pattern, .init(id: id)) }
         for prop in eligible {
             let name = prop.id.dropFirst("prop.".count).replacingOccurrences(of: "_", with: " ")
-            collect(NSRegularExpression.escapedPattern(for: name) + #"(?:s|es)?"#, .init(id: prop.id))
+            collectName(name, id: prop.id, plural: true)
             if asInstruments {
-                collect(NSRegularExpression.escapedPattern(for: prop.displayName.lowercased()), .init(id: prop.id))
+                collectName(prop.displayName.lowercased(), id: prop.id)
             }
-            for alias in prop.aliases ?? [] { collect(NSRegularExpression.escapedPattern(for: alias.lowercased()), .init(id: prop.id)) }
+            for alias in prop.aliases ?? [] { collectName(alias.lowercased(), id: prop.id) }
         }
         if !asInstruments {
             var tagOwners: [String: Set<String>] = [:]
