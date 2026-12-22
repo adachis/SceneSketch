@@ -662,6 +662,8 @@ struct SceneLayout: Sendable {
         let travelers = Set(characters.indices.filter { decisions[$0].pose.group == "locomotion" })
         let sharedRoute = anchorCues.filter { $0?.namesRoute == true }.count > 1
         var formationActors = Set<Int>()
+        let tightPortrait = descriptionDriven &&
+            SceneLayoutRules.shotSize(in: action.lowercased()).map { [.close, .extremeClose, .mediumClose].contains($0) } == true
         for (index, character) in characters.enumerated() {
             let code = codes[index]
             let localAction = actorActions[index]
@@ -702,7 +704,10 @@ struct SceneLayout: Sendable {
                 else { nil }
             let markRequest = if let exchangeSide, let handoffSurface { sideRequest + " \(exchangeSide) side of the \(handoffSurface)" }
                 else { sideRequest }
-            let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []
+            let visiblePortrait = tightPortrait &&
+                !SceneLayoutRules.matches(#"\b(?:hides?|hiding|hidden|peeks?|peeking|conceal\w*)\b"#, markRequest)
+            let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose,
+                                                   preferCameraRoom: visiblePortrait) ?? []
             var explicitMarks = anchorCues[index]?.preferences(
                 spots: spots, sideMarks: sideMarks.map { $0.mark }, pose: decision.pose
             ) ?? [:]

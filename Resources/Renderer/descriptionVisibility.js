@@ -488,6 +488,20 @@ export function verifyDescriptionVisibility({
     }
   }
 
+  const featureVantage = /^(?:vantage:side:|vantage:spot:)/.test(camSpec.vantage || '');
+  const hiddenActor = best?.evaluation.visibility.some((item) => item.kind === 'cast' && item.visible < 0.25);
+  if (!checkOnly && interior && featureVantage && !opening && !foreground && !pov && hiddenActor) {
+    // Move around the near edge of the named feature when it covers the performer.
+    featureSearch: for (const fov of lensChoices) {
+      for (const [slide, rise] of [[0.65, 0], [-0.65, 0], [0.95, 0], [-0.95, 0],
+        [1.25, 0.25], [-1.25, 0.25], [1.55, 0.30], [-1.55, 0.30]]) {
+        const position = initialPosition.clone().addScaledVector(truck, slide);
+        if (!angled) position.y += rise;
+        if (tryView(position, aim, fov, 0.40 + Math.abs(slide) * 0.12)) break featureSearch;
+      }
+    }
+  }
+
   if (!checkOnly && !constrained && !close && castCenter && !best?.evaluation.passing) {
     // Scale the recovery distance by the actual group rather than the distance
     // to the originally selected actor. A single actor's view can start too close

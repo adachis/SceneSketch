@@ -371,6 +371,18 @@ enum SceneLayoutChecks {
             try expect(!actorAction.contains { $0.outsideOpening != nil || $0.preference > 0 },
                        "An actor's instrument and location do not imply an exterior camera")
         }
+        if let car = catalog.set(for: "set.car_interior"),
+           car.openings?.contains(where: { $0.id == "windshield" && $0.outside != nil }) == true {
+            let paired = LayoutVantage.options(in: car,
+                description: "From the front windscreen, a tight shot frames Morgan and Riley looking at each other.",
+                names: ["Morgan", "Riley"], codes: ["one", "two"])
+            try expect(paired.first?.outsideOpening == "windshield",
+                       "A windshield two-shot places the camera in front of the glass")
+            let outward = LayoutVantage.options(in: car,
+                description: "From the windscreen, we see the road ahead.", names: [], codes: [])
+            try expect(outward.first?.id == "vantage:inside:windshield" && outward.first?.outsideOpening == nil,
+                       "A windshield view of the road still starts inside the car")
+        }
         let mildred = StoryEntity(kind: .character, name: "Mildred",
                                   description: "11 years old, female, red hair, two braids, round glasses, slight, pajamas")
         let look = SceneLayoutRules.look(for: mildred, period: .modern)
@@ -488,6 +500,14 @@ enum SceneLayoutChecks {
         try expect(turnTarget[0].contains("turns to see mei") && turnTarget[1].contains("mei lying"),
                    "A named actor remains the gaze target even with their own separate posture")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
+        let sharedNames = ["CASS", "JORDAN", "her brother", "their cousin"].map {
+            DescriptionPerson(mention: $0, count: 1, appearance: nil)
+        }
+        let apposition = DescriptionCast.characters(in: "CASS waves to JORDAN her brother, and their cousin comes inside.",
+                                                    detected: sharedNames, known: [], group: UUID())
+        try expect(apposition.map(\.name) == ["CASS", "JORDAN", "their cousin"] &&
+                   apposition[1].description.hasPrefix("male, "),
+                   "A named person and their immediately following family role are one performer")
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())
         try expect(participant.count == 2 && participant[1].description.hasPrefix("male, "),

@@ -348,7 +348,8 @@ struct LayoutGeometry: Equatable, Sendable {
         }.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
-    func sideOptions(for activity: String, pose: CatalogPoseInfo) -> [(mark: Mark, preference: Float)] {
+    func sideOptions(for activity: String, pose: CatalogPoseInfo,
+                     preferCameraRoom: Bool = false) -> [(mark: Mark, preference: Float)] {
         guard [.standing, .kneeling, .crouching].contains(pose.layoutPosture) else { return [] }
         let text = activity.lowercased()
         var directions: [(String, String)] = []
@@ -370,6 +371,14 @@ struct LayoutGeometry: Equatable, Sendable {
             if let match { score += max(3, 10 - Float(match) * 2) }
             if pose.id == "pose.lean_counter" { score += 5 }
             if mark.id.hasSuffix(":0") { score += 1 }
+            if preferCameraRoom && requested.isEmpty && near && pose.layoutPosture != .standing {
+                let angle = mark.yaw * .pi / 180
+                let outward = SIMD3(sin(angle), 0, cos(angle))
+                let room = [0.60, 0.95, 1.30].prefix { distance in
+                    isFree(mark.position + outward * distance, radius: 0.12)
+                }.count
+                score += Float(room) * 5
+            }
             return (mark, score)
         }.sorted { $0.1 > $1.1 }
     }
@@ -573,8 +582,11 @@ struct LayoutVantage {
             .map { String(text[$0]) }
             ?? text.range(of: #"^\s*(?:behind|across|beside)\s+[^,.;!?]{1,65}(?=,)"#, options: .regularExpression)
                 .map { String(text[$0]) } ?? ""
-        let through = SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         let vehicle = set.id == "set.car_interior"
+        let windshieldPortrait = vehicle && SceneLayoutRules.matches(
+            #"^from (?:the |a )?(?:front )?(?:windshield|windscreen)\b"#, source
+        ) && SceneLayoutRules.closeGroup(in: text, names: names)
+        let through = windshieldPortrait || SceneLayoutRules.matches(#"^(?:through|from outside|from the hood)\b"#, source)
         let sidePhrase = #"\b(?:driver|passenger)(?:['’]s)?[- ](?:side|window)\b"#
         let vehicleSide: String? = if vehicle,
             let match = source.range(of: sidePhrase, options: .regularExpression) {
@@ -605,9 +617,10 @@ struct LayoutVantage {
                 guard let point = LayoutGeometry.vector(anchor?.position) ?? (outside ? nil : position) else { continue }
                 let id = "vantage:\(side):\(opening.id)"
                 guard !result.contains(where: { $0.id == id }) else { continue }
+                let preference: Float = named ? (outside == through ? 15 : 5) : -2
                 result.append(Self(id: id,
                                    label: "from \(side) the \(noun), looking in",
-                                   preference: named ? (outside == through ? 15 : 5) : -2,
+                                   preference: windshieldPortrait && opening.id == "windshield" && outside ? 27 : preference,
                                    point: point, outsideOpening: outside ? opening.id : nil))
             }
         }

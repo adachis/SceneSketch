@@ -230,6 +230,14 @@ enum DescriptionCast {
         }
     }
 
+    private static func appositiveRole(after name: Range<String.Index>, in action: String) -> Range<String.Index>? {
+        let separator = #"^(?:\s*,\s*|\s*\(\s*|\s+(?=(?:his|her|their|my|your|the)\b))"#
+        let modifier = #"(?:(?:young|little|older|old|elderly|infant|adult|former)\s+){0,2}"#
+        let pattern = "(?i)" + separator + #"(?:a|an|the|his|her|their|my|your)\s+"# + modifier
+            + personRoles + #"\b(?=\s*[,;:).!?—]|$)"#
+        return action[name.upperBound...].range(of: pattern, options: .regularExpression)
+    }
+
     private static func isVisible(_ mention: Range<String.Index>, in action: String) -> Bool {
         let prefix = String(action[..<mention.lowerBound].suffix(75)).lowercased()
         let suffix = String(action[mention.upperBound...].prefix(75)).lowercased()
@@ -310,10 +318,20 @@ enum DescriptionCast {
                 mentions.append((person, range))
             }
         }
-        var people = mentions.map(\.person)
+        let namedRanges = mentions.compactMap { item -> Range<String.Index>? in
+            roleKey(item.person.mention).isEmpty && item.person.mention.first?.isUppercase == true ? item.range : nil
+        } + known.compactMap { person in
+            roleKey(person.name).isEmpty ? presentMention(of: person.name, in: action) : nil
+        }
+        let appositions = namedRanges.compactMap { appositiveRole(after: $0, in: action) }
+        var people = mentions.filter { item in
+            roleKey(item.person.mention).isEmpty || !appositions.contains { $0.overlaps(item.range) }
+        }.map(\.person)
         for candidate in roleMentions(in: action) {
             let key = roleKey(candidate.mention)
             let required = candidate.count ?? 1
+            if required == 1, let range = presentMention(of: candidate.mention, in: action),
+               appositions.contains(where: { $0.overlaps(range) }) { continue }
             let existing = people.firstIndex { roleKey($0.mention) == key }
             if let existing {
                 let person = people[existing]
@@ -392,7 +410,8 @@ enum DescriptionCast {
             let afterMention = action[mentionRange.upperBound...]
             let parenthetical = afterMention.range(of: #"^\.?\s*\([^)]{1,100}\)"#, options: .regularExpression)
                 .map { String(afterMention[$0]) } ?? ""
-            let explicitLook = mention + " " + parenthetical
+            let apposition = appositiveRole(after: mentionRange, in: action).map { String(action[$0]) } ?? ""
+            let explicitLook = mention + " " + parenthetical + " " + apposition
             let inferredLook = String((person.appearance ?? "").prefix(200))
             var appearance = explicitLook + " " + inferredLook
             if SceneLayoutRules.matches(#"(?i)\bfull\s+(?:gray|white|brown|black|red|silver)\s+beard\b"#, explicitLook) {
