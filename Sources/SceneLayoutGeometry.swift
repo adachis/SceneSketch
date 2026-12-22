@@ -658,8 +658,25 @@ struct LayoutVantage {
                 }.first
             }
             if let point {
+                var nearEndViews: [Self] = []
+                if depthOnRoute, let geometry = set.geometry {
+                    let axis = abs(point.x) > abs(point.z) ? 0 : 2
+                    let cross = axis == 0 ? 2 : 0
+                    let outward = point[axis] < 0 ? -1.0 : 1.0
+                    for (side, lateral) in [("left", -0.95), ("right", 0.95)] {
+                        var offset = point
+                        offset[axis] += outward * 1.55
+                        offset[cross] += lateral * outward * (axis == 0 ? -1 : 1)
+                        if geometry.isFree(offset) {
+                            nearEndViews.append(Self(id: "vantage:route_start_" + side,
+                                                     label: "looking down the route from the " + side + " of its near end",
+                                                     preference: 34, point: offset))
+                        }
+                    }
+                }
+                result += nearEndViews
                 result.append(Self(id: "vantage:route_start", label: "looking down the route from its near end",
-                                   preference: depthOnRoute ? 32 : 23, point: point))
+                                   preference: depthOnRoute ? (nearEndViews.isEmpty ? 32 : 28) : 23, point: point))
             }
         }
 
