@@ -659,7 +659,9 @@ struct SceneLayout: Sendable {
                 else { nil }
             let markRequest = if let exchangeSide, let handoffSurface { sideRequest + " \(exchangeSide) side of the \(handoffSurface)" }
                 else { sideRequest }
-            let sideMarks = geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []
+            let sideMarks = (geometry?.sideOptions(for: markRequest, pose: decision.pose) ?? []).filter {
+                characters.count > 1 || decision.pose.group == "locomotion" || !$0.mark.uses.contains("lane")
+            }
             var explicitMarks = anchorCues[index]?.preferences(
                 spots: spots, sideMarks: sideMarks.map { $0.mark }, pose: decision.pose
             ) ?? [:]
