@@ -641,11 +641,26 @@ struct LayoutVantage {
         )
         let depthOnRoute = SceneLayoutRules.matches(#"\b(?:far|other|opposite) end of (?:the |a )?(?:[\p{L}-]+\s+){0,3}(?:path|trail|hallway|corridor)\b"#, text)
             && SceneLayoutRules.matches(#"\bforeground\b"#, text)
-        if (alongRoute || depthOnRoute), !SceneLayoutRules.matches(#"\bfrom behind\b"#, source),
-           let start = set.spots?.first(where: { $0.id.hasSuffix("_start") || $0.id.contains("entrance") }),
-           let point = LayoutGeometry.vector(start.position) {
-            result.append(Self(id: "vantage:route_start", label: "looking down the route from its near end",
-                               preference: depthOnRoute ? 32 : 23, point: point))
+        if (alongRoute || depthOnRoute), !SceneLayoutRules.matches(#"\bfrom (?:directly )?behind\b"#, source) {
+            var point = set.spots?.first(where: { $0.id.hasSuffix("_start") || $0.id.contains("entrance") })
+                .flatMap { LayoutGeometry.vector($0.position) }
+            if point == nil, let geometry = set.geometry,
+               let far = set.spots?.first(where: { $0.id.hasSuffix("_far") }).flatMap({ LayoutGeometry.vector($0.position) }) {
+                let axis = abs(far.x) > abs(far.z) ? 0 : 2
+                let cross = axis == 0 ? 2 : 0
+                let length = geometry.limits[axis == 0 ? 0 : 1] - 0.6
+                let direction = far[axis] < 0 ? 1.0 : -1.0
+                point = [0.0, 0.55, -0.55].lazy.compactMap { offset -> SIMD3<Double>? in
+                    var start = SIMD3<Double>.zero
+                    start[axis] = direction * length
+                    start[cross] = offset
+                    return geometry.isFree(start) ? start : nil
+                }.first
+            }
+            if let point {
+                result.append(Self(id: "vantage:route_start", label: "looking down the route from its near end",
+                                   preference: depthOnRoute ? 32 : 23, point: point))
+            }
         }
 
         for spot in set.spots ?? [] {
@@ -670,7 +685,7 @@ struct LayoutVantage {
         }
         for (name, code) in zip(names, codes) {
             let named = SceneLayoutRules.matches(
-                #"\bbehind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + SceneLayoutRules.namePattern(name, among: names),
+                SceneLayoutRules.rearActor + SceneLayoutRules.namePattern(name, among: names),
                 source
             )
             result.append(Self(id: "behind_person:" + code, label: "from behind " + name,

@@ -239,12 +239,14 @@ enum SceneLayoutRules {
         return completed
     }
 
+    static let rearActor = #"\bbehind\s+(?:(?:the|a|an|his|her|their)\s+)?(?:(?:seated|standing|kneeling|crouching|reclining)\s+)?"#
+
     static func cameraDepth(in action: String, names: [String]) -> (anchor: Int, target: Int)? {
         let text = action.lowercased()
         let patterns = names.map { namePattern($0, among: names) + #"(?!['’]s)"# }
         let route = #"\b(?:down|along|toward the far end of)\s+(?:[\p{L}-]+\s+){0,4}?(?:hallway|hall|corridor|path|trail|road|street)\b"#
         for index in patterns.indices {
-            let source = #"\bfrom behind\s+(?:(?:the|a|an|his|her|their)\s+)?"# + patterns[index]
+            let source = #"\bfrom (?:directly )?"# + rearActor + patterns[index]
             guard let camera = text.range(of: source, options: .regularExpression) else { continue }
             let tail = text[camera.upperBound...]
             guard let axis = tail.range(of: route, options: .regularExpression) else { continue }
@@ -289,7 +291,7 @@ enum SceneLayoutRules {
                 return .init(size: .shoulder, anchor: index, target: target, explicit: true)
             }
             if matches(#"\bover[- ]the[- ]shoulder\b"#, text),
-               matches(#"\bfrom behind\s+(?:the\s+)?"# + name, text) {
+               matches(#"\bfrom (?:directly )?"# + rearActor + name, text) {
                 return .init(size: .shoulder, anchor: index, target: nil, explicit: true)
             }
         }
@@ -692,6 +694,7 @@ enum SceneLayoutRules {
                 var end = first.range.upperBound
                 var independent: (index: Int, range: Range<String.Index>)?
                 var connector: String.Index?
+                var includesModifier = false
                 for next in mainNames.dropFirst() where next.range.lowerBound >= end {
                     let between = String(main[end..<next.range.lowerBound])
                     let article = descriptionDriven ? #"(?:(?:the|a|an|his|her|their)\s+)?"# : #"(?:(?:the|a|an)\s+)?"#
@@ -705,6 +708,15 @@ enum SceneLayoutRules {
                                       String(main[next.range.upperBound...])) {
                         independent = next
                         connector = main.index(end, offsetBy: between.distance(from: between.startIndex, to: conjunction.lowerBound))
+                        break
+                    } else if descriptionDriven, !owners.contains(next.index),
+                              let modifier = main[end..<next.range.lowerBound].range(
+                                of: #"\bwith\s+"# + article + #"(?:seated|standing|kneeling|crouching|reclining)\s*$"#,
+                                options: .regularExpression
+                              ) {
+                        independent = next
+                        connector = modifier.lowerBound
+                        includesModifier = true
                         break
                     } else if startsSecondaryAction(main[next.range.upperBound...]) {
                         independent = next
@@ -747,7 +759,8 @@ enum SceneLayoutRules {
                     }
                     for (offset, subject) in secondary.enumerated() {
                         let end = offset + 1 < secondary.count ? secondary[offset + 1].range.lowerBound : main.endIndex
-                        actions[subject.index].append(String(main[subject.range.lowerBound..<end]))
+                        let start = offset == 0 && includesModifier ? connector ?? subject.range.lowerBound : subject.range.lowerBound
+                        actions[subject.index].append(String(main[start..<end]))
                         active = [subject.index]
                     }
                 }

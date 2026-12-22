@@ -478,6 +478,15 @@ enum SceneLayoutChecks {
         try expect(trio[0].contains("door") && !trio[0].contains("bench") &&
                    trio[1].contains("bench") && !trio[1].contains("window") && trio[2].contains("window"),
                    "Each action in a three-performer sentence stays with its subject")
+        let contrastingPostures = SceneLayoutRules.actorActions(["Nora", "Lee"],
+            in: "Nora opens the window with a standing Lee watching from the doorway.", descriptionDriven: true)
+        try expect(!contrastingPostures[0].contains("standing") && contrastingPostures[0].contains("window") &&
+                   contrastingPostures[1].contains("standing lee") && contrastingPostures[1].contains("doorway"),
+                   "A companion's posture and location stay with the companion")
+        let rearDepth = SceneLayoutRules.cameraDepth(in: "The camera looks from behind the crouching Nora along the path to Lee.",
+                                                     names: ["Nora", "Lee"])
+        try expect(rearDepth?.anchor == 0 && rearDepth?.target == 1,
+                   "A posture adjective does not hide the named rear-view performer")
         if let office = catalog.set(for: "set.office"),
            let standing = catalog.poses.first(where: { $0.id == "pose.stand_neutral" }) {
             let front = LayoutGeometry.Mark(id: "front", feature: "desk", direction: "customer", uses: ["customer"],
