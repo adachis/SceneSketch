@@ -429,6 +429,13 @@ enum SceneLayoutChecks {
                                                     detected: [], known: [], group: UUID())
         try expect(annotated.map(\.name) == ["Tari", "Suri", "Dev"],
                    "The cast includes named performers with screenplay-style age parentheticals")
+        let overlapping = DescriptionCast.characters(in: "Older Tari (47, gray hair) holds a parcel while visitor Dev (16) approaches.",
+            detected: [.init(mention: "Older Tari (47, gray hair", count: 1, appearance: nil),
+                       .init(mention: "Tari", count: 1, appearance: nil),
+                       .init(mention: "visitor Dev", count: 1, appearance: nil)],
+            known: [], group: UUID())
+        try expect(overlapping.count == 2 && overlapping[0].description.contains("47 years old") && overlapping[1].name == "Dev",
+                   "Overlapping names and unfinished age annotations identify one performer each")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())

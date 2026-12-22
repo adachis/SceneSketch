@@ -129,10 +129,13 @@ enum DescriptionCast {
     private static let spatialPreamble = #"(?:(?:above|at|behind|below|beneath|beside|by|from|in|near|of|on|over|past|through|toward|under|with)\s+)*"#
 
     static func personName(from mention: String) -> String {
-        let owner = mention.replacingOccurrences(
+        let label = mention.replacingOccurrences(
+            of: #"\s*\(\s*[0-9]{1,2}\b[^).!?;]{0,90}\)?\s*$"#, with: "", options: .regularExpression
+        )
+        let owner = label.replacingOccurrences(
             of: #"(?i)['’]s\s+"# + visibleBody + #"\s*$"#, with: "", options: .regularExpression
         )
-        guard owner != mention else { return mention }
+        guard owner != label else { return label }
         return owner.replacingOccurrences(of: "(?i)^" + spatialPreamble, with: "", options: .regularExpression)
     }
 
@@ -242,14 +245,31 @@ enum DescriptionCast {
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity]) -> [DescriptionPerson] {
-        var people = detected.map { person in
+        let candidates = detected.map { person in
             DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
-        }.filter { presentMention(of: $0.mention, in: action) != nil }
-        for person in annotatedMentions(in: action) where !people.contains(where: {
-            isAlias($0.mention.normalizedName, for: person.mention.normalizedName)
-        }) {
-            people.append(person)
+        } + annotatedMentions(in: action)
+        var mentions: [(person: DescriptionPerson, range: Range<String.Index>)] = []
+        for person in candidates {
+            guard let range = presentMention(of: person.mention, in: action) else { continue }
+            let label = person.mention.normalizedName
+            if let i = mentions.firstIndex(where: { prior in
+                let earlier = prior.person.mention.normalizedName
+                return label == earlier || (range.overlaps(prior.range) && (isAlias(label, for: earlier) || isAlias(earlier, for: label)))
+            }) {
+                let prior = mentions[i].person
+                let formal = person.mention.first?.isUppercase == true && prior.mention.first?.isLowercase == true
+                let selected = formal ? person.mention : prior.mention
+                let count = max(prior.count ?? 1, person.count ?? 1)
+                let appearance = [prior.appearance, person.appearance, formal ? prior.mention : nil]
+                    .compactMap { $0 }.joined(separator: ", ")
+                mentions[i] = (DescriptionPerson(mention: selected, count: count,
+                                                 appearance: appearance.isEmpty ? nil : appearance),
+                               formal ? range : mentions[i].range)
+            } else {
+                mentions.append((person, range))
+            }
         }
+        var people = mentions.map(\.person)
         for candidate in roleMentions(in: action) {
             let key = roleKey(candidate.mention)
             let required = candidate.count ?? 1
