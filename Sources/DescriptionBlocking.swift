@@ -156,7 +156,7 @@ enum DescriptionBlocking {
             }
         }
         if names.count == 2 {
-            let reciprocal = #"\b(?:each other|one another|face[ -]to[ -]face|face off)\b"#
+            let reciprocal = #"\b(?:face[ -]to[ -]face|face off)\b|\b(?:\#(interaction)|look\w*|glanc\w*|turn\w*|fac(?:e|es|ing)|greet\w*)\s+(?:(?:at|to|with|toward)\s+)?(?:each other|one another)\b"#
             let joined = patterns[0] + #"\s+and\s+(?:(?:the|a|an|his|her|their)\s+)?"# + patterns[1]
             let together = "(?:" + joined + #"\b|\bboth\b|\bthey\b)[^.!?;]{0,55}\b"# + interaction + "\\b"
             let phone = SceneLayoutRules.matches(#"\b(?:on the phone|phone to (?:his|her|their) ear|on a call)\b"#, text)

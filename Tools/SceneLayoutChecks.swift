@@ -444,6 +444,13 @@ enum SceneLayoutChecks {
         }
         try expect(SceneLayoutRules.actionPoses(in: "he collapses face down onto the rug", insideVehicle: false)
             .first == "pose.lie_floor_facedown", "An explicitly prone fall can finish lying face down")
+        let companions = ["Cora", "Drew"]
+        let roles = companions.map { _ in DescriptionBlocking.Role() }
+        let beside = "Cora and Drew sit beside each other, looking out over the trail."
+        let converse = "Cora and Drew talk to each other."
+        try expect(DescriptionBlocking.interactionPartners(in: beside, names: companions, activities: [beside, beside], roles: roles).isEmpty &&
+                   DescriptionBlocking.interactionPartners(in: converse, names: companions, activities: [converse, converse], roles: roles) == [0: 1, 1: 0],
+                   "Seated neighbors can share a sightline while conversation keeps a reciprocal facing option")
 
         let viewpoint = SceneLayoutRules.cameraCue(in: "POV from Rivera toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
