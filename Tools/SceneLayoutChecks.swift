@@ -508,6 +508,16 @@ enum SceneLayoutChecks {
         try expect(apposition.map(\.name) == ["CASS", "JORDAN", "their cousin"] &&
                    apposition[1].description.hasPrefix("male, "),
                    "A named person and their immediately following family role are one performer")
+        let family = DescriptionCast.characters(in: "Alex, his wife, and their daughter greet the neighbors.",
+            detected: ["Alex", "his wife", "their daughter"].map {
+                DescriptionPerson(mention: $0, count: 1, appearance: nil)
+            }, known: [], group: UUID())
+        try expect(family.map(\.name).starts(with: ["Alex", "his wife", "their daughter"]),
+                   "A family list keeps each member as a separate performer")
+        let distinctRoles = DescriptionCast.characters(in: "One guest waits by the entrance while another walks toward her.",
+            detected: [.init(mention: "guest", count: 1, appearance: nil)], known: [], group: UUID())
+        try expect(distinctRoles.map(\.name) == ["guest", "another"],
+                   "A second unnamed actor stays distinct from the first")
         let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
                                                      detected: onlyLead, known: [], group: UUID())
         try expect(participant.count == 2 && participant[1].description.hasPrefix("male, "),

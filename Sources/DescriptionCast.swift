@@ -235,7 +235,11 @@ enum DescriptionCast {
         let modifier = #"(?:(?:young|little|older|old|elderly|infant|adult|former)\s+){0,2}"#
         let pattern = "(?i)" + separator + #"(?:a|an|the|his|her|their|my|your)\s+"# + modifier
             + personRoles + #"\b(?=\s*[,;:).!?—]|$)"#
-        return action[name.upperBound...].range(of: pattern, options: .regularExpression)
+        guard let role = action[name.upperBound...].range(of: pattern, options: .regularExpression) else { return nil }
+        let phrase = action[role].trimmingCharacters(in: .whitespaces)
+        let rest = String(action[role.upperBound...].prefix(36))
+        if phrase.hasPrefix(","), SceneLayoutRules.matches(#"(?i)^\s*,\s*(?:and|or)\b"#, rest) { return nil }
+        return role
     }
 
     private static func isVisible(_ mention: Range<String.Index>, in action: String) -> Bool {
@@ -286,6 +290,14 @@ enum DescriptionCast {
             return DescriptionPerson(mention: name, count: 1, appearance: sex)
         }
         return nil
+    }
+
+    private static func anotherPerformer(in action: String) -> DescriptionPerson? {
+        let pattern = #"(?i)\b(?:while|as|and|but)\s+(another|the other)(?=\s+(?:(?:slowly|quickly|carefully)\s+)?(?:approach\w*|walk\w*|enter\w*|leave\w*|wait\w*|sits?|stands?|waves?|speaks?|calls?|kneels?|carries|crouch\w*|runs?)\b)"#
+        let span = NSRange(action.startIndex..., in: action)
+        guard let match = try! NSRegularExpression(pattern: pattern).firstMatch(in: action, range: span),
+              let mention = Range(match.range(at: 1), in: action), isVisible(mention, in: action) else { return nil }
+        return DescriptionPerson(mention: String(action[mention]), count: 1, appearance: nil)
     }
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
@@ -361,7 +373,8 @@ enum DescriptionCast {
         let namedCount = known.count + people.reduce(0) { total, person in
             total + (known.contains { isAlias(person.mention.normalizedName, for: $0.name.normalizedName) } ? 0 : person.count ?? 1)
         }
-        if namedCount <= 1, let participant = impliedParticipant(in: action),
+        if namedCount <= 1,
+           let participant = (namedCount == 1 ? anotherPerformer(in: action) : nil) ?? impliedParticipant(in: action),
            !people.contains(where: { $0.mention.normalizedName == participant.mention.normalizedName }),
            !known.contains(where: { $0.name.normalizedName == participant.mention.normalizedName }) {
             people.append(participant)
