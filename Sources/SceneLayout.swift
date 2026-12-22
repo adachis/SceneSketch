@@ -1042,6 +1042,11 @@ struct SceneLayout: Sendable {
                     : [.medium, .wide, .mediumClose, .close, .extremeClose, .extremeWide]
         let describedSize = statedSize ?? SceneLayoutRules.shotSize(in: lowered)
         let handContactActor = roles.firstIndex { $0.handPeer != nil }
+        let transferActor = roles.indices.first { index in
+            guard descriptionDriven, roles[index].gesture == "give", roles[index].peer != nil,
+                  let prop = decisions[index].prop else { return false }
+            return SceneLayoutRules.offeredProp(in: actorActions[index].lowercased(), catalog: validProps) == prop.id
+        }
         let turningActor = actorActions.indices.first { index in
             let activity = actorActions[index].lowercased()
             guard let turn = activity.range(of: SceneLayoutRules.turnToSee, options: .regularExpression) else { return false }
@@ -1054,7 +1059,7 @@ struct SceneLayout: Sendable {
         }
         let readableGestureActor = describedSize == nil && frame.layoutShotSize == nil && !explicitRear &&
             !cameraOutside && !lookingOut.contains(true)
-            ? verticalPartners.firstIndex { $0 != nil } ?? handContactActor ?? turningActor : nil
+            ? verticalPartners.firstIndex { $0 != nil } ?? handContactActor ?? transferActor ?? turningActor : nil
         let sizes = if let explicit = frame.layoutShotSize { [explicit] }
             else if descriptionDriven { [describedSize].compactMap { $0 } + defaultSizes }
             else { statedSize.map { [$0] } ?? defaultSizes }
@@ -1140,9 +1145,10 @@ struct SceneLayout: Sendable {
             }
             if let readableGestureActor {
                 let handContact = readableGestureActor == handContactActor
+                let showHands = handContact || readableGestureActor == transferActor
                 subjectSlot.preferences[codes[readableGestureActor] + (handContact ? ".hands" : ""), default: 0] += 10
-                slots[slots.count - 1].preferences["left"] = handContact ? 16 : 11
-                slots[slots.count - 1].preferences["right"] = handContact ? 16 : 11
+                slots[slots.count - 1].preferences["left"] = showHands ? 16 : 11
+                slots[slots.count - 1].preferences["right"] = showHands ? 16 : 11
             }
             slots[slots.count - 2] = subjectSlot
             if exteriorWindshield { slots[slots.count - 1].preferences["outside_window:windshield"] = 8 }

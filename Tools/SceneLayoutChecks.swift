@@ -426,6 +426,10 @@ enum SceneLayoutChecks {
                    "Reading in bed suggests sitting unless the description supplies a different posture")
         try expect(SceneLayoutRules.phoneAtEar(in: "he talks into his phone"),
                    "Speaking into a phone suggests bringing it beside the face")
+        try expect(SceneLayoutRules.readsPhone(in: "she checks her smartphone") &&
+                   SceneLayoutRules.readsPhone(in: "he looks down at his cell phone") &&
+                   !SceneLayoutRules.readsPhone(in: "she checks the phone line"),
+                   "Checking a phone screen suggests reading the held object")
         try expect(SceneLayoutRules.actionPoses(in: "she climbs halfway up the ladder", insideVehicle: false)
             .contains("pose.climb_ladder"), "Ladder climbing makes the catalog's supported pose available")
         try expect(SceneLayoutRules.actionPoses(in: "he reaches down and lifts a heavy carton", insideVehicle: false).first == "pose.lift_two_hands",
@@ -543,6 +547,9 @@ enum SceneLayoutChecks {
         try expect(SceneLayoutRules.directlyHeldProp(in: "she holds a cup beside an open book", catalog: catalog.props) == "prop.cup"
                    && SceneLayoutRules.directlyHeldProp(in: "she does not hold a cup", catalog: catalog.props) == nil,
                    "An explicitly held object is distinct from a nearby object or a negated action")
+        try expect(SceneLayoutRules.offeredProp(in: "she passes a mug to the visitor beside the vase", catalog: catalog.props) == "prop.mug_full"
+                   && SceneLayoutRules.offeredProp(in: "she does not hand over the mug", catalog: catalog.props) == nil,
+                   "The object in a visible transfer belongs in the sender's options")
         let companions = ["Cora", "Drew"]
         try expect(DescriptionCast.sentenceSubjects(in: "At the entrance, Cora takes Drew's hand.") == ["Cora"],
                    "A location preamble leaves the named performer as the subject")

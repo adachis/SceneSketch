@@ -55,6 +55,10 @@ extension SceneLayout {
         let names = characters.map(\.name)
         let roleHints = roles ?? (descriptionDriven ? DescriptionBlocking.roles(in: action, names: names)
             : names.map { _ in DescriptionBlocking.Role() })
+        let offeredProps = roleHints.enumerated().map { index, role in
+            descriptionDriven && role.gesture == "give" && role.peer != nil
+                ? SceneLayoutRules.offeredProp(in: actorActions[index].lowercased(), catalog: props) : nil
+        }
         let namesInAction = names.map { SceneLayoutRules.matches(SceneLayoutRules.namePattern($0, among: names), lowerAction) }
         let collective = SceneLayoutRules.matches(#"\b(?:everyone|everybody|both|all (?:of them|three|four)|they|driver|passenger)\b"#, lowerAction)
         var groups: [LayoutQuestionGroup] = []
@@ -79,6 +83,7 @@ extension SceneLayout {
             let drinkGesture = "gesture:pose.drink_cup"
             let phoneAtEar = descriptionDriven && poses.contains { $0.id == "pose.talk_phone" } &&
                 SceneLayoutRules.phoneAtEar(in: activity)
+            let readsPhone = descriptionDriven && !phoneAtEar && SceneLayoutRules.readsPhone(in: activity)
             let drinking = descriptionDriven && poses.contains { $0.id == "pose.drink_cup" } &&
                 SceneLayoutRules.drinking(in: activity)
             let eating = descriptionDriven && poses.contains { $0.id == "pose.eat_bite" } &&
@@ -90,6 +95,8 @@ extension SceneLayout {
             let faceGesture = phoneAtEar ? "pose.talk_phone" : drinking ? "pose.drink_cup" : eating ? "pose.eat_bite" : nil
             faceGestures.append(faceGesture)
             let role = roleHints[index]
+            let offeredProp = offeredProps[index]
+            let receivesProp = roleHints.indices.contains { roleHints[$0].peer == index && offeredProps[$0] != nil }
             let anchor = anchorCues?[index]
             let travel = descriptionDriven ? DescriptionBlocking.travelPose(in: activity, insideVehicle: insideVehicle) : nil
             let floor = SceneLayoutBlocking.floorRequested(activity)
@@ -107,6 +114,7 @@ extension SceneLayout {
             let vehicleSeat = descriptionDriven && insideVehicle
                 ? (namedVehicleSeats?[index] ?? SceneLayoutRules.vehicleSeat(for: character.name, activity: activity)) : nil
             let driver = vehicleSeat == "driver_seat"
+            let phoneReading = readsPhone && !driver && travel == nil
             let passenger = vehicleSeat != nil && !driver || (descriptionDriven && insideVehicle &&
                 SceneLayoutRules.matches(#"\b(?:rid(?:es|ing)|rode|sit(?:s|ting)?|sat)\s+(?:beside|next to|alongside)\b"#, activity))
             let seatCue = passenger || SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated|stool|armchair|driv\w*|steer\w*|bench|couch)\b"#, activity)
@@ -266,7 +274,7 @@ extension SceneLayout {
             var seenProps = Set<String>()
             let retrieved = descriptionDriven ? SceneLayoutRules.retrievedProp(in: activity, catalog: props) : nil
             let directlyHeld = descriptionDriven && localProps.count > 1 ? SceneLayoutRules.directlyHeldProp(in: localAction, catalog: props) : nil
-            let namedProps = [faceProp?.id, workingProp?.id, retrieved, directlyHeld].compactMap { $0 } +
+            let namedProps = [faceProp?.id, workingProp?.id, retrieved, directlyHeld, offeredProp].compactMap { $0 } +
                 Array(localProps.reversed()) + mentions.map(\.id)
             let candidates = (namedProps + previousProps + (namedProps.isEmpty ? rankedProps : []))
                 .filter { seenProps.insert($0).inserted }
@@ -286,6 +294,7 @@ extension SceneLayout {
                 if let workingProp { held.preferences[workingProp.id, default: 0] += 22 }
                 if let retrieved { held.preferences[retrieved, default: 0] += 16 }
                 if let directlyHeld { held.preferences[directlyHeld, default: 0] += 15 }
+                if let offeredProp { held.preferences[offeredProp, default: 0] += 23 }
                 if SceneLayoutRules.matches(
                     #"\b(?:holds?|holding|carr(?:ies|ying)|clutch\w*|grip\w*|read\w*|text\w*|pressed to|in (?:his|her|their|both) hands?)\b"#,
                     activity
@@ -338,15 +347,17 @@ extension SceneLayout {
                     let specificity = catalogActions[id, default: 0]
                     posePreferences[id] = specificity >= 2 ? min(23, 12 + Float(specificity) * 3) : 7
                 }
-                let workingPose: String? = if pageTurn {
+                let workingPose: String? = if pageTurn || phoneReading {
                     stance == .sitting ? "pose.sit_read" : "pose.stand_read"
                 } else if workingProp != nil && SceneLayoutRules.paperWork(in: activity) {
                     stance == .sitting ? "pose.sit_write" : "pose.stand_write"
-                } else if workingProp?.id == "prop.cloth" { "pose.wipe_surface" }
+                } else if receivesProp && stance == .sitting { "pose.sit_accept" }
+                else if receivesProp && stance == .standing && travel == nil { "pose.reach_lean" }
+                else if workingProp?.id == "prop.cloth" { "pose.wipe_surface" }
                 else if workingProp?.id == "prop.cooking_knife_chopping" { "pose.stand_hold" }
                 else { nil }
                 let compatibleWork = workingPose.flatMap { valid.contains($0) ? $0 : nil }
-                if let compatibleWork { posePreferences[compatibleWork, default: 0] += 18 }
+                if let compatibleWork { posePreferences[compatibleWork, default: 0] += phoneReading ? 32 : 18 }
                 if exact.contains("pose.talk_phone") { posePreferences["pose.talk_phone", default: 0] += 6 }
                 if exact.contains("pose.look_back_shoulder") { posePreferences["pose.look_back_shoulder", default: 0] += 6 }
                 if exact.contains("pose.climb_ladder") { posePreferences["pose.climb_ladder", default: 0] += 16 }

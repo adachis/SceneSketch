@@ -429,6 +429,12 @@ enum SceneLayoutRules {
         matches(#"\b(?:phone\b[^.!?]{0,34}\b(?:ear|cheek|face)|(?:talk\w* (?:on|into)|answer\w*|listen\w* (?:on|to)|murmur\w* into|speak\w* into)[^.!?]{0,28}\bphone|on the phone|(?:takes?|taking|answers?|answering) a (?:phone )?call)\b"#, text)
     }
 
+    static func readsPhone(in text: String) -> Bool {
+        let action = #"(?:look\w* (?:down )?at|(?:read\w*|check\w*) (?:from )?|(?:scroll\w*|tap\w*|swip\w*) (?:on |through )?)"#
+        let phone = #"(?:the |a |his |her |their |my |your )?(?:(?:cell|smart)[- ]?)?phones?\b(?!\s+(?:book|call|line)\b)"#
+        return matches(#"\b"# + action + #"\s*"# + phone, text)
+    }
+
     static func drinking(in text: String) -> Bool {
         matches(#"\b(?:drinks?|drinking|drank|sips?|sipping|sipped)\b"#, text)
             || matches(#"\b(?:bottle|cup|mug|glass|flask|can of [\p{L}-]+)\b[^.!?]{0,32}\b(?:mouth|lips|face|cheek)\b"#, text)
@@ -460,6 +466,16 @@ enum SceneLayoutRules {
                                     options: .regularExpression)
         let directObject = boundary.map { String(phrase[..<$0.lowerBound]) } ?? phrase
         return propCandidates(in: directObject, catalog: catalog).first?.id
+    }
+
+    static func offeredProp(in text: String, catalog: [CatalogPropInfo]) -> String? {
+        let verb = #"\b(?:giv(?:e|es|ing)|gave|hand(?:s|ed|ing)|pass(?:es|ed|ing)|offer\w*)\s+(?:(?:over|across)\s+)?(?=(?:the|a|an|his|her|their)\b)"#
+        guard let motion = text.range(of: verb, options: [.regularExpression, .backwards]),
+              !matches(#"\b(?:not|never|\w+['’]t)\s*$"#, String(text[..<motion.lowerBound].suffix(32))) else { return nil }
+        let phrase = String(text[motion.upperBound...].prefix(75).prefix { !".!?;,".contains($0) })
+        let boundary = phrase.range(of: #"\s+\b(?:to|across|over|toward|about|before|after|and|while)\b"#,
+                                    options: .regularExpression)
+        return propCandidates(in: boundary.map { String(phrase[..<$0.lowerBound]) } ?? phrase, catalog: catalog).first?.id
     }
 
     static func pageTurn(in text: String) -> Bool {
