@@ -16,6 +16,28 @@ function meshesFor(node, includeTransparent = false) {
   return meshes;
 }
 
+function posedOccluder(mesh) {
+  if (!mesh.isSkinnedMesh) return mesh;
+  // A sightline search tests many cameras against one pose.  Skin vertices once
+  // for the search instead of reskinning each triangle on every ray.
+  const source = mesh.geometry;
+  const count = source.getAttribute('position').count;
+  const positions = new Float64Array(count * 3);
+  const vertex = new THREE.Vector3();
+  for (let index = 0; index < count; index++) {
+    mesh.getVertexPosition(index, vertex).toArray(positions, index * 3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(source.index);
+  geometry.groups = source.groups;
+  geometry.drawRange = source.drawRange;
+  const proxy = new THREE.Mesh(geometry, mesh.material);
+  proxy.layers.mask = mesh.layers.mask;
+  proxy.matrixWorld.copy(mesh.matrixWorld);
+  return proxy;
+}
+
 function measureObject(node, id, kind, owner = null) {
   const meshes = meshesFor(node, kind === 'prop');
   if (!meshes.length) return null;
@@ -90,6 +112,9 @@ export function verifyDescriptionVisibility({
       meshes: meshesFor(entry.charRoot).filter((mesh) => !heldObjects.some((held) => held.meshes.includes(mesh))),
     };
   });
+  if (castList.length > 1 || measuredProps.length) {
+    for (const actor of actorObjects) actor.meshes = actor.meshes.map(posedOccluder);
+  }
   const requiredFurniture = candidates.flatMap((candidate) => {
     if (candidate.isStaticProp || !furniture.has(candidate.reportId)) return [];
     const target = measureObject(candidate.node, candidate.reportId, 'furniture');

@@ -318,9 +318,10 @@ extension SceneLayout {
                 }
                 let workingPose: String? = if pageTurn {
                     stance == .sitting ? "pose.sit_read" : "pose.stand_read"
-                } else if workingProp?.id == "prop.pencil_a_long" {
+                } else if workingProp != nil && SceneLayoutRules.paperWork(in: activity) {
                     stance == .sitting ? "pose.sit_write" : "pose.stand_write"
                 } else if workingProp?.id == "prop.cloth" { "pose.wipe_surface" }
+                else if workingProp?.id == "prop.cooking_knife_chopping" { "pose.stand_hold" }
                 else { nil }
                 let compatibleWork = workingPose.flatMap { valid.contains($0) ? $0 : nil }
                 if let compatibleWork { posePreferences[compatibleWork, default: 0] += 18 }

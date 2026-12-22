@@ -434,10 +434,13 @@ enum SceneLayoutRules {
             (#"\b(?:wip(?:e|es|ing|ed)|dr(?:y|ies|ying|ied))\s+(?:[^\s,.!?;]+\s+){0,5}(?:counters?|tables?|chairs?|dish(?:es)?|plates?|glass(?:es)?|surfaces?|hands?)\b"#, "prop.cloth"),
         ]
         // An action can imply a tool even when the text only names its workpiece.
-        let inferred = pageTurn(in: activity) ? "prop.journal_open" : paperWork(in: activity) ? "prop.pencil_a_long"
+        let pen = catalog.first { $0.id == "prop.ballpoint_pen" && $0.isHoldable }?.id ?? "prop.pencil_a_long"
+        let inferred = pageTurn(in: activity) ? "prop.journal_open" : paperWork(in: activity) ? pen
             : actions.first { matches($0.0, activity) }?.1
         guard let inferred, !matches(#"\b(?:with|using)\s+(?:a|an|the|his|her|their)\b"#, activity) else { return nil }
-        if named.contains(where: { ["prop.knife", "prop.cooking_knife_chopping", "prop.cloth", "prop.pencil_a_long"].contains($0) }) {
+        if named.contains(where: {
+            ["prop.knife", "prop.cooking_knife_chopping", "prop.cloth", "prop.pencil_a_long", "prop.ballpoint_pen"].contains($0)
+        }) {
             return nil
         }
         return catalog.first { $0.id == inferred && $0.isHoldable }
@@ -445,6 +448,7 @@ enum SceneLayoutRules {
 
     struct PropMention {
         let id: String
+        var shared = false
     }
 
     static func propCandidates(in action: String, catalog: [CatalogPropInfo], asInstruments: Bool = false,
@@ -530,7 +534,17 @@ enum SceneLayoutRules {
         for candidate in candidates.sorted(by: {
             $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location
         }) where candidate.range.location >= endOfMatch {
-            if seen.insert(candidate.mention.id).inserted { mentions.append(candidate.mention) }
+            if seen.insert(candidate.mention.id).inserted {
+                var mention = candidate.mention
+                if includingFixtures, let range = Range(candidate.range, in: lower) {
+                    let lead = String(lower[..<range.lowerBound].suffix(75))
+                    mention.shared = matches(
+                        #"\b(?:shar(?:e|es|ing|ed)|(?:crowd|gather|cluster|huddle)\w*\s+around)\s+(?:a|an|the|one|their)\s+(?:[\p{L}-]+\s+){0,2}$"#,
+                        lead
+                    )
+                }
+                mentions.append(mention)
+            }
             endOfMatch = NSMaxRange(candidate.range)
         }
         return mentions

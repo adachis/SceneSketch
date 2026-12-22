@@ -414,6 +414,12 @@ enum SceneLayoutChecks {
                    "Speaking into a phone suggests bringing it beside the face")
         try expect(SceneLayoutRules.propCandidates(in: "She carries the chart to the staff desk.", catalog: catalog.props)
             .map(\.id) == ["prop.medical_chart"], "A chart is handheld and the staff desk identifies a location")
+        let sharedBook = SceneLayoutRules.propCandidates(in: "The students gather around a book.", catalog: catalog.props,
+                                                        includingFixtures: true)
+        let separateBooks = SceneLayoutRules.propCandidates(in: "The students each bring a book.", catalog: catalog.props,
+                                                            includingFixtures: true)
+        try expect(sharedBook.first?.shared == true && separateBooks.first?.shared == false,
+                   "A group using one named object offers one owner while individual objects stay independent")
         try expect(DescriptionCast.presentMention(of: "Mara", in: "Lee comes to Mara's side.") != nil &&
                    DescriptionCast.presentMention(of: "Mara", in: "Lee sweeps Mara's back yard.") == nil,
                    "Body-relative positioning includes its owner while ordinary property references do not")

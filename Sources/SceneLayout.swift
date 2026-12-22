@@ -494,13 +494,20 @@ struct SceneLayout: Sendable {
         let namePatterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
         let lowerAction = action.lowercased()
         let cameraDepth = descriptionDriven ? SceneLayoutRules.cameraDepth(in: action, names: names) : nil
-        let namedProps = descriptionDriven
-            ? SceneLayoutRules.propCandidates(in: action, catalog: validProps, includingFixtures: true).map(\.id) : []
+        let propMentions = descriptionDriven
+            ? SceneLayoutRules.propCandidates(in: action, catalog: validProps, includingFixtures: true) : []
+        let namedProps = propMentions.map(\.id)
         var namedPropOwners: [String: Int] = [:]
+        var sharedProps: [(id: String, holders: [Int])] = []
         if descriptionDriven && characters.count > 1 {
             let selectedProps = Dictionary(grouping: decisions.indices, by: { decisions[$0].prop?.id ?? "" })
-            for propID in namedProps {
+            for mention in propMentions {
+                let propID = mention.id
                 guard let holders = selectedProps[propID], holders.count > 1 else { continue }
+                if mention.shared {
+                    sharedProps.append((propID, holders))
+                    continue
+                }
                 let namedHolders = holders.filter { index in
                     SceneLayoutRules.propCandidates(in: actorActions[index], catalog: validProps).contains { $0.id == propID }
                 }
@@ -913,6 +920,14 @@ struct SceneLayout: Sendable {
             }
             slots.append(slot)
         }
+        let sharedPropSlots = sharedProps.map { shared in
+            let label = validProps.first { $0.id == shared.id }?.displayName ?? shared.id
+            var slot = LayoutSlot("Who holds the shared \(label) for the group?", shared.holders.map { codes[$0] })
+            slot.labels = Dictionary(uniqueKeysWithValues: shared.holders.map { (codes[$0], characters[$0].name) })
+            let index = slots.count
+            slots.append(slot)
+            return (id: shared.id, index: index)
+        }
 
         // A shared support is one composition decision. Individual spots remain
         // available when the model chooses separate seating or the support fills up.
@@ -1120,6 +1135,9 @@ struct SceneLayout: Sendable {
         var held = Set(pinnedCast.flatMap { ($0["hold"]?.objectValue ?? [:]).values.compactMap(\.stringValue) })
         let substitutions = [setSubstitution].compactMap { $0 }
         let all = selected
+        for shared in sharedPropSlots {
+            namedPropOwners[shared.id] = codes.firstIndex(of: all[shared.index])
+        }
         var sharedMarks: [Int: String] = [:]
         for group in sharedSlots where all[group.slot] != "separate" {
             for member in group.members { sharedMarks[member] = all[group.slot] }

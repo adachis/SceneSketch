@@ -228,6 +228,39 @@ const { SceneSketchRenderer } = await import('../renderer.js');
 }
 
 {
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const geometry = new THREE.BoxGeometry(0.75, 1.35, 0.15);
+  const count = geometry.getAttribute('position').count;
+  const weights = new Float32Array(count * 4);
+  for (let index = 0; index < count; index++) weights[index * 4] = 1;
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(count * 4), 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+  const body = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial());
+  const bone = new THREE.Bone();
+  body.add(bone);
+  body.position.set(0, 1.14, 0.8);
+  const scene = new THREE.Group().add(body);
+  scene.updateMatrixWorld(true);
+  body.bind(new THREE.Skeleton([bone]));
+  const head = new THREE.Vector3(0, 1.51, 0);
+  const actor = { id: 'subject', position: new THREE.Vector3(), headWorld: head };
+  const blocker = { id: 'nearby', position: body.position.clone(), charRoot: body,
+    bounds: new THREE.Box3(new THREE.Vector3(-0.4, 0.45, 0.72), new THREE.Vector3(1.5, 1.83, 0.88)) };
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.58, 2.6);
+  const visible = () => verifyDescriptionVisibility({
+    camera, finalCam: { position: camera.position.clone(), target: head.clone() },
+    camSpec: { shot: 'medium' }, castList: [actor, blocker], candidates: [],
+    setGroup: scene, walls: new Map(), setSpec: {}, checkOnly: true,
+  }).subjectCoverage.get(actor.id).headVisible;
+  assert.equal(visible(), 0);
+  bone.position.x = 1.25;
+  scene.updateMatrixWorld(true);
+  assert.equal(visible(), 1, 'visibility checks use the current posed mesh');
+  console.log('PASS: posed actor occlusion remains accurate after a bone moves');
+}
+
+{
   const { poseForMember } = await import('../pose.js');
   const walk = { id: 'pose.walk_test', group: 'locomotion' };
   const contact = { left_foot: 'floor' };

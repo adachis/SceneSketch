@@ -751,6 +751,10 @@ export function attachPropToHand(propObj, propSpec, bones, handKey, { charRoot, 
     const q = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(ry), THREE.MathUtils.degToRad(rz), 'XYZ')
     );
+    if (gripSpec.upright && charRoot) {
+      const worldYaw = charRoot.getWorldQuaternion(new THREE.Quaternion());
+      q.premultiply(handBone.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(worldYaw));
+    }
     const head = bones.get('head');
     const neck = bones.get('neck_01');
     if (propSpec.id === 'prop.smartphone' && head && neck && charRoot) {
