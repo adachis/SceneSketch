@@ -196,9 +196,11 @@ extension SceneLayout {
             ) { .sitting } else if descriptionDriven && SceneLayoutRules.matches(
                 #"\b(?:standing|upright)\s+"# + namedActor, lowerAction
             ) { .standing } else { nil }
+            let observing = activity.isEmpty && cameraCue?.explicit == true && cameraCue?.anchor == index
             let favored: LayoutPosture? = if let posture = role.posture { posture }
                 else if driver || passenger { .sitting }
                 else if let describedPosture { describedPosture }
+                else if observing { previousPose?.layoutPosture ?? .standing }
                 else if let firstActionPose, [.kneeling, .crouching].contains(firstActionPose.layoutPosture) { firstActionPose.layoutPosture }
                 else if explicitSeat && !upwardCue { .sitting }
                 else if let firstActionPose { firstActionPose.layoutPosture }
@@ -227,7 +229,7 @@ extension SceneLayout {
                 posture.preferences[favored.rawValue] = role.addressingGroup ? 17
                     : passenger || driver || upright || explicitSeat || firstActionPose != nil || describedPosture != nil ||
                         anchor?.favorsGround == true ? 15
-                    : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
+                    : observing ? 12 : hasInstrumentPose || sleep || role.posture != nil || travel != nil ? 6 : 3
             }
             posture.labels = [
                 "standing": "upright on feet, including walking and running",
@@ -334,6 +336,9 @@ extension SceneLayout {
                 }
                 if upright && stance == .standing && exact.isEmpty && instrumentPoses.isEmpty {
                     posePreferences["pose.stand_neutral", default: 0] += 6
+                }
+                if observing && stance == .standing {
+                    posePreferences[earlier ?? "pose.stand_watching", default: 0] += 11
                 }
                 if driver {
                     posePreferences["pose.sit_drive", default: 0] += phoneAtEar ? 2 : 11

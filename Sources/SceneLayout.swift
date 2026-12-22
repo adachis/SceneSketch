@@ -962,9 +962,7 @@ struct SceneLayout: Sendable {
         let namedShoulder = cue?.size == .shoulder ? cue?.anchor : nil
         let namedEyes = cue?.size == .pov ? cue?.anchor : nil
         if descriptionDriven, let anchor = namedShoulder, cue?.explicit == true, let geometry,
-           let target = cue?.target ?? characters.indices.first(where: { $0 != anchor }),
-           SceneLayoutRules.matches(#"\b(?:doors?|doorways?|thresholds?|windows?|entrances?)\b"#,
-                                    motionActions[target]) {
+           let target = cue?.target ?? characters.indices.first(where: { $0 != anchor }) {
             jointRelations.append(.init(actor: anchor, peer: target, kind: .facing, viewpointRoom: geometry))
         }
         let pronounViewer: Int? = {
@@ -1074,7 +1072,9 @@ struct SceneLayout: Sendable {
             } else if describedSize == .pov {
                 for code in codes { slots[slots.count - 1].preferences["pov:" + code] = 5 }
             }
-            if let namedShoulder { slots[slots.count - 1].preferences["over_shoulder:" + codes[namedShoulder]] = 22 }
+            if let namedShoulder {
+                slots[slots.count - 1].preferences["over_shoulder:" + codes[namedShoulder]] = cue?.explicit == true ? 34 : 22
+            }
             if lookingOut.contains(true), !outsideView {
                 let namedCameraView = vantages.contains { $0.preference > 0 }
                 slots[slots.count - 1].preferences["through_window"] = namedCameraView || closeFace || towardView ? 5 : 15

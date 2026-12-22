@@ -231,6 +231,7 @@ export function verifyDescriptionVisibility({
     obstructions.clear();
     const subjectCoverage = new Map();
     const visibility = [];
+    let obstructionPenalty = 0;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
     const measureActor = (entry) => {
       const head = framedPoint(entry);
@@ -244,6 +245,11 @@ export function verifyDescriptionVisibility({
       const inFrustum = shoulder ? torsoSamples.inFrustum || headSamples.inFrustum : headSamples.inFrustum;
       let visible = shoulder ? Math.max(headSamples.visible, torsoSamples.visible)
         : headSamples.visible * 0.55 + (close && !torsoSamples.inFrustum ? headSamples.visible : torsoSamples.visible) * 0.45;
+      if (!shoulder && !close && camSpec.frame_action) {
+        // A clear head can mask a clipped torso in the aggregate visibility score.
+        const visibleBody = Math.min(headSamples.visible, torsoSamples.visible);
+        obstructionPenalty += Math.max(0, 0.95 - visibleBody) * 1.5;
+      }
       const knees = lowActors.get(entry.id);
       if (knees && !shoulder) {
         const nearSurface = knees.map((point) => point.clone().lerp(camera.position, 0.035));
@@ -302,7 +308,7 @@ export function verifyDescriptionVisibility({
     });
     const settingPenalty = landmarks.length && !hasSetting ? close ? 0.16 : 0.44 : 0;
     return { visibility, subjectCoverage, passing: passingCount === visibility.length, passingCount, deficit,
-      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + heldDetailPenalty + settingPenalty,
+      framingPenalty: facePenalty() + motionPenalty + bodyPenalty + heldDetailPenalty + settingPenalty + obstructionPenalty,
       obstructions: new Map(obstructions) };
   }
 

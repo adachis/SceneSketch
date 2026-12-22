@@ -208,6 +208,26 @@ const { SceneSketchRenderer } = await import('../renderer.js');
 }
 
 {
+  const { verifyDescriptionVisibility } = await import('../descriptionVisibility.js');
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.05, 60);
+  camera.position.set(0, 1.58, 2.6);
+  const head = new THREE.Vector3(0, 1.57, 0);
+  const actor = { id: 'actor', position: new THREE.Vector3(), headWorld: head,
+    chestWorld: new THREE.Vector3(0, 1.18, 0), hipsWorld: new THREE.Vector3(0, 0.86, 0) };
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.9, 0.05), new THREE.MeshBasicMaterial());
+  wall.position.set(0, 0.91, 0.9);
+  const setGroup = new THREE.Group().add(wall);
+  setGroup.updateMatrixWorld(true);
+  const result = verifyDescriptionVisibility({
+    camera, finalCam: { position: camera.position.clone(), target: head.clone() },
+    camSpec: { shot: 'medium', frame_action: true }, castList: [actor], candidates: [],
+    setGroup, walls: new Map([['wall', wall]]), setSpec: {},
+  });
+  assert.equal(result.subjectCoverage.get(actor.id).torsoVisible, 1, 'a visible face cannot excuse a hidden action');
+  console.log('PASS: action framing clears a partial torso obstruction');
+}
+
+{
   const { poseForMember } = await import('../pose.js');
   const walk = { id: 'pose.walk_test', group: 'locomotion' };
   const contact = { left_foot: 'floor' };
