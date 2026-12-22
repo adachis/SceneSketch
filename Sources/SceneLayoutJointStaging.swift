@@ -20,9 +20,17 @@ enum SceneLayoutJointStaging {
         var surfaces: [LayoutBounds] = []
         var weight = 1.0
         var viewpointRoom: LayoutGeometry? = nil
+        var cameraOrigin: SIMD3<Double>? = nil
 
         func score(_ first: Mark, _ second: Mark) -> Double {
             let gap = hypot(first.point.x - second.point.x, first.point.z - second.point.z)
+            if let cameraOrigin {
+                let a = first.point - cameraOrigin
+                let b = second.point - cameraOrigin
+                let farthest = max(0.01, hypot(a.x, a.z), hypot(b.x, b.z))
+                let lateral = abs(a.x * b.z - a.z * b.x) / farthest
+                return -max(0, 0.55 - lateral) * 24
+            }
             if let viewpointRoom {
                 guard let eyeline = SceneLayoutBlocking.direction(from: first.point, to: second.point) else { return -20 }
                 let right = SIMD3(-eyeline.z, 0, eyeline.x)

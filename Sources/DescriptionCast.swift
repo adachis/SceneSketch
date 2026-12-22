@@ -97,6 +97,29 @@ enum DescriptionCast {
 
     private static let personRoles = #"(?:women|woman|men|man|teenagers?|teens?|girls?|boys?|children|child|kids?|bab(?:y|ies)|toddlers?|people|person|friends?|siblings?|parents?|mothers?|moms?|fathers?|dads?|sisters?|brothers?|daughters?|sons?|husbands?|wives|wife|aunts?|uncles?|grandparents?|grandmothers?|grandfathers?|grandsons?|granddaughters?|cousins?|companions?|drivers?|passengers?|nurses?|doctors?|receptionists?|bartenders?|customers?|patrons?|visitors?|coworkers?|managers?|assistants?|cooks?|hikers?|runners?|neighbors?|guards?)"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    private static let visibleBody = #"(?:eyes?|face|head|hands?|wrists?|arms?|elbows?|shoulders?|backs?|feet|legs?|knees?|body|silhouette|point of view|pov)"#
+
+    static func personName(from mention: String) -> String {
+        mention.replacingOccurrences(of: #"(?i)['’]s\s+"# + visibleBody + #"\s*$"#, with: "", options: .regularExpression)
+    }
+
+    static func missingPossessors(in action: String, placed: [StoryEntity], group: UUID) -> [StoryEntity] {
+        guard placed.count < 12, action.contains("'") || action.contains("’") else { return [] }
+        let role = #"(?i:(?:a|an|the|his|her|their)\s+(?:[\p{L}-]+\s+){0,2}?"# + personRoles + ")"
+        let name = #"\p{Lu}[\p{L}-]*(?:[ \t]+\p{Lu}[\p{L}-]*){0,2}"#
+        let pattern = #"\b("# + role + "|" + name + #")(?i:['’]s\s+"# + visibleBody + #")\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let mentions = regex.matches(in: action, range: NSRange(action.startIndex..., in: action)).compactMap { match -> DescriptionPerson? in
+            guard let phrase = Range(match.range, in: action), let owner = Range(match.range(at: 1), in: action),
+                  isVisible(phrase, in: action) else { return nil }
+            let mention = String(action[owner])
+            let role = roleKey(mention)
+            guard role.isEmpty || !placed.contains(where: { roleKey($0.name) == role }) else { return nil }
+            return DescriptionPerson(mention: mention, count: 1, appearance: nil)
+        }
+        guard !mentions.isEmpty else { return [] }
+        return Array(characters(in: action, detected: mentions, known: placed, group: group).dropFirst(placed.count))
+    }
 
     private static func roleMentions(in action: String) -> [DescriptionPerson] {
         let modifiers = #"(?:young|little|older|old|elderly|small|tall|seated|standing|front|rear|back[- ]seat)"#
@@ -147,7 +170,9 @@ enum DescriptionCast {
 
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity]) -> [DescriptionPerson] {
-        var people = detected.filter { presentMention(of: $0.mention, in: action) != nil }
+        var people = detected.map { person in
+            DescriptionPerson(mention: personName(from: person.mention), count: person.count, appearance: person.appearance)
+        }.filter { presentMention(of: $0.mention, in: action) != nil }
         for candidate in roleMentions(in: action) {
             let key = roleKey(candidate.mention)
             let required = candidate.count ?? 1
@@ -258,7 +283,7 @@ enum DescriptionCast {
             // A possessive can identify an actor's body or viewpoint, but a neighbor's yard does not show the neighbor.
             return isVisible(range, in: action) &&
                 (!SceneLayoutRules.matches(#"(?i)^['’]s\b"#, following)
-                || SceneLayoutRules.matches(#"(?i)^['’]s\s+(?:eyes?|face|head|hands?|arms?|shoulders?|backs?|feet|legs?|body|silhouette|point of view|pov)\b"#, following))
+                || SceneLayoutRules.matches(#"(?i)^['’]s\s+"# + visibleBody + #"\b"#, following))
         }
     }
 

@@ -396,6 +396,23 @@ enum SceneLayoutReviewChecks {
                     activities: SceneLayoutRules.actorActions(seatNames, in: carAction, descriptionDriven: true), action: carAction)
                 try expect(seats == ["passenger_seat", "driver_seat"], "Named seats stay with the actors they describe")
             }),
+            ("24 post-layout cast audit recovers visible possessors", {
+                var draft = StoryboardDocument()
+                draft.scenes[0].title = "INT. BEDROOM"
+                draft.frames[0].description = "A book lies on the desk. Priya's wrists rest beside it. A guard stays out of frame."
+                let id = draft.frames[0].id
+                let result = try await SceneLayout(catalog: catalog, model: Chooser(), descriptionDriven: true)
+                    .run(draft, ids: [id])
+                let names = result.shots[id]?.scene["cast"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
+                try expect(names == ["Priya"], "The layout recovers the visible person and excludes the person outside the frame")
+                let person = DescriptionPerson(mention: "Priya's wrists", count: 1, appearance: nil)
+                let detected = DescriptionCast.characters(in: draft.frames[0].description, detected: [person], known: [], group: id)
+                try expect(detected.map(\.name) == ["Priya"], "A model mention of a body part keeps the owner's identity")
+            }),
+            ("25 named pursuit has a single direction", {
+                let links = DescriptionBlocking.namedFollowers(in: "Remy runs after Val along the path.", names: ["Remy", "Val"])
+                try expect(links == [0: 1], "The pursued actor does not start a reverse follow link")
+            }),
         ]
         var failures = 0
         for (name, check) in checks where filter.map({ name.hasPrefix($0) }) ?? true {

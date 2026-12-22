@@ -333,8 +333,9 @@ struct SceneLayout: Sendable {
                         catch SceneLayoutError.invalidChoices { detected = [] }
                         let library = document.entities.filter { $0.kind == .character }
                         for person in detected {
-                            if let entity = library.first(where: { $0.name.normalizedName == person.mention.normalizedName }),
-                               DescriptionCast.presentMention(of: person.mention, in: action) != nil,
+                            let name = DescriptionCast.personName(from: person.mention)
+                            if let entity = library.first(where: { $0.name.normalizedName == name.normalizedName }),
+                               DescriptionCast.presentMention(of: name, in: action) != nil,
                                !characters.contains(where: { $0.id == entity.id }) {
                                 characters.append(entity)
                             }
@@ -347,12 +348,26 @@ struct SceneLayout: Sendable {
                             result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
                         }
                     }
-                    let shot = try await layoutShot(
-                        frame: frame, set: set, characters: characters, action: action, period: period,
-                        previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
-                        setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated },
-                        unlisted: Set(characters.map(\.id)).subtracting(entities.keys)
-                    )
+                    func stage(_ performers: [StoryEntity]) async throws -> (JSONValue, CameraShot) {
+                        try await layoutShot(
+                            frame: frame, set: set, characters: performers, action: action, period: period,
+                            previous: previous[group]?["set"]?["id"] == .string(set.id) ? previous[group] : nil,
+                            setSubstitution: setSubstitution, looks: document.characterLooks.merging(result.looks) { _, generated in generated },
+                            unlisted: Set(performers.map(\.id)).subtracting(entities.keys)
+                        )
+                    }
+                    var shot = try await stage(characters)
+                    if descriptionDriven && explicitCast == nil {
+                        let stagedIDs = Scene3DHelper.castIDs(in: shot.0)
+                        let placed = characters.filter { stagedIDs.contains($0.id) }
+                        let missing = DescriptionCast.missingPossessors(in: action, placed: placed, group: group)
+                        if !missing.isEmpty {
+                            for character in missing {
+                                result.looks[character.id] = SceneLayoutRules.look(for: character, period: period)
+                            }
+                            shot = try await stage(characters + missing)
+                        }
+                    }
                     try Task.checkCancellation()
                     let time = start.duration(to: .now).components
                     let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
@@ -1164,6 +1179,15 @@ struct SceneLayout: Sendable {
         if descriptionDriven && characters.count > 1 {
             let relativeTokens = characters.indices.map { index in markChoices(for: index).filter { $0.hasPrefix("relative:") } }
             let cameraOrigin = vantages.first(where: { $0.id == all.last })?.point
+            if let cameraOrigin, angle == "low" {
+                let lowPostures: Set<LayoutPosture> = [.kneeling, .crouching, .lying]
+                for actor in characters.indices {
+                    for peer in characters.indices.dropFirst(actor + 1) where
+                        lowPostures.contains(decisions[actor].posture) || lowPostures.contains(decisions[peer].posture) {
+                        jointRelations.append(.init(actor: actor, peer: peer, kind: .beside, cameraOrigin: cameraOrigin))
+                    }
+                }
+            }
             let furnitureCues = motionActions.map { local in
                 geometry.map { SceneLayoutJointStaging.furnitureCues(for: local, geometry: $0) } ?? []
             }
@@ -1190,8 +1214,15 @@ struct SceneLayout: Sendable {
                 let mark = SceneLayoutJointStaging.Mark(token: token, placement: placement, point: point,
                     yaw: yaw, support: support, posture: pose.layoutPosture, score: score)
                 let affinity = furnitureCues[index].reduce(0.0) { $0 + $1.score(at: mark) }
+                let clearance: Double
+                if let cameraOrigin, index != cameraDepth?.anchor, angle != "high" {
+                    let needsFloorRoom = angle == "low" && [LayoutPosture.kneeling, .crouching, .lying].contains(pose.layoutPosture)
+                    let distance = hypot(cameraOrigin.x - point.x, cameraOrigin.z - point.z)
+                    clearance = max(0, (needsFloorRoom ? 1.25 : 0.65) - distance) * 18
+                } else { clearance = 0 }
                 return .init(token: token, placement: placement, point: point, yaw: yaw,
-                             support: support, posture: pose.layoutPosture, score: score + affinity, poseOverride: poseOverride)
+                             support: support, posture: pose.layoutPosture, score: score + affinity - clearance,
+                             poseOverride: poseOverride)
             }
             let base = characters.indices.map { index -> [SceneLayoutJointStaging.Mark] in
                 let key = characters[index].id.uuidString.lowercased()
@@ -1263,7 +1294,7 @@ struct SceneLayout: Sendable {
                    !SceneLayoutRules.matches(#"\b(?:bed|mattress|boulder|rock|bench|chair|seat|steps|stair|couch|sofa|stool|table)\b"#,
                                              motionActions[index]),
                    let floorPose = validPoses.first(where: { $0.id == "pose.sit_floor" }) {
-                    let peers = jointRelations.compactMap { relation in
+                    let peers = jointRelations.filter { $0.cameraOrigin == nil }.compactMap { relation in
                         relation.actor == index ? relation.peer : relation.peer == index ? relation.actor : nil
                     }
                     let seatPoints = peers.flatMap { base[$0].prefix(3).map(\.point) }
@@ -1560,9 +1591,12 @@ struct SceneLayout: Sendable {
                     fields["facing"] = .object(["toward": id])
                     cast[anchor] = .object(fields)
                 }
+                let local = motionActions[target]
+                let ownAction = local.range(of: namePatterns[target], options: .regularExpression)
+                    .map { String(local[$0.upperBound...]) } ?? local
                 if cameraDepth?.target == target, var fields = cast[target].objectValue, fields["pinned"] != .bool(true),
-                   fields["hold"] != nil, movements[target] == .staying,
-                   !SceneLayoutRules.matches(#"\b(?:look\w*|gaz\w*|fac(?:e|es|ing))\b"#, motionActions[target]),
+                   fields["hold"] != nil, !travelers.contains(target),
+                   !SceneLayoutRules.matches(#"\b(?:look\w*|gaz\w*|fac(?:e|es|ing))\b"#, ownAction),
                    let id = cast[anchor]["id"] {
                     fields["facing"] = .object(["toward": id])
                     cast[target] = .object(fields)

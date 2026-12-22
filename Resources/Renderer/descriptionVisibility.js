@@ -175,6 +175,14 @@ export function verifyDescriptionVisibility({
     if (!preferFaces) return 0;
     let penalty = 0;
     for (const entry of requiredActors) {
+      if (entry.spec?.pose === 'pose.lie_floor_back' && !angled && entry.spec?.facing?.toward !== 'away_from_camera') {
+        const head = framedPoint(entry);
+        const offset = camera.position.clone().sub(head);
+        const axis = head.clone().sub(entry.hipsWorld || entry.position).setY(0).normalize();
+        const alongBody = offset.clone().setY(0).normalize().dot(axis);
+        penalty += Math.max(0, 0.40 - offset.normalize().y) * 1.6 + Math.max(0, -0.30 - alongBody) * 0.65;
+        continue;
+      }
       if (['camera', 'away_from_camera'].includes(entry.spec?.facing?.toward) ||
           /^pose\.lie/.test(entry.spec?.pose || '')) continue;
       const yaw = (entry.yaw || 0) * degrees;
@@ -312,7 +320,8 @@ export function verifyDescriptionVisibility({
     [0.30, 0, 0.58], [0.30, 0.25, 0.58], [0.30, -0.25, 0.58],
   ];
   const angles = [24, -24, 48, -48, 78, -78, 110, -110, 155, -155, 180];
-  const orbitHeights = windowObserver ? [0.3, 0.6, 0.9] : [0.3];
+  const supine = preferFaces && requiredActors.some((entry) => entry.spec?.pose === 'pose.lie_floor_back');
+  const orbitHeights = supine ? [0.3, 0.75, 1.15] : windowObserver ? [0.3, 0.6, 0.9] : [0.3];
   const lensChoices = camSpec.vantage && !close && !pov && requiredActors.length > 1
     ? [initialFov, wide, Math.min(88, Math.max(wide + 12, initialFov * 1.52))]
     : [initialFov, wide];
