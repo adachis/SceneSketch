@@ -812,6 +812,7 @@ export async function mountEditor(store, container, initialScene, options = {}) 
         box,
         volume,
         atSpot: propItem.at?.spot || null,
+        support: propItem.support,
         pinned: Boolean(propItem.pinned),
         position: position.clone(),
         yaw: propYaw,

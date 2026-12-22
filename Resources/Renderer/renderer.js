@@ -359,6 +359,7 @@ export async function render(sceneInput, options = {}) {
         box,
         volume,
         atSpot: propItem.at?.spot || null,
+        support: propItem.support,
         pinned: Boolean(propItem.pinned),
         position: position.clone(),
       });

@@ -460,6 +460,8 @@ export function normalizeScene(sceneInput, warnings = [], propCatalogIds = null)
       id: uniqueId,
       at: normalizeAt(ownProp(rawProp, 'at')),
     };
+    const support = ownProp(rawProp, 'support');
+    if (typeof support === 'string' && support.trim()) prop.support = support;
     const rawFacing = ownProp(rawProp, 'facing');
     if (rawFacing !== undefined) {
       prop.facing = normalizeFacing(rawFacing);

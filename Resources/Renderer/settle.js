@@ -404,10 +404,30 @@ function getBoxForPropAt(prop, pos) {
   return box;
 }
 
-function isPropSpotFree(candPos, prop, castList, furnitureBoxes, placedProps, setSpec) {
+function restsOnSurface(propBox, surfaceBox) {
+  if (!surfaceBox) return false;
+  return Math.abs(propBox.min.y - surfaceBox.max.y) < 0.08 &&
+    propBox.min.x >= surfaceBox.min.x - 0.04 && propBox.max.x <= surfaceBox.max.x + 0.04 &&
+    propBox.min.z >= surfaceBox.min.z - 0.04 && propBox.max.z <= surfaceBox.max.z + 0.04;
+}
+
+function overlapsCastCore(propBox, cast) {
+  const hips = cast.hipsWorld || cast.position;
+  const chest = cast.chestWorld || cast.position;
+  const torso = new THREE.Box3().setFromPoints([hips, chest]);
+  torso.expandByVector(new THREE.Vector3(0.19, 0.20, 0.19));
+  return boxesIntersectWithMargin(propBox, torso);
+}
+
+function isPropSpotFree(candPos, prop, castList, furnitureBoxes, placedProps, setSpec, support) {
   const propBox = getBoxForPropAt(prop, candPos);
+  if (support && !restsOnSurface(propBox, support.box)) return false;
 
   for (const c of castList) {
+    if (support) {
+      if (overlapsCastCore(propBox, c)) return false;
+      continue;
+    }
     const d = Math.hypot(candPos.x - c.position.x, candPos.z - c.position.z);
     if (gridPos(d) < gridPos(0.42)) return false;
     const cBox = getCastCollisionBoxAt(c, c.position);
@@ -416,6 +436,7 @@ function isPropSpotFree(candPos, prop, castList, furnitureBoxes, placedProps, se
 
   if (setSpec?.id !== 'set.car_interior') {
     for (const fb of furnitureBoxes) {
+      if (fb === support) continue;
       if (gridPos(fb.box.min.y) > gridPos(propBox.max.y + 0.02)) continue;
       if (boxesIntersectWithMargin(propBox, fb.box, 0.03)) return false;
     }
@@ -446,6 +467,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
   // 2. Determine which props must move.
   const castSpots = new Set(castList.map((c) => c.spec?.at?.spot).filter(Boolean));
   const propMoveReason = new Map();
+  const surfaces = new Map(furnitureBoxes.map((item) => [item.id, item]));
   const isCar = setSpec?.id === 'set.car_interior';
 
   for (const prop of propEntries) {
@@ -456,10 +478,14 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
       continue;
     }
     // Check cast-prop intersection.
+    const support = surfaces.get(prop.support);
+    const onSurface = restsOnSurface(prop.box, support?.box);
     for (const c of castList) {
       const d = Math.hypot(prop.position.x - c.position.x, prop.position.z - c.position.z);
       const cBox = getCastCollisionBoxAt(c, c.position);
-      if (gridPos(d) < gridPos(0.45) || boxesIntersectWithMargin(prop.box, cBox, 0.04)) {
+      const collision = onSurface ? overlapsCastCore(prop.box, c)
+        : gridPos(d) < gridPos(0.45) || boxesIntersectWithMargin(prop.box, cBox, 0.04);
+      if (collision) {
         propMoveReason.set(prop.idx, `intersects cast "${c.id}"`);
         break;
       }
@@ -471,6 +497,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
       const shrunkProp = prop.box.clone();
       shrunkProp.min.y += 0.03;
       for (const fb of furnitureBoxes) {
+        if (onSurface && fb === support) continue;
         if (gridPos(fb.box.min.y) > gridPos(shrunkProp.max.y)) continue;
         if (boxesIntersectWithMargin(shrunkProp, fb.box, -0.02)) {
           propMoveReason.set(prop.idx, `intersects furniture "${fb.id}"`);
@@ -506,7 +533,7 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
     }
   }
 
-  // 3. Move flagged props to nearest free floor.
+  // 3. Look on the same work surface before moving a flagged prop to the floor.
   const placedProps = propEntries.filter((p) => !propMoveReason.has(p.idx));
   const floorY = setSpec?.id === 'set.street' ? 0.12 : 0.0;
   const radii = isCar ? [0.35, 0.55] : [0.45, 0.70, 1.0, 1.35, 1.75, 2.20, 2.75, 3.40];
@@ -522,8 +549,23 @@ export function settleLayout({ castList, propEntries, setGroup, setSpec }) {
 
     let bestPos = null;
     let bestDist = Infinity;
+    const support = surfaces.get(prop.support);
+    if (support && Math.abs(prop.box.min.y - support.box.max.y) < 0.08) {
+      for (const radius of [0, 0.10, 0.20, 0.35, 0.55]) {
+        for (const angle of angles) {
+          const rad = angle * DEG2RAD;
+          const candidate = new THREE.Vector3(origPos.x + Math.cos(rad) * radius, origPos.y,
+            origPos.z + Math.sin(rad) * radius);
+          if (isPropSpotFree(candidate, prop, castList, furnitureBoxes, placedProps, setSpec, support)) {
+            bestPos = candidate;
+            break;
+          }
+        }
+        if (bestPos) break;
+      }
+    }
 
-    for (const r of radii) {
+    for (const r of bestPos ? [] : radii) {
       for (const aDeg of angles) {
         const rad = aDeg * DEG2RAD;
         let cand = new THREE.Vector3(origPos.x + Math.cos(rad) * r, targetY, origPos.z + Math.sin(rad) * r);

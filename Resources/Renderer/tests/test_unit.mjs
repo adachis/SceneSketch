@@ -84,6 +84,7 @@ const { resolveCastSelection } = await import('../castBuilder.js');
 const { normalizeScene, resolvePropCatalogId } = await import('../normalize.js');
 const { removeCastMember } = await import('../editor.js');
 const { SceneSketchRenderer } = await import('../renderer.js');
+const { settleLayout } = await import('../settle.js');
 
 {
   for (const hand of ['left', 'right']) {
@@ -92,6 +93,42 @@ const { SceneSketchRenderer } = await import('../renderer.js');
     }] });
     assert.equal(cast[0].upper_pose, 'pose.talk_phone');
   }
+}
+
+{
+  const room = new THREE.Group();
+  const furniture = new THREE.Group();
+  furniture.name = 'furniture';
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(2, 0.9, 1));
+  desk.name = 'desk';
+  desk.position.y = 0.45;
+  furniture.add(desk);
+  room.add(furniture);
+  const writer = {
+    id: 'writer', spec: { layout_lock: true }, position: new THREE.Vector3(-1.15, 0, 0),
+    hipsWorld: new THREE.Vector3(-1.15, 0.85, 0), chestWorld: new THREE.Vector3(-1.12, 1.3, 0),
+    bounds: new THREE.Box3(new THREE.Vector3(-1.35, 0, -0.2), new THREE.Vector3(-0.12, 1.7, 0.2)),
+  };
+  const paper = (idx, support, pinned = false) => {
+    const position = new THREE.Vector3(-0.55, 0.92, 0);
+    const obj = new THREE.Group();
+    obj.position.copy(position);
+    return { idx, id: `paper-${idx}`, support, pinned, position, obj, volume: 0.002,
+      box: new THREE.Box3(position.clone().add(new THREE.Vector3(-0.10, 0, -0.10)),
+        position.clone().add(new THREE.Vector3(0.10, 0.025, 0.10))) };
+  };
+  const setSpec = { id: 'set.test', size: [6, 3, 6] };
+  const workingPaper = paper(1, 'desk');
+  assert.deepEqual(normalizeScene({ props: [{ id: 'paper', support: 'desk' }] }).props[0].support, 'desk');
+  assert.deepEqual(settleLayout({ castList: [writer], propEntries: [workingPaper], setGroup: room, setSpec }), []);
+  const blockedPaper = paper(2, 'desk');
+  settleLayout({ castList: [writer], propEntries: [paper(3, 'desk', true), blockedPaper], setGroup: room, setSpec });
+  assert.equal(blockedPaper.position.y, 0.92);
+  assert.ok(blockedPaper.position.distanceTo(workingPaper.position) > 0.2);
+  const unsupported = paper(4, 'missing');
+  settleLayout({ castList: [writer], propEntries: [unsupported], setGroup: room, setSpec });
+  assert.equal(unsupported.position.y, 0);
+  console.log('PASS: props keep verified work surfaces, clear other props, and ignore missing support');
 }
 
 // Generated blocking keeps its marks and resolves first-person and action coverage.

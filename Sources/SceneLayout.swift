@@ -1591,6 +1591,12 @@ struct SceneLayout: Sendable {
             }
             var facing: [String: JSONValue] = ["toward": .string(face)]
             if let openingYaw { facing = ["yaw": openingYaw] }
+            if descriptionDriven, openingYaw == nil, !through,
+               let mark = spots.first(where: { $0.id == placement["spot"]?.stringValue }),
+               mark.layoutFeature != nil, face == "spot:" + mark.id,
+               let yaw = mark.yaw, placement["offset"] == nil {
+                facing = ["yaw": .double(yaw)]
+            }
             if face.hasPrefix("along:") {
                 let openingID = String(face.dropFirst("along:".count))
                 if let yaw = set.openings?.first(where: { $0.id == openingID })?.inside?.yaw {
@@ -1725,7 +1731,9 @@ struct SceneLayout: Sendable {
                 ?? freePosition(index: index, spacing: 0.35)
             if keepsPins && !isFree(placement) { continue }
             if keepsPins { reserve(placement) }
-            props.append(.object(["id": .string(propID), "at": placement]))
+            var prop: [String: JSONValue] = ["id": .string(propID), "at": placement]
+            if let surface, picked == placement { prop["support"] = .string(surface.node) }
+            props.append(.object(prop))
         }
 
         let side = all[all.count - 1]
