@@ -695,9 +695,11 @@ struct SceneLayout: Sendable {
                                                 surfaces: relation == .across ? dividingSurfaces : []))
                 }
                 if explicitRelations.isEmpty, let (relation, peer) = relative {
+                    let reachesPeer = roles[index].peer == peer && roles[index].reachesPeer && relation == .beside
                     jointRelations.append(.init(actor: index, peer: peer, kind: relation,
                                                 surfaces: relation == .across ? dividingSurfaces : [],
-                                                weight: relationToPair == nil ? 0.65 : 1))
+                                                weight: reachesPeer || relationToPair != nil ? 1 : 0.65,
+                                                withinReach: reachesPeer))
                 }
                 for peer in groupTargets[index].dropFirst() {
                     jointRelations.append(.init(actor: index, peer: peer, kind: .beside, weight: 0.65))

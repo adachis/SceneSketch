@@ -21,6 +21,7 @@ enum SceneLayoutJointStaging {
         var weight = 1.0
         var viewpointRoom: LayoutGeometry? = nil
         var cameraOrigin: SIMD3<Double>? = nil
+        var withinReach = false
 
         func score(_ first: Mark, _ second: Mark) -> Double {
             let gap = hypot(first.point.x - second.point.x, first.point.z - second.point.z)
@@ -49,7 +50,8 @@ enum SceneLayoutJointStaging {
             let value: Double
             switch kind {
             case .beside:
-                value = proximity
+                // Favor an approach that lets the actors make contact on their selected marks.
+                value = withinReach ? proximity - min(80, max(0, gap - 0.92) * 62) : proximity
             case .facing:
                 value = proximity * 0.5
             case .behind, .front:

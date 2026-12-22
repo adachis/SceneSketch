@@ -7,20 +7,21 @@ enum DescriptionBlocking {
         var peer: Int?
         var gesture: String?
         var addressingGroup = false
+        var reachesPeer = false
     }
 
     // These are suggestions for the model's posture, pose, and blocking menus.
     static func roles(in action: String, names: [String]) -> [Role] {
         let text = action.lowercased()
         let patterns = names.map { SceneLayoutRules.namePattern($0, among: names) }
-        let verbs: [(String, LayoutPosture?, LayoutPosture?, String?)] = [
-            (#"\b(?:tuck(?:s|ed|ing)?|settl(?:e|es|ed|ing)|put(?:s|ting)?)\b"#, .lying, .standing, "reach"),
-            (#"\b(?:help(?:s|ed|ing)?|assist(?:s|ed|ing)?|pull(?:s|ed|ing)?)\b"#, nil, .standing, "reach"),
-            (#"\b(?:feed(?:s|ing)?|fed)\b"#, .sitting, .standing, "give"),
-            (#"\b(?:lift(?:s|ed|ing)?|pick(?:s|ed|ing)? up|carr(?:y|ies|ied|ying))\b"#, .standing, .standing, "hug reach"),
-            (#"\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing))\b"#, .standing, .standing, "hug reach"),
-            (#"\b(?:pour(?:s|ed|ing)?|serv(?:e|es|ed|ing)|(?:tak(?:e|es|ing)|took) orders)\b"#, nil, .standing, "give"),
-            (#"\b(?:giv(?:e|es|ing)|gave|hand(?:s|ed|ing)|pass(?:es|ed|ing)|slid(?:e|es|ing)?)\b[^.!?]{0,75}\bto\b"#, nil, nil, "give"),
+        let verbs: [(String, LayoutPosture?, LayoutPosture?, String?, Bool)] = [
+            (#"\b(?:tuck(?:s|ed|ing)?|settl(?:e|es|ed|ing)|put(?:s|ting)?)\b"#, .lying, .standing, "reach", false),
+            (#"\b(?:help(?:s|ed|ing)?|assist(?:s|ed|ing)?|pull(?:s|ed|ing)?)\b"#, nil, .standing, "reach", true),
+            (#"\b(?:feed(?:s|ing)?|fed)\b"#, .sitting, .standing, "give", true),
+            (#"\b(?:lift(?:s|ed|ing)?|pick(?:s|ed|ing)? up|carr(?:y|ies|ied|ying))\b"#, .standing, .standing, "hug reach", false),
+            (#"\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing))\b"#, .standing, .standing, "hug reach", true),
+            (#"\b(?:pour(?:s|ed|ing)?|serv(?:e|es|ed|ing)|(?:tak(?:e|es|ing)|took) orders)\b"#, nil, .standing, "give", false),
+            (#"\b(?:giv(?:e|es|ing)|gave|hand(?:s|ed|ing)|pass(?:es|ed|ing)|slid(?:e|es|ing)?)\b[^.!?]{0,75}\bto\b"#, nil, nil, "give", false),
         ]
         var roles = names.map { _ in Role() }
         for clause in text.components(separatedBy: CharacterSet(charactersIn: ".!?;\n")) {
@@ -29,7 +30,7 @@ enum DescriptionBlocking {
                 (try? NSRegularExpression(pattern: pattern))?.matches(in: clause, range: bounds)
                     .compactMap { Range($0.range, in: clause) } ?? []
             }
-            for (verb, initialPosture, actorPosture, gesture) in verbs {
+            for (verb, initialPosture, actorPosture, gesture, reachesPeer) in verbs {
                 let candidates = (try? NSRegularExpression(pattern: verb))?.matches(in: clause, range: bounds) ?? []
                 guard let match = candidates.compactMap({ Range($0.range, in: clause) })
                     .first(where: { match in !mentionRanges.contains(where: { $0.overlaps(match) }) }) else { continue }
@@ -52,7 +53,8 @@ enum DescriptionBlocking {
                     if SceneLayoutRules.matches(#"\b(?:to (?:his|her|their) feet|stands? up|stand upright|get up|rise)\b"#, tail) { posture = .standing }
                     else if SceneLayoutRules.matches(#"\b(?:sit\w*|sat|seated)\b"#, tail) { posture = .sitting }
                 }
-                roles[actor] = Role(posture: actorPosture, furniture: furniture, peer: recipient, gesture: gesture)
+                roles[actor] = Role(posture: actorPosture, furniture: furniture, peer: recipient, gesture: gesture,
+                                    reachesPeer: reachesPeer)
                 for (index, position) in recipients where position == firstMention {
                     roles[index] = Role(posture: posture, furniture: furniture, peer: nil, gesture: nil)
                 }

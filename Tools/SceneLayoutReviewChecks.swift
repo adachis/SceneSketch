@@ -380,6 +380,13 @@ enum SceneLayoutReviewChecks {
                 )
                 try expect(placement?[0]?.point.x == 1 && (placement?[1]?.point.x ?? 0) < -0.5,
                            "The best pair moves the first actor to allow a divider between them")
+                let contact = SceneLayoutJointStaging.Relation(actor: 0, peer: 1, kind: .beside, withinReach: true)
+                let reachable = SceneLayoutJointStaging.solve(
+                    [[mark(1.75, score: 48), mark(0.8, score: 12)], [mark(0, score: 0)]],
+                    relations: [contact]
+                )
+                try expect(reachable?[0]?.point.x == 0.8,
+                           "A contact action favors a physically reachable approach to its partner")
             }),
             ("23 descriptions distinguish people from seat and window modifiers", {
                 let text = "Seen through the passenger window, a man with a book waves to his aunt. The guard is offscreen."
