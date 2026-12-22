@@ -427,6 +427,16 @@ enum SceneLayoutChecks {
                                                     detected: [], known: [], group: UUID())
         try expect(annotated.map(\.name) == ["Tari", "Suri", "Dev"],
                    "The cast includes named performers with screenplay-style age parentheticals")
+        let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
+        let participant = DescriptionCast.characters(in: "Ari waves to him from the doorway.",
+                                                     detected: onlyLead, known: [], group: UUID())
+        try expect(participant.count == 2 && participant[1].description.hasPrefix("male, "),
+                   "A physical interaction can identify an unnamed participant")
+        for text in ["Ari peers at her reflection.", "Ari waves to him offscreen.",
+                     "Ari looks at him on a television.", "Ari does not look at him."] {
+            try expect(DescriptionCast.characters(in: text, detected: onlyLead, known: [], group: UUID()).count == 1,
+                       "Only visible people in physical interactions join the cast")
+        }
         try expect(SceneLayoutRules.actionPoses(in: "he collapses face down onto the rug", insideVehicle: false)
             .first == "pose.lie_floor_facedown", "An explicitly prone fall can finish lying face down")
 

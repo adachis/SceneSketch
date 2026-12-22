@@ -194,6 +194,31 @@ enum DescriptionCast {
           && !SceneLayoutRules.matches(#"^\s*(?:\(\s*|,\s*|\s+)(?:(?:is|are|remains?|stays?|speaks?|answers?)\s+)?"# + unseen + #"\b"#, suffix)
     }
 
+    private static func impliedParticipant(in action: String) -> DescriptionPerson? {
+        let interaction = #"(?:look\w*|gaz\w*|glanc\w*|star(?:es?|ed|ing)|peer\w*|wav\w*|point\w*)\s+(?:(?:up|down|back|over|straight|directly)\s+){0,2}(?:at|toward|to)\s+|(?:talk\w*|speak\w*|spoke|whisper\w*|chat\w*)\s+(?:to|with)\s+|(?:hug\w*|embrac\w*|greet\w*|help\w*|follow\w*|approach\w*)\s+|(?:beside|alongside|next to|across from)\s+"#
+        let ending = #"(?=\s*(?:[.!,;?—]|$)|\s+(?:again|and|as|while|then|back|up|down|with|from|in|on|at|through|offscreen|outside)\b)"#
+        let pattern = #"(?i)\b(?:"# + interaction + #")(him\b|her\b"# + ending + #"|them\b)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        for match in regex.matches(in: action, range: NSRange(action.startIndex..., in: action)) {
+            guard let span = Range(match.range(at: 1), in: action), isVisible(span, in: action) else { continue }
+            let clause = String(action[..<span.lowerBound].suffix(85))
+            guard !SceneLayoutRules.matches(#"(?i)\b(?:no one|nobody|(?:does|do|did) not|never|can(?:not|['’]t))\b[^.?!;]{0,45}$"#, clause) else { continue }
+            let suffix = String(action[span.upperBound...].prefix(70))
+            guard !SceneLayoutRules.matches(
+                #"(?i)^\s+(?:in (?:the |a )?(?:picture|photo(?:graph)?|portrait|mirror|video)|on (?:the |a )?(?:phone|screen|television|tv))\b"#,
+                suffix
+            ) else { continue }
+            let name = String(action[span])
+            let sex: String? = switch name.lowercased() {
+            case "him": "male"
+            case "her": "female"
+            default: nil
+            }
+            return DescriptionPerson(mention: name, count: 1, appearance: sex)
+        }
+        return nil
+    }
+
     private static func completeMentions(in action: String, detected: [DescriptionPerson],
                                          known: [StoryEntity]) -> [DescriptionPerson] {
         var people = detected.map { person in
@@ -232,6 +257,14 @@ enum DescriptionCast {
             let name = String(action[pronoun])
             let count = ["they", "we"].contains(name.lowercased()) ? 2 : 1
             people.append(DescriptionPerson(mention: name, count: count, appearance: nil))
+        }
+        let namedCount = known.count + people.reduce(0) { total, person in
+            total + (known.contains { isAlias(person.mention.normalizedName, for: $0.name.normalizedName) } ? 0 : person.count ?? 1)
+        }
+        if namedCount <= 1, let participant = impliedParticipant(in: action),
+           !people.contains(where: { $0.mention.normalizedName == participant.mention.normalizedName }),
+           !known.contains(where: { $0.name.normalizedName == participant.mention.normalizedName }) {
+            people.append(participant)
         }
         let countPattern = #"(?i)\b(?:the\s+)?(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[2-9]|1[0-2])\s+of them\b"#
         if let phrase = action.range(of: countPattern, options: .regularExpression),
