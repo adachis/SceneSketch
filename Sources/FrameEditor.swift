@@ -159,6 +159,7 @@ struct FrameEditor: View {
     var catalogInstalledOverride: Bool? = nil
     var previewImage: Data? = nil
     var layoutInProgress = false
+    var layoutStatus: String? = nil
     var layoutError: String? = nil
     var needsLayoutModel = false
     var downloadLayoutModel: () -> Void = {}
@@ -273,7 +274,7 @@ struct FrameEditor: View {
                         if layoutInProgress {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text(L("Laying out 3D scene…")).font(.callout)
+                                Text(layoutStatus ?? L("Laying out 3D scene…")).font(.callout)
                             }
                         } else if needsLayoutModel {
                             VStack(alignment: .leading, spacing: 8) {

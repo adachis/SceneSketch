@@ -42,15 +42,35 @@ struct StoryboardCheck {
             do { try await DescriptionLayoutChecks.run(mode: args[1], output: URL(fileURLWithPath: args[2], isDirectory: true)) }
             catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
             return
-        } else if mode == "layout3d-descriptions" {
-            try await SceneLayoutChecks.descriptionOnly(args: Array(args.dropFirst()))
+        } else if mode == "trained-proof-1" {
+            do { try TrainedLayoutChecks.proof1Prompts(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
             return
-        } else if mode == "sentence-panels" || mode == "sentence-render" {
+        } else if mode == "trained-proof-2" {
+            do { try await TrainedLayoutChecks.proof2Generation(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-3" {
+            do { try TrainedLayoutChecks.proof3Repair(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-4" {
+            do { try await TrainedLayoutChecks.proof4Looking(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-5" {
+            do { try await TrainedLayoutChecks.proof5AppFacts() }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "describe-render" {
+            do { try await TrainedLayoutChecks.describeRender(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "sentence-render" {
             guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
             do {
                 try await SentencePanelChecks.run(input: URL(fileURLWithPath: args[1]),
-                                                  output: URL(fileURLWithPath: args[2], isDirectory: true),
-                                                  layout: mode == "sentence-panels")
+                                                  output: URL(fileURLWithPath: args[2], isDirectory: true))
             } catch {
                 print("FAIL: \(error.localizedDescription)")
                 exit(1)

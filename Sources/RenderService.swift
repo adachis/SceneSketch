@@ -25,15 +25,23 @@ actor RenderService {
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let loadEnrichment: @Sendable (Bool) async throws -> any ShotEnrichmentSession
     private let before3DRender: (@Sendable () async throws -> Void)?
+    private let usesCustomEnrichmentLoader: Bool
+
+    init(before3DRender: (@Sendable () async throws -> Void)? = nil) {
+        self.loadEnrichment = { forceFallback in
+            try await ShotEnricher.Session.load(modelRoot: Self.modelDirectory(), forceFallback: forceFallback)
+        }
+        self.before3DRender = before3DRender
+        self.usesCustomEnrichmentLoader = false
+    }
 
     init(
-        loadEnrichment: @escaping @Sendable (Bool) async throws -> any ShotEnrichmentSession = { forceFallback in
-            try await ShotEnricher.Session.load(modelRoot: modelDirectory(), forceFallback: forceFallback)
-        },
+        loadEnrichment: @escaping @Sendable (Bool) async throws -> any ShotEnrichmentSession,
         before3DRender: (@Sendable () async throws -> Void)? = nil
     ) {
         self.loadEnrichment = loadEnrichment
         self.before3DRender = before3DRender
+        self.usesCustomEnrichmentLoader = true
     }
 
     var hasActiveSceneRenderer: Bool { sceneRenderer != nil }
@@ -457,11 +465,47 @@ actor RenderService {
     func layoutScenes(
         in document: StoryboardDocument, ids: Set<UUID>, replaceEdited: UUID? = nil,
         forceFallback: Bool = false, scratchpad: Bool = false, descriptionDriven: Bool = false,
-        progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }
+        tryProgress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in },
+        progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in },
+        phaseHook: (@Sendable (TrainedLayoutPhase) async -> Void)? = nil
     ) async throws -> SceneLayoutResult {
         try await withModelSlot(afterRenderBatch: true) {
             let catalog = await Scene3DCatalogStore.shared.current()
             guard !catalog.sets.isEmpty, !catalog.poses.isEmpty else { throw SceneLayoutError.unavailableCatalog }
+            if descriptionDriven && !usesCustomEnrichmentLoader {
+                guard let catalogRoot = CatalogPaths.existingRoot() else {
+                    throw SceneLayoutError.unavailableCatalog
+                }
+                await unloadEnrichment()
+                return try await withModelJob {
+                    let modelRoot = try Self.modelDirectory()
+                    let model = try await TrainedLayoutModel.load(modelRoot: modelRoot)
+                    let outcome: Result<SceneLayoutResult, Error>
+                    do {
+                        let pipeline = try TrainedLayoutPipeline(model: model, catalog: catalog, catalogRoot: catalogRoot)
+                        outcome = .success(try await pipeline.runDocument(
+                            document,
+                            ids: ids,
+                            replaceEdited: replaceEdited,
+                            rendererProvider: { try await self.ensureSceneRenderer() },
+                            phaseHook: phaseHook
+                        ) { current, total, tryCurrent, tryTotal in
+                            await progress(current, total)
+                            if let tryCurrent, let tryTotal {
+                                await tryProgress(tryCurrent, tryTotal)
+                            }
+                        })
+                    } catch {
+                        outcome = .failure(error)
+                    }
+                    await model.unload()
+                    await teardownSceneRenderer()
+                    Stream.gpu.synchronize()
+                    MLX.Memory.clearCache()
+                    try Task.checkCancellation()
+                    return try outcome.get()
+                }
+            }
             return try await withModelJob {
                 let session = try await languageSession(forceFallback: forceFallback)
                 guard let chooser = session as? any SceneLayoutChoosing else {
@@ -470,7 +514,7 @@ actor RenderService {
                 }
                 let outcome: Result<SceneLayoutResult, Error>
                 do {
-                    let engine = SceneLayout(catalog: catalog, model: chooser, scratchpad: scratchpad, descriptionDriven: descriptionDriven)
+                    let engine = SceneLayout(catalog: catalog, model: chooser, scratchpad: scratchpad)
                     outcome = .success(try await engine.run(document, ids: ids, replaceEdited: replaceEdited) { current, total in
                         await progress(current, total)
                     })

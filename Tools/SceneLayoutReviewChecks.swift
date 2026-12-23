@@ -366,28 +366,6 @@ enum SceneLayoutReviewChecks {
                 try expect(direct.options == choices && dependent.options(after: ["size": "wide"]) == choices,
                            "All unique candidates must survive slot construction")
             }),
-            ("22 joint staging uses opposite free marks", {
-                func mark(_ x: Double, score: Double) -> SceneLayoutJointStaging.Mark {
-                    let point = SIMD3(x, 0, 0)
-                    return .init(token: "floor", placement: SceneLayoutBlocking.at(point), point: point, yaw: 0,
-                                 support: nil, posture: .standing, score: score)
-                }
-                let divider = LayoutBounds(min: SIMD3(-0.5, 0, -0.5), max: SIMD3(0.5, 1, 0.5))
-                let relation = SceneLayoutJointStaging.Relation(actor: 0, peer: 1, kind: .across, surfaces: [divider])
-                let placement = SceneLayoutJointStaging.solve(
-                    [[mark(-1, score: 8), mark(1, score: 1)], [mark(-1.7, score: 8), mark(-1, score: 2)]],
-                    relations: [relation]
-                )
-                try expect(placement?[0]?.point.x == 1 && (placement?[1]?.point.x ?? 0) < -0.5,
-                           "The best pair moves the first actor to allow a divider between them")
-                let contact = SceneLayoutJointStaging.Relation(actor: 0, peer: 1, kind: .beside, withinReach: true)
-                let reachable = SceneLayoutJointStaging.solve(
-                    [[mark(1.75, score: 48), mark(0.8, score: 12)], [mark(0, score: 0)]],
-                    relations: [contact]
-                )
-                try expect(reachable?[0]?.point.x == 0.8,
-                           "A contact action favors a physically reachable approach to its partner")
-            }),
             ("23 descriptions distinguish people from seat and window modifiers", {
                 let text = "Seen through the passenger window, a man with a book waves to his aunt. The guard is offscreen."
                 let detected = [
@@ -398,46 +376,20 @@ enum SceneLayoutReviewChecks {
                 try expect(cast.count == 2 && cast.contains { $0.name == "his aunt" },
                            "The cast includes an implied relative and omits offscreen people and the window modifier")
                 let seatNames = ["Mina", "Luis"]
-                let carAction = "Mina in the front passenger seat and Luis at the wheel watch the road."
-                let seats = SceneLayoutRules.vehicleSeats(names: seatNames,
-                    activities: SceneLayoutRules.actorActions(seatNames, in: carAction, descriptionDriven: true), action: carAction)
-                try expect(seats == ["passenger_seat", "driver_seat"], "Named seats stay with the actors they describe")
                 let driverSide = "From the driver's side of the van, see Mina at the wheel and Luis in the passenger seat."
                 let present = seatNames.map { StoryEntity(kind: .character, name: $0) }
                 try expect(DescriptionCast.presentMention(of: "driver", in: driverSide) == nil &&
                            DescriptionCast.missingPossessors(in: driverSide, placed: present, group: UUID()).isEmpty,
                            "A vehicle-side viewpoint does not add a duplicate occupant")
-                let occupants = ["woman at the wheel", "her companion"]
-                let occupantsAction = "A woman at the wheel and her companion in the passenger seat watch the road."
-                let describedSeats = SceneLayoutRules.vehicleSeats(names: occupants,
-                    activities: [occupantsAction, occupantsAction], action: occupantsAction)
-                try expect(describedSeats == ["driver_seat", "passenger_seat"],
-                           "A seat embedded in an occupant's description belongs to that occupant")
                 let portrayed = "The driver's face fills the frame."
                 try expect(DescriptionCast.presentMention(of: "driver", in: portrayed) != nil &&
                            DescriptionCast.missingPossessors(in: portrayed, placed: [], group: UUID()).count == 1,
                            "A visible feature of the driver's body still identifies an occupant")
-            }),
-            ("24 post-layout cast audit recovers visible possessors", {
-                var draft = StoryboardDocument()
-                draft.scenes[0].title = "INT. BEDROOM"
-                draft.frames[0].description = "A book lies on the desk. Priya's wrists rest beside it. A guard stays out of frame."
-                let id = draft.frames[0].id
-                let result = try await SceneLayout(catalog: catalog, model: Chooser(), descriptionDriven: true)
-                    .run(draft, ids: [id])
-                let names = result.shots[id]?.scene["cast"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
-                try expect(names == ["Priya"], "The layout recovers the visible person and excludes the person outside the frame")
-                let person = DescriptionPerson(mention: "Priya's wrists", count: 1, appearance: nil)
-                let detected = DescriptionCast.characters(in: draft.frames[0].description, detected: [person], known: [], group: id)
-                try expect(detected.map(\.name) == ["Priya"], "A model mention of a body part keeps the owner's identity")
                 let shoulder = "Over Priya’s shoulder, the desk is visible."
+                let priya = StoryEntity(kind: .character, name: "Priya")
                 try expect(DescriptionCast.personName(from: "Over Priya’s shoulder") == "Priya" &&
-                           DescriptionCast.missingPossessors(in: shoulder, placed: detected, group: id).isEmpty,
+                           DescriptionCast.missingPossessors(in: shoulder, placed: [priya], group: UUID()).isEmpty,
                            "A camera preposition cannot become part of a second actor's name")
-            }),
-            ("25 named pursuit has a single direction", {
-                let links = DescriptionBlocking.namedFollowers(in: "Remy runs after Val along the path.", names: ["Remy", "Val"])
-                try expect(links == [0: 1], "The pursued actor does not start a reverse follow link")
             }),
         ]
         var failures = 0

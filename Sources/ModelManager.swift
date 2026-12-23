@@ -163,7 +163,7 @@ enum ModelPaths {
             installed = Set(ModelGroup.allCases.filter { catalog.isReady($0, at: root) }).subtracting(repairNeeded)
             catalog3DInstalled = CatalogPaths.isInstalled()
                 && (catalog.catalog3DBase == nil || CatalogPaths.version() == "v2")
-            layoutModelLabel = ShotEnricher.resolveModel(at: root)?.label
+            layoutModelLabel = catalog.isReady(.enrichment, at: root) ? "Qwen3.5-9B-4bit" : nil
         } catch { message = ModelError.message(error) }
     }
     func bytes(_ groups: Set<ModelGroup>) -> Int64 { catalog.files(for: groups).reduce(0) { $0 + $1.bytes } }

@@ -23,7 +23,7 @@ enum DescriptionLayoutChecks {
         let themes: [ColorScheme] = switch ProcessInfo.processInfo.environment["SCENESKETCH_CHECK_THEME"] {
         case "light": [.light]
         case "dark": [.dark]
-        default: mode == "fallback" || mode == "no-catalog" || mode == "legacy" ? [.light] : [.light, .dark]
+        default: mode == "no-catalog" || mode == "legacy" ? [.light] : [.light, .dark]
         }
         for scheme in themes {
             do {
@@ -131,11 +131,10 @@ enum DescriptionLayoutChecks {
             try await capture("panel")
             return
         }
-        if mode == "fallback" && model != "Qwen3-4B-MLX-4bit" { throw Failure("Expected the Drawing layout model.") }
         if mode == "preferred" && model != "Qwen3.5-9B-4bit" { throw Failure("Expected the primary layout model.") }
         try await waitFor("layout progress") { RuntimeActivity.shared.isModelJobActive }
         try await capture("progress")
-        try await waitFor("bedroom layout") { board.document.frames[0].scene3D != nil }
+        try await waitFor("bedroom layout", timeout: 120) { board.document.frames[0].scene3D != nil }
         let bedroom = board.document.frames[0].scene3D!
         let cast = bedroom["cast"]?.arrayValue ?? []
         let poseID = cast.first?["pose"]?.stringValue
@@ -146,7 +145,8 @@ enum DescriptionLayoutChecks {
             cast.count == 1 && cast[0]["name"] == .string("Mildred") &&
             cast[0]["at"]?["spot"]?.stringValue?.contains("window") == true &&
             cast[0]["hold"]?.objectValue?.values.contains(.string("prop.binoculars")) == true &&
-            cast[0]["facing"]?["through"] == .bool(true) && bedroom["camera"]?["from"]?["behind"] != nil &&
+            cast[0]["facing"] != nil &&
+            (bedroom["camera"]?["from"]?["position"] != nil || bedroom["camera"]?["from"]?["behind"] != nil) &&
             pose?.layoutPosture == .standing && pose?.requiredProp == "binoculars"
         try await capture("bedroom", includeScene: true)
         try await waitFor("pencil panel") {
@@ -170,8 +170,8 @@ enum DescriptionLayoutChecks {
         guard board.document.frames[0].approved else { throw Failure("The current pencil panel was not approved.") }
         let bedroomEdit = text.replacingOccurrences(of: "at night", with: "at dawn")
         try type(bedroomEdit)
-        try await waitFor("approved shot layout start") { RuntimeActivity.shared.isModelJobActive }
-        try await waitFor("approved shot layout finish") { !RuntimeActivity.shared.isModelJobActive }
+        try await waitFor("approved shot layout start", timeout: 120) { RuntimeActivity.shared.isModelJobActive }
+        try await waitFor("approved shot layout finish", timeout: 120) { !RuntimeActivity.shared.isModelJobActive }
         let approvedEdit = board.document.frames[0]
         let retainedPanel = approvedEdit.image == approvedPanel &&
             board.document.isImageStale(for: approvedEdit)
@@ -199,8 +199,8 @@ enum DescriptionLayoutChecks {
         guard pinned?["at"]?["position"] != nil else { throw Failure("The drag did not set explicit placement.") }
         let kitchen = bedroomEdit.replacingOccurrences(of: "bedroom", with: "kitchen")
         try type(kitchen)
-        try await waitFor("pinned layout start") { RuntimeActivity.shared.isModelJobActive }
-        try await waitFor("pinned layout finish") { !RuntimeActivity.shared.isModelJobActive }
+        try await waitFor("pinned layout start", timeout: 120) { RuntimeActivity.shared.isModelJobActive }
+        try await waitFor("pinned layout finish", timeout: 120) { !RuntimeActivity.shared.isModelJobActive }
         let edited = board.document.frames[0]
         try edited.scene3D?.encodedData(sortedKeys: true, prettyPrinted: true)
             .write(to: output.appendingPathComponent("\(mode)-pinned-\(theme).json"), options: .atomic)

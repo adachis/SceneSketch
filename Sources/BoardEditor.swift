@@ -55,8 +55,24 @@ struct BoardEditor: View {
     @State private var draft: ScreenplayDraft?
     @State private var importDescription: ImportDescription
     @State private var previews: Scene3DPreviewScheduler
+    private struct LayoutProgress: Equatable {
+        let current: Int
+        let total: Int
+        let paused: Bool
+        var tryCurrent: Int? = nil
+        var tryTotal: Int? = nil
+
+        var text: String {
+            if paused { return L("Waiting to lay out 3D scenes…") }
+            if let tryCurrent, let tryTotal {
+                return L("Building the scene: %@ of %@", String(tryCurrent), String(tryTotal))
+            }
+            return L("Laying out shot %@ of %@…", String(current), String(total))
+        }
+    }
+
     @State private var layoutTask: Task<Void, Never>?
-    @State private var layoutProgress: ImportDescription.Progress?
+    @State private var layoutProgress: LayoutProgress?
     @State private var pendingLayout = Set<UUID>()
     @State private var activeLayout = Set<UUID>()
     @State private var layoutErrors: [UUID: String] = [:]
@@ -304,6 +320,7 @@ struct BoardEditor: View {
                     previewImage: cachedPreview(for: document.frames[index]),
                     layoutInProgress: activeLayout.contains(document.frames[index].id) ||
                         pendingLayout.contains(document.frames[index].id) && models.layoutModelLabel != nil && models.catalog3DInstalled,
+                    layoutStatus: activeLayout.contains(document.frames[index].id) ? layoutProgress?.text : nil,
                     layoutError: layoutErrors[document.frames[index].id],
                     needsLayoutModel: models.catalog3DInstalled && models.layoutModelLabel == nil && pendingLayout.contains(document.frames[index].id),
                     downloadLayoutModel: { models.install([.enrichment]) },
@@ -381,8 +398,7 @@ struct BoardEditor: View {
                         ProgressView(value: Double(progress.current - 1), total: Double(progress.total))
                             .accessibilityLabel(L("3D layout progress"))
                             .frame(width: 100)
-                        Text(progress.paused ? L("Waiting to lay out 3D scenes…")
-                             : L("Laying out shot %@ of %@…", String(progress.current), String(progress.total)))
+                        Text(progress.text)
                             .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                         Spacer(minLength: 8)
                         Button(L("Cancel layout")) { pendingLayout.removeAll(); layoutTask?.cancel() }
@@ -630,9 +646,15 @@ struct BoardEditor: View {
                 if !Task.isCancelled { startLayout() }
             }
             do {
-                let layout = try await renderService.layoutScenes(in: snapshot, ids: ids, descriptionDriven: true) { current, total in
-                    layoutProgress = .init(current: current, total: total, paused: false)
-                }
+                let layout = try await renderService.layoutScenes(in: snapshot, ids: ids, descriptionDriven: true, tryProgress: { tryCurrent, tryTotal in
+                    let shot = layoutProgress?.current ?? 1
+                    let total = layoutProgress?.total ?? ids.count
+                    layoutProgress = LayoutProgress(current: shot, total: total, paused: false, tryCurrent: tryCurrent, tryTotal: tryTotal)
+                }, progress: { current, total in
+                    let tryCur = layoutProgress?.current == current ? layoutProgress?.tryCurrent : nil
+                    let tryTot = layoutProgress?.current == current ? layoutProgress?.tryTotal : nil
+                    layoutProgress = LayoutProgress(current: current, total: total, paused: false, tryCurrent: tryCur, tryTotal: tryTot)
+                })
                 try Task.checkCancellation()
                 let applicable = Set(document.frames.compactMap { frame -> UUID? in
                     guard let old = snapshot.frames.first(where: { $0.id == frame.id }),

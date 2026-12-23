@@ -3,18 +3,16 @@ import Foundation
 
 @MainActor
 enum SentencePanelChecks {
-    static func run(input: URL, output: URL, layout: Bool = true) async throws {
+    private struct SentenceShot { let id: String; let text: String }
+
+    static func run(input: URL, output: URL) async throws {
         let sentences = try String(contentsOf: input, encoding: .utf8)
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         guard !sentences.isEmpty else { throw CocoaError(.coderInvalidValue) }
         let shots = sentences.enumerated().map { index, sentence in
-            SceneLayoutChecks.DescriptionSuite.Shot(id: String(format: "%02d", index + 1), text: sentence)
-        }
-        if layout {
-            try await SceneLayoutChecks.layoutDescriptions(shots, output: output, requirePreferredModel: true,
-                                                           sceneSuffix: "-scene.json")
+            SentenceShot(id: String(format: "%02d", index + 1), text: sentence)
         }
 
         let app = NSApplication.shared
@@ -69,36 +67,12 @@ enum SentencePanelChecks {
     }
 
     private static func summary(_ sentence: String, scene: JSONValue, diagnostics: Scene3DDiagnostics?) -> String {
-        let setID = scene["set"]?["id"]?.stringValue ?? "unknown"
-        let set = Scene3DCatalogStore.shared.current().set(for: setID)
-        var lines = [sentence, "", "Set: \(set?.name ?? setID) (\(setID))"]
-        for actor in scene["cast"]?.arrayValue ?? [] {
-            let look = actor["look"]
-            let at = actor["at"]
-            let mark = at?["spot"]?.stringValue ?? "world position"
-            let position = SceneLayoutBlocking.position(at, in: set?.spots ?? []).map {
-                [ $0.x, $0.y, $0.z ].map { String(format: "%.2f", $0) }.joined(separator: ", ")
-            }
-            let props = Set(actor["hold"]?.objectValue?.values.compactMap(\.stringValue) ?? []).sorted()
-            let id = actor["id"]?.stringValue ?? ""
-            let visibility = diagnostics?.cast?.first { $0.id == id }
-            let framing = visibility.map {
-                "  in frame \($0.inFrustum), head \($0.headVisible ?? 0), torso \($0.torsoVisible ?? 0)"
-            } ?? ""
-            lines.append("\(actor["name"]?.stringValue ?? id): \(look?["sex"]?.stringValue ?? "unknown"), "
-                         + "\(Int(look?["age"]?.doubleValue ?? 0)), \(actor["pose"]?.stringValue ?? "unknown"), "
-                         + "\(mark) at \(position ?? "unknown"), held \(props.isEmpty ? "none" : props.joined(separator: ", "))"
-                         + framing)
-        }
-        for item in diagnostics?.requiredVisibility ?? [] where item.kind != "cast" {
-            let percent = Int((item.visible * 100).rounded())
-            lines.append("Required \(item.kind) \(item.id): in frame \(item.inFrustum), visible \(percent)%")
-        }
-        let camera = diagnostics?.camera
-        let position = camera?.position?.map { String(format: "%.2f", $0) }.joined(separator: ", ") ?? "unknown"
-        lines.append("Camera: \(scene["camera"]?["shot"]?.stringValue ?? "unknown"), "
-                     + "\(camera?.side ?? "unresolved"), \(position)")
-        return lines.joined(separator: "\n") + "\n"
+        TrainedLayoutSummary.format(
+            sentence: sentence,
+            scene: scene,
+            catalog: Scene3DCatalogStore.shared.current(),
+            diagnostics: diagnostics
+        )
     }
 
     private static func contactSheet(_ panels: [(String, NSImage)]) throws -> Data {

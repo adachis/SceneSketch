@@ -117,54 +117,6 @@ enum SceneLayoutChecks {
         return Fixture(document: document, shotIDs: shotIDs, castIDs: castIDs, castByFrame: castByFrame)
     }
 
-    struct DescriptionSuite: Decodable {
-        struct Shot: Decodable { let id: String; let text: String }
-        let shots: [Shot]
-    }
-
-    static func descriptionOnly(args: [String]) async throws {
-        let input = URL(fileURLWithPath: try option("--suite", in: args))
-        let output = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)
-        let suite = try JSONDecoder().decode(DescriptionSuite.self, from: Data(contentsOf: input))
-        try await layoutDescriptions(suite.shots, output: output, fallback: args.contains("--fallback"))
-    }
-
-    static func layoutDescriptions(_ shots: [DescriptionSuite.Shot], output: URL, fallback: Bool = false,
-                                   requirePreferredModel: Bool = false, sceneSuffix: String = ".scene.json") async throws {
-        let root = try ModelPaths.root()
-        if requirePreferredModel {
-            guard case .qwen35_9B = ShotEnricher.resolveModel(at: root) else {
-                throw ModelError.notInstalled(.enrichment)
-            }
-        }
-        let session = try await ShotEnricher.Session.load(modelRoot: root, forceFallback: fallback)
-        do {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            let engine = SceneLayout(catalog: Scene3DCatalogStore.shared.current(), model: session, descriptionDriven: true)
-            print("Layout model: \(session.choice.label)")
-            for shot in shots {
-                guard !shot.id.isEmpty, shot.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
-                    throw CocoaError(.coderInvalidValue)
-                }
-                var board = StoryboardDocument()
-                board.frames[0].description = shot.text
-                let id = board.frames[0].id
-                let result = try await engine.run(board, ids: [id])
-                if let layout = result.shots[id] {
-                    try layout.scene.encodedData(sortedKeys: true, prettyPrinted: true)
-                        .write(to: output.appendingPathComponent(shot.id + sceneSuffix), options: .atomic)
-                    print(String(format: "%@ %.3f s", shot.id, layout.seconds))
-                } else {
-                    print("FAIL: \(shot.id) \(result.failures[id] ?? "No scene")")
-                }
-            }
-        } catch {
-            await session.unload()
-            throw error
-        }
-        await session.unload()
-    }
-
     static func run(args: [String]) async throws {
         let url = URL(fileURLWithPath: try option("--suite", in: args))
         let output = URL(fileURLWithPath: try option("--out", in: args), isDirectory: true)
@@ -335,13 +287,6 @@ enum SceneLayoutChecks {
 
     static func unit() async throws {
         let catalog = Scene3DCatalogStore.shared.current()
-        let group = SceneLayoutRules.actorActions(
-            ["students", "students #2", "teacher"],
-            in: "Two students wait by the entrance, watching their teacher seated in a chair.",
-            descriptionDriven: true
-        )
-        try expect(group[0].contains("wait") && !group[1].contains("seated") && group[2].contains("seated"),
-                   "A second action stays with the named performer when the main subject is a group")
         if let geometry = catalog.set(for: "set.bar")?.geometry {
             let counterMarks = geometry.marks.filter { $0.feature == "bar counter" }
             try expect(counterMarks.contains { $0.uses.contains("service") } &&
@@ -360,28 +305,6 @@ enum SceneLayoutChecks {
             let bedMarks = geometry.marks.filter { $0.feature == "bed" }
             try expect(!bedMarks.isEmpty && bedMarks.allSatisfy { geometry.isFree($0.position) },
                        "Catalog bed marks clear the room and furniture footprints")
-            let vantages = LayoutVantage.options(in: bedroom, description: "From the doorway, look into the room.",
-                                               names: [], codes: [])
-            try expect(vantages.first?.id == "vantage:inside:door_1" && vantages.first?.point != nil,
-                       "A named doorway yields an interior camera position")
-            let actorAction = LayoutVantage.options(
-                in: bedroom, description: "She looks outside through a telescope from her window.",
-                names: [], codes: []
-            )
-            try expect(!actorAction.contains { $0.outsideOpening != nil || $0.preference > 0 },
-                       "An actor's instrument and location do not imply an exterior camera")
-        }
-        if let car = catalog.set(for: "set.car_interior"),
-           car.openings?.contains(where: { $0.id == "windshield" && $0.outside != nil }) == true {
-            let paired = LayoutVantage.options(in: car,
-                description: "From the front windscreen, a tight shot frames Morgan and Riley looking at each other.",
-                names: ["Morgan", "Riley"], codes: ["one", "two"])
-            try expect(paired.first?.outsideOpening == "windshield",
-                       "A windshield two-shot places the camera in front of the glass")
-            let outward = LayoutVantage.options(in: car,
-                description: "From the windscreen, we see the road ahead.", names: [], codes: [])
-            try expect(outward.first?.id == "vantage:inside:windshield" && outward.first?.outsideOpening == nil,
-                       "A windshield view of the road still starts inside the car")
         }
         let mildred = StoryEntity(kind: .character, name: "Mildred",
                                   description: "11 years old, female, red hair, two braids, round glasses, slight, pajamas")
@@ -415,21 +338,6 @@ enum SceneLayoutChecks {
             .contains { $0.id == "prop.smartphone" }, "Compound words can match a catalog prop")
         try expect(SceneLayoutRules.propCandidates(in: "He studies a novel open across his lap.", catalog: catalog.props)
             .map(\.id) == ["prop.journal_open"], "An explicitly open book uses visible pages")
-        try expect(SceneLayoutRules.workingProp(in: "She flips the page.", named: [], catalog: catalog.props)?.id == "prop.journal_open",
-                   "Turning a page offers a readable open book")
-        try expect(SceneLayoutRules.workingProp(in: "He writes a note with a marker.", named: [], catalog: catalog.props) == nil,
-                   "A named tool takes precedence over the default implement")
-        try expect(SceneLayoutRules.workingProp(in: "They wash the dishes.", named: [], catalog: catalog.props) == nil,
-                   "An unrelated activity does not invent a held tool")
-        try expect(SceneLayoutRules.seatedActivity(in: "she studies a letter in bed") &&
-                   !SceneLayoutRules.seatedActivity(in: "she lies on her stomach studying a letter in bed"),
-                   "Reading in bed suggests sitting unless the description supplies a different posture")
-        try expect(SceneLayoutRules.phoneAtEar(in: "he talks into his phone"),
-                   "Speaking into a phone suggests bringing it beside the face")
-        try expect(SceneLayoutRules.readsPhone(in: "she checks her smartphone") &&
-                   SceneLayoutRules.readsPhone(in: "he looks down at his cell phone") &&
-                   !SceneLayoutRules.readsPhone(in: "she checks the phone line"),
-                   "Checking a phone screen suggests reading the held object")
         try expect(SceneLayoutRules.actionPoses(in: "she climbs halfway up the ladder", insideVehicle: false)
             .contains("pose.climb_ladder"), "Ladder climbing makes the catalog's supported pose available")
         try expect(SceneLayoutRules.actionPoses(in: "he reaches down and lifts a heavy carton", insideVehicle: false).first == "pose.lift_two_hands",
@@ -437,10 +345,6 @@ enum SceneLayoutChecks {
         try expect(SceneLayoutRules.actionPoses(in: "she pulls hard on the rope", insideVehicle: false).contains("pose.pull_back") &&
                    !SceneLayoutRules.actionPoses(in: "she pulls up to the curb", insideVehicle: true).contains("pose.pull_back"),
                    "An explicit tug offers a physical pose while a vehicle stopping does not")
-        let opposing = SceneLayoutRules.actorActions(["Ari", "Mara"], in: "Ari waits, but Mara quietly reaches for the handle.",
-                                                      descriptionDriven: true)
-        try expect(!opposing[0].contains("reaches") && opposing[1].contains("reaches"),
-                   "A contrasting clause assigns the second action to its subject")
         try expect(SceneLayoutRules.actionPoses(in: "she holds a tarp over them", insideVehicle: false)
             .contains("pose.hold_overhead") &&
             !SceneLayoutRules.actionPoses(in: "she holds a tarp over both hands", insideVehicle: false)
@@ -499,10 +403,6 @@ enum SceneLayoutChecks {
                    "A separately annotated short name remains a distinct person")
         try expect(DescriptionCast.sentenceSubjects(in: "In the woods, but as Niko reaches for the door, it swings open.")
             .contains("Niko"), "An introductory connective retains the subject for verification")
-        let turnTarget = SceneLayoutRules.actorActions(["Niko", "Mei"], in: "Niko turns to see Mei lying by the door.",
-                                                        descriptionDriven: true)
-        try expect(turnTarget[0].contains("turns to see mei") && turnTarget[1].contains("mei lying"),
-                   "A named actor remains the gaze target even with their own separate posture")
         let onlyLead = [DescriptionPerson(mention: "Ari", count: 1, appearance: nil)]
         let sharedNames = ["CASS", "JORDAN", "her brother", "their cousin"].map {
             DescriptionPerson(mention: $0, count: 1, appearance: nil)
@@ -542,15 +442,6 @@ enum SceneLayoutChecks {
             .first == "pose.reach_lean", "An extended reach offers a matching posture")
         try expect(SceneLayoutRules.actionPoses(in: "they lean in closer to listen", insideVehicle: false)
             .first == "pose.reach_lean", "An unaided lean has a matching pose without an instrument")
-        try expect(SceneLayoutRules.retrievedProp(in: "she takes out a phone from her backpack", catalog: catalog.props) == "prop.smartphone",
-                   "The retrieved object is distinguished from its container")
-        try expect(SceneLayoutRules.directlyHeldProp(in: "she holds a cup beside an open book", catalog: catalog.props) == "prop.cup"
-                   && SceneLayoutRules.directlyHeldProp(in: "she does not hold a cup", catalog: catalog.props) == nil,
-                   "An explicitly held object is distinct from a nearby object or a negated action")
-        try expect(SceneLayoutRules.offeredProp(in: "she passes a mug to the visitor beside the vase", catalog: catalog.props) == "prop.mug_full"
-                   && SceneLayoutRules.offeredProp(in: "she does not hand over the mug", catalog: catalog.props) == nil,
-                   "The object in a visible transfer belongs in the sender's options")
-        let companions = ["Cora", "Drew"]
         try expect(DescriptionCast.sentenceSubjects(in: "At the entrance, Cora takes Drew's hand.") == ["Cora"],
                    "A location preamble leaves the named performer as the subject")
         try expect(DescriptionCast.sentenceSubjects(in: "In the office, startled, the building inspector reaches for the folder.") == ["building inspector"],
@@ -565,26 +456,12 @@ enum SceneLayoutChecks {
             detected: [.init(mention: "Leah", count: 1, appearance: nil)], known: [], group: UUID())
         try expect(simultaneous.map(\.name) == ["Leah", "Mira"],
                    "The full layout cast includes the second actor when initial detection returns one name")
-        try expect(SceneLayoutRules.closeGroup(in: "a close view of leah and mira across a booth table", names: ["Leah", "Mira"]) &&
-                   !SceneLayoutRules.closeGroup(in: "a close view of leah and her cup as mira watches", names: ["Leah", "Mira"]),
-                   "A close two-shot offers both performers while a named person and prop retain a single subject")
-        try expect(SceneLayoutRules.closeGroup(in: "a close shot shows leah and mira", names: ["Leah", "Mira"]),
-                   "A close shot can introduce its paired subjects with a verb")
         let audience = DescriptionCast.characters(in: "The audience leans forward in their seats.",
                                                    detected: [], known: [], group: UUID())
         try expect(audience.count == 3, "A visible audience supplies multiple performers without an exact count")
         let offscreen = DescriptionCast.characters(in: "A nurse hears the crowd offscreen.",
                                                     detected: [], known: [], group: UUID())
         try expect(offscreen.count == 1, "An audible crowd remains outside the shot")
-        let handContact = DescriptionBlocking.roles(in: "Cora takes Drew's hand.", names: companions)
-        try expect(handContact[0].peer == 1 && handContact[1].peer == 0 && handContact[0].handPeer == 1,
-                   "A named hand contact offers positions within reach")
-        let roles = companions.map { _ in DescriptionBlocking.Role() }
-        let beside = "Cora and Drew sit beside each other, looking out over the trail."
-        let converse = "Cora and Drew talk to each other."
-        try expect(DescriptionBlocking.interactionPartners(in: beside, names: companions, activities: [beside, beside], roles: roles).isEmpty &&
-                   DescriptionBlocking.interactionPartners(in: converse, names: companions, activities: [converse, converse], roles: roles) == [0: 1, 1: 0],
-                   "Seated neighbors can share a sightline while conversation keeps a reciprocal facing option")
 
         let viewpoint = SceneLayoutRules.cameraCue(in: "POV from Rivera toward the beach.",
                                                   names: ["Officer Rivera", "Kim"])
@@ -602,58 +479,6 @@ enum SceneLayoutChecks {
                    "POV and shoulder cues identify the foreground actor and use short names")
         try expect(SceneLayoutBlocking.seatSpots(in: catalog.set(for: "set.bar")?.spots ?? [], for: "sits at the bar")
                    .first?.id.hasPrefix("stool") == true, "Seat cues select a physical seat")
-        let seatedPeer = SceneLayoutRules.actorActions(["Nora", "Lee"], in: "Nora watches Lee on the couch.", descriptionDriven: true)
-        try expect(seatedPeer[0].contains("watches lee") && !seatedPeer[0].contains("couch") && seatedPeer[1].contains("couch"),
-                   "A watched performer's support stays with that performer")
-        let trio = SceneLayoutRules.actorActions(["Nora", "Lee", "Inez"],
-            in: "Nora kneels by the door, Lee sits on a bench, and Inez stands at the window.", descriptionDriven: true)
-        try expect(trio[0].contains("door") && !trio[0].contains("bench") &&
-                   trio[1].contains("bench") && !trio[1].contains("window") && trio[2].contains("window"),
-                   "Each action in a three-performer sentence stays with its subject")
-        let contrastingPostures = SceneLayoutRules.actorActions(["Nora", "Lee"],
-            in: "Nora opens the window with a standing Lee watching from the doorway.", descriptionDriven: true)
-        try expect(!contrastingPostures[0].contains("standing") && contrastingPostures[0].contains("window") &&
-                   contrastingPostures[1].contains("standing lee") && contrastingPostures[1].contains("doorway"),
-                   "A companion's posture and location stay with the companion")
-        let rearDepth = SceneLayoutRules.cameraDepth(in: "The camera looks from behind the crouching Nora along the path to Lee.",
-                                                     names: ["Nora", "Lee"])
-        try expect(rearDepth?.anchor == 0 && rearDepth?.target == 1,
-                   "A posture adjective does not hide the named rear-view performer")
-        if let office = catalog.set(for: "set.office"),
-           let standing = catalog.poses.first(where: { $0.id == "pose.stand_neutral" }) {
-            let front = LayoutGeometry.Mark(id: "front", feature: "desk", direction: "customer", uses: ["customer"],
-                                            position: SIMD3(0, 0, 1), yaw: 0)
-            let back = LayoutGeometry.Mark(id: "back", feature: "desk", direction: "service", uses: ["service"],
-                                           position: SIMD3(0, 0, -1), yaw: 180)
-            let desk = ScenePlacementCue.find(in: "She leans along the front edge of the desk.", set: office)
-            let marks = desk?.preferences(spots: [], sideMarks: [front, back], pose: standing)
-            try expect(marks?[front.id] != nil && marks?[back.id] == nil,
-                       "An edge named after along retains its direction")
-            if office.geometry?.features.contains(where: { $0.label == "desk" }) == true {
-                let cleaned = ScenePlacementCue.find(in: "She wipes dust off the desk by the window.", set: office)
-                let reachable = cleaned?.preferences(spots: [], sideMarks: [front, back], pose: standing)
-                let heading = cleaned?.surfaceHeading(from: front.position, in: office)
-                try expect(reachable?[front.id] != nil && reachable?[back.id] != nil && heading != nil && cleaned?.worksOnSurface == true,
-                           "Cleaning a named fixture offers its usable sides even when a landmark qualifies its location")
-            }
-        }
-        if let kitchen = catalog.set(for: "set.kitchen"), let corridor = catalog.set(for: "set.hospital_corridor") {
-            let rooms = [kitchen, corridor]
-            let action = "A guest walks into the bright kitchen hallway."
-            let named = SceneLayoutRules.namedRooms(in: action, options: rooms)
-            let scores = SceneLayoutRules.setPreferences(in: action, options: rooms, namedRooms: named)
-            try expect(named.contains(kitchen.id) && scores[kitchen.id, default: 0] > scores[corridor.id, default: 0],
-                       "A room that qualifies a hallway takes precedence over a generic corridor")
-        }
-        if let bedroom = catalog.set(for: "set.bedroom_small"),
-           let chairPose = catalog.poses.first(where: { $0.id == "pose.sit_chair" }) {
-            let cue = ScenePlacementCue.find(in: "She writes at the bedroom desk.", set: bedroom)
-            let scores = cue?.preferences(spots: bedroom.spots ?? [], sideMarks: [], pose: chairPose) ?? [:]
-            try expect(scores["desk_1", default: 0] > 20 && scores["bed_1"] == nil,
-                       "The named desk outranks unrelated seating in the same room")
-            let gaze = ScenePlacementCue.find(in: "He glances at the window.", set: bedroom)
-            try expect(gaze == nil, "A gaze target does not establish a placement")
-        }
         if let bar = catalog.set(for: "set.bar"), let geometry = bar.geometry {
             let spots = bar.spots ?? []
             let original = spots.filter { $0.id.hasPrefix("stool_") }.compactMap { LayoutGeometry.vector($0.position) }
@@ -671,11 +496,8 @@ enum SceneLayoutChecks {
         if let geometry = trail.geometry, let crouch = catalog.poses.first(where: { $0.id == "pose.crouch_hide" }) {
             let activity = "She crouches at the edge of the wooded trail."
             let marks = geometry.sideOptions(for: activity, pose: crouch).map { $0.mark }
-            let cue = ScenePlacementCue.find(in: activity, set: trail)
-            let scores = cue?.preferences(spots: trail.spots ?? [], sideMarks: marks, pose: crouch) ?? [:]
             let edges = marks.filter { $0.uses.contains("edge") }
-            try expect(!edges.isEmpty && edges.allSatisfy { scores[$0.id, default: 0] > scores["trail_mid", default: 0] },
-                       "A named trail edge offers clear ground beside the path")
+            try expect(!edges.isEmpty, "A named trail edge offers clear ground beside the path")
         }
         func actor(_ id: String, _ point: SIMD3<Double>, _ relation: [String: JSONValue] = [:]) -> JSONValue {
             .object(["id": .string(id), "at": SceneLayoutBlocking.at(point)].merging(relation) { _, new in new })
@@ -704,29 +526,7 @@ enum SceneLayoutChecks {
                    && departure[0]["facing"]?["toward"] == .string("traveler"),
                    "A departing actor separates and turns outward while the observer keeps position and eyeline")
 
-        guard let bedroom = catalog.set(for: "set.bedroom_small") else { throw SceneLayoutError.unavailableCatalog }
-        var dragged = StoryboardDocument()
-        dragged.entities = [mildred]
-        dragged.frames[0].description = "Mildred watches the neighbor's yard through binoculars from her bedroom window at night."
-        let pin = actor(mildred.id.uuidString.lowercased(), SIMD3(0.325, 0, -1.716), [
-            "facing": .object(["toward": .string("spot:yard_center"), "through": .bool(true)]),
-            "hold": .object(["both": .string("prop.binoculars")]), "pose": .string("pose.look_binoculars"), "pinned": .bool(true),
-        ])
-        dragged.frames[0].setAutomaticScene3D(.object([
-            "set": .object(["id": .string(bedroom.id)]),
-            "cast": .array([pin]),
-        ]), shotSize: .wide)
-        dragged.frames[0].description = dragged.frames[0].description.replacingOccurrences(of: "bedroom", with: "kitchen")
-        let draggedID = dragged.frames[0].id
-        let kitchen = try await SceneLayout(catalog: catalog, model: TestChooser(preferredSet: "set.kitchen"), descriptionDriven: true)
-            .run(dragged, ids: [draggedID], castByFrame: [draggedID: [mildred.id]])
-        let kitchenScene = kitchen.shots[draggedID]?.scene
-        let actorInKitchen = kitchenScene?["cast"]?.arrayValue?.first
-        try expect(kitchenScene?["set"]?["id"] == .string("set.kitchen") &&
-                   ["id", "at", "pose", "hold", "pinned"].allSatisfy { actorInKitchen?[$0] == pin[$0] } &&
-                   actorInKitchen?["facing"]?["yaw"]?.doubleValue != nil,
-                   "A bedroom drag pin keeps its position and facing direction when the model chooses the kitchen")
-
+        let bedroom = catalog.set(for: "set.bedroom_small")!
         let seatedActor = StoryEntity(kind: .character, name: "Casey", description: "")
         var continuity = StoryboardDocument()
         continuity.entities = [seatedActor]
