@@ -3,6 +3,7 @@ import Foundation
 import Flux2Core
 import FluxTextEncoders
 import ImageIO
+import MLX
 import UniformTypeIdentifiers
 import Metal
 
@@ -235,6 +236,7 @@ enum SceneDrawOver {
         progress: @escaping @Sendable (String) -> Void
     ) async throws -> Flux2Pipeline {
         try ModelPaths.require(.drawing)
+        MLX.Memory.memoryLimit = TrainedLayoutModel.memoryLimitBytes
         let root = try RenderService.modelDirectory()
         ModelRegistry.customModelsDirectory = root
         TextEncoderModelDownloader.customModelsDirectory = root

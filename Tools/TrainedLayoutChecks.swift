@@ -816,6 +816,174 @@ enum TrainedLayoutChecks {
         let peakRSSGB = Double(ru.ru_maxrss) / Double(1_073_741_824)
         print(String(format: "describe-render summary: drawn=%d/%d, median=%.2fs, worst=%.2fs, total=%.1fs, peakMLX=%.2f GB, peakRSS=%.2f GB", drawn, rawLines.count, medianSec, worstSec, totalSec, peakMLXGB, peakRSSGB))
     }
+
+    @MainActor
+    static func memoryLimitCheck(args: [String]) async throws {
+        let mode = args.first ?? "generate"
+        guard mode == "generate" || mode == "drawover" else {
+            throw Failure("Usage: StoryboardCheck memory-limit-check <generate|drawover> [ADAPTER_PATH]")
+        }
+        let adapterURL = args.dropFirst().first.map { URL(fileURLWithPath: $0) }
+            ?? Localization.resourceRoot.appendingPathComponent("StoryboardStyle.safetensors")
+        guard FileManager.default.isReadableFile(atPath: adapterURL.path) else {
+            throw Failure("Missing style adapter at \(adapterURL.path)")
+        }
+        guard CatalogPaths.existingRoot() != nil else {
+            throw Failure("Install the 3D catalog or set SCENESKETCH_CATALOG_DIR")
+        }
+
+        let expectedLimit = TrainedLayoutModel.memoryLimitBytes
+        let initialLimit = MLX.Memory.memoryLimit
+        print(
+            "memory-limit-check mode=\(mode) expectedLimit=\(expectedLimit) " +
+            "(\(String(format: "%.2f", Double(expectedLimit) / 1_073_741_824.0)) GiB) initialLimit=\(initialLimit)"
+        )
+        MLX.Memory.peakMemory = 0
+
+        var doc = StoryboardDocument()
+        doc.scenes[0].title = "INT. KITCHEN - DAY"
+        doc.frames[0].description = "A woman stands beside the kitchen counter holding a warm ceramic mug in soft morning light."
+        doc.frames[0].seed = 5700
+
+        if mode == "generate" {
+            let rendered = try await RenderService.shared.render(
+                frame: doc.frames[0], document: doc, adapterURL: adapterURL
+            ) { _ in }
+            let postGenLimit = MLX.Memory.memoryLimit
+            let postGenActive = MLX.Memory.activeMemory
+            let postGenPeak = MLX.Memory.peakMemory
+            let postGenFootprint = currentFootprintBytes()
+            let postGenRSS = peakRSSBytes()
+            print(
+                "after-generate: limit=\(postGenLimit) active=\(String(format: "%.2f", Double(postGenActive) / 1_048_576.0)) MiB " +
+                "peakMLX=\(String(format: "%.2f", Double(postGenPeak) / 1_073_741_824.0)) GiB " +
+                "footprint=\(String(format: "%.2f", Double(postGenFootprint) / 1_073_741_824.0)) GiB " +
+                "peakRSS=\(String(format: "%.2f", Double(postGenRSS) / 1_073_741_824.0)) GiB imageBytes=\(rendered.image.count)"
+            )
+            guard postGenLimit == expectedLimit else {
+                throw Failure("Post-generate MLX.Memory.memoryLimit \(postGenLimit) != TrainedLayoutModel.memoryLimitBytes \(expectedLimit)")
+            }
+            guard postGenActive < 256 * 1_024 * 1_024 else {
+                throw Failure("Image generation model remained resident after render: activeMemory=\(postGenActive)")
+            }
+            guard postGenPeak <= expectedLimit else {
+                throw Failure("Post-generate peak MLX memory \(postGenPeak) exceeded limit \(expectedLimit)")
+            }
+        } else {
+            let refPNG = try blankPNGData(width: 1024, height: 576)
+            let (imageBytes, inPipelineLimit, inPipelineActive, inPipelineFootprint) = try await RenderService.shared.withForegroundModel {
+                let pipeline = try await SceneDrawOver.makePipeline(adapter: adapterURL) { _ in }
+                let limit = MLX.Memory.memoryLimit
+                let resident = MLX.Memory.activeMemory
+                let footprint = currentFootprintBytes()
+                let drawing = try await SceneDrawOver.draw(
+                    pipeline: pipeline,
+                    reference: refPNG,
+                    prompt: "A woman stands beside the kitchen counter holding a warm ceramic mug.",
+                    seed: 5700
+                ) { _ in }
+                return (drawing.image.count, limit, resident, footprint)
+            }
+            let postDrawLimit = MLX.Memory.memoryLimit
+            let postDrawActive = MLX.Memory.activeMemory
+            let postDrawPeak = MLX.Memory.peakMemory
+            let postDrawFootprint = currentFootprintBytes()
+            let postDrawRSS = peakRSSBytes()
+            print(
+                "after-drawover: inPipelineLimit=\(inPipelineLimit) " +
+                "inPipelineActive=\(String(format: "%.2f", Double(inPipelineActive) / 1_073_741_824.0)) GiB " +
+                "inPipelineFootprint=\(String(format: "%.2f", Double(inPipelineFootprint) / 1_073_741_824.0)) GiB " +
+                "limit=\(postDrawLimit) active=\(String(format: "%.2f", Double(postDrawActive) / 1_048_576.0)) MiB " +
+                "peakMLX=\(String(format: "%.2f", Double(postDrawPeak) / 1_073_741_824.0)) GiB " +
+                "footprint=\(String(format: "%.2f", Double(postDrawFootprint) / 1_073_741_824.0)) GiB " +
+                "peakRSS=\(String(format: "%.2f", Double(postDrawRSS) / 1_073_741_824.0)) GiB imageBytes=\(imageBytes)"
+            )
+            guard inPipelineLimit == expectedLimit && postDrawLimit == expectedLimit else {
+                throw Failure("SceneDrawOver.makePipeline MLX.Memory.memoryLimit \(inPipelineLimit)/\(postDrawLimit) != TrainedLayoutModel.memoryLimitBytes \(expectedLimit)")
+            }
+            guard postDrawActive < 256 * 1_024 * 1_024 else {
+                throw Failure("Draw-over pipeline remained resident after release: activeMemory=\(postDrawActive)")
+            }
+            guard postDrawPeak <= expectedLimit else {
+                throw Failure("Post-drawover peak MLX memory \(postDrawPeak) exceeded limit \(expectedLimit)")
+            }
+        }
+
+        let layout = try await RenderService.shared.layoutScenes(
+            in: doc, ids: [doc.frames[0].id], descriptionDriven: true,
+            phaseHook: { phase in
+                let active = MLX.Memory.activeMemory
+                let peak = MLX.Memory.peakMemory
+                let footprint = currentFootprintBytes()
+                print(
+                    "layout-phase=\(phase.rawValue): limit=\(MLX.Memory.memoryLimit) " +
+                    "active=\(String(format: "%.2f", Double(active) / 1_073_741_824.0)) GiB " +
+                    "peakMLX=\(String(format: "%.2f", Double(peak) / 1_073_741_824.0)) GiB " +
+                    "footprint=\(String(format: "%.2f", Double(footprint) / 1_073_741_824.0)) GiB"
+                )
+            }
+        )
+        let postLayoutLimit = MLX.Memory.memoryLimit
+        let postLayoutActive = MLX.Memory.activeMemory
+        let postLayoutPeak = MLX.Memory.peakMemory
+        let postLayoutFootprint = currentFootprintBytes()
+        let postLayoutRSS = peakRSSBytes()
+        print(
+            "after-layout: limit=\(postLayoutLimit) active=\(String(format: "%.2f", Double(postLayoutActive) / 1_048_576.0)) MiB " +
+            "peakMLX=\(String(format: "%.2f", Double(postLayoutPeak) / 1_073_741_824.0)) GiB " +
+            "footprint=\(String(format: "%.2f", Double(postLayoutFootprint) / 1_073_741_824.0)) GiB " +
+            "peakRSS=\(String(format: "%.2f", Double(postLayoutRSS) / 1_073_741_824.0)) GiB shots=\(layout.shots.count)"
+        )
+        guard layout.shots.count == 1 else {
+            throw Failure("Expected 1 laid out shot, got \(layout.shots.count)")
+        }
+        guard postLayoutLimit == expectedLimit else {
+            throw Failure("Post-layout MLX.Memory.memoryLimit \(postLayoutLimit) != TrainedLayoutModel.memoryLimitBytes \(expectedLimit)")
+        }
+        guard postLayoutActive < 256 * 1_024 * 1_024 else {
+            throw Failure("Layout model remained resident after unload: activeMemory=\(postLayoutActive)")
+        }
+        guard postLayoutPeak <= expectedLimit else {
+            throw Failure("Overall peak MLX memory \(postLayoutPeak) exceeded limit \(expectedLimit)")
+        }
+        print("PASS memory-limit-check (\(mode)): limit=\(expectedLimit), peakMLX=\(String(format: "%.2f", Double(postLayoutPeak) / 1_073_741_824.0)) GiB, peakRSS=\(String(format: "%.2f", Double(postLayoutRSS) / 1_073_741_824.0)) GiB")
+    }
+
+    private static func blankPNGData(width: Int, height: Int) throws -> Data {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            throw Failure("Could not allocate bitmap")
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = rep.representation(using: .png, properties: [:]) else {
+            throw Failure("Could not encode PNG")
+        }
+        return data
+    }
+
+    private static func peakRSSBytes() -> Int {
+        var ru = rusage()
+        getrusage(RUSAGE_SELF, &ru)
+        return ru.ru_maxrss
+    }
+
+    private static func currentFootprintBytes() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let code = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return code == KERN_SUCCESS ? info.phys_footprint : 0
+    }
 }
 
 private final class LockedFlag: @unchecked Sendable {

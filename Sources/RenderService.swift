@@ -258,6 +258,7 @@ actor RenderService {
         return try await Task.detached(priority: .userInitiated) {
             let context = try StoryContext(frame: frame, document: document ?? StoryboardDocument())
             try ModelPaths.require(.drawing)
+            MLX.Memory.memoryLimit = TrainedLayoutModel.memoryLimitBytes
             let root = try Self.modelDirectory()
             ModelRegistry.customModelsDirectory = root
             TextEncoderModelDownloader.customModelsDirectory = root

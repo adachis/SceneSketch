@@ -66,6 +66,10 @@ struct StoryboardCheck {
             do { try await TrainedLayoutChecks.describeRender(args: Array(args.dropFirst())) }
             catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
             return
+        } else if mode == "memory-limit-check" {
+            do { try await TrainedLayoutChecks.memoryLimitCheck(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
         } else if mode == "sentence-render" {
             guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
             do {
