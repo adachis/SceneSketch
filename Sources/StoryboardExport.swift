@@ -60,10 +60,70 @@ struct ExportParticipant: Codable, Equatable, Sendable {
 }
 
 enum StoryboardExporter {
+    struct Prepared: Sendable {
+        var document: StoryboardDocument
+        var failedShots: [UUID: String] = [:]
+
+        var warning: String? {
+            let labels = document.frames.compactMap { failedShots[$0.id] }
+            guard !labels.isEmpty else { return nil }
+            return L("3D views unavailable for these shots: %@", labels.joined(separator: ", "))
+        }
+    }
+
+    static func renderMissing3DImages(
+        document: StoryboardDocument, scenes: Set<UUID>, service: RenderService
+    ) async throws -> Prepared {
+        var result = Prepared(document: document)
+        var numbers: [UUID: Int] = [:]
+        for (index, frame) in document.frames.enumerated() {
+            try Task.checkCancellation()
+            guard let sceneID = frame.sceneID, scenes.contains(sceneID) else { continue }
+            numbers[sceneID, default: 0] += 1
+            guard (frame.renderedKind != .drawOver && frame.renderedKind != .pencil || document.isImageStale(for: frame)),
+                  let scene = document.resolvedScene3D(for: frame) else { continue }
+            do {
+                guard CatalogPaths.isInstalled(), let fingerprint = scene.sceneFingerprint else {
+                    throw ExportError.encoding
+                }
+                let png = try await service.render3DPreview(scene3D: scene, waitForAvailability: true)
+                try Task.checkCancellation()
+                result.document.frames[index].image = png
+                result.document.frames[index].renderedKind = .pencil
+                result.document.frames[index].renderedSceneFingerprint = fingerprint
+                result.document.frames[index].approved = false
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                let sceneNumber = document.scenes.firstIndex { $0.id == sceneID }.map { $0 + 1 } ?? 1
+                let number = frame.details.number.isEmpty ? String(numbers[sceneID, default: 1]) : frame.details.number
+                result.failedShots[frame.id] = L("Scene %@ · Shot %@", String(sceneNumber), number) + " — " + frame.title
+                result.document.frames[index].image = try unavailableImage()
+                result.document.frames[index].renderedKind = nil
+                result.document.frames[index].renderedSceneFingerprint = nil
+                result.document.frames[index].approved = false
+            }
+        }
+        return result
+    }
+
+    static func renderedPDF(
+        document: StoryboardDocument, scenes: Set<UUID>, options: StoryboardExportOptions, service: RenderService
+    ) async throws -> (data: Data, warning: String?) {
+        let prepared = try await renderMissing3DImages(document: document, scenes: scenes, service: service)
+        let work = Task.detached(priority: .userInitiated) {
+            try pdf(document: prepared.document, scenes: scenes, options: options, unavailable: Set(prepared.failedShots.keys))
+        }
+        let data = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        return (data, prepared.warning)
+    }
+
     static func shots(document: StoryboardDocument, scenes: Set<UUID>, includeUnrendered: Bool = true) throws -> [ExportShot] {
         var result: [ExportShot] = []
         for (sceneIndex, scene) in document.scenes.enumerated() where scenes.contains(scene.id) {
-            for (index, frame) in document.frames.filter({ $0.sceneID == scene.id }).enumerated() {
+            for (index, var frame) in document.frames.filter({ $0.sceneID == scene.id }).enumerated() {
+                frame.image = document.currentImage(for: frame)
                 if !includeUnrendered && frame.image == nil { continue }
                 let linked = EntityTokens.mentioned(frame.description, entities: document.entities)
                 result.append(ExportShot(sceneNumber: sceneIndex + 1, scene: scene,
@@ -77,7 +137,7 @@ enum StoryboardExporter {
         return result
     }
 
-    static func pdf(document: StoryboardDocument, scenes: Set<UUID>, options: StoryboardExportOptions) throws -> Data {
+    static func pdf(document: StoryboardDocument, scenes: Set<UUID>, options: StoryboardExportOptions, unavailable: Set<UUID> = []) throws -> Data {
         let shots = try shots(document: document, scenes: scenes, includeUnrendered: options.includeUnrendered)
         let size = options.pageSize
         let columns = options.layout.columns(options.orientation), rows = options.layout.rawValue / columns
@@ -103,7 +163,7 @@ enum StoryboardExporter {
                 let x = margin + CGFloat(index % columns) * (cardSize.width + gap)
                 let y = top + CGFloat(index / columns) * (cardSize.height + gap)
                 let card = CGRect(origin: CGPoint(x: x, y: y), size: cardSize)
-                let overflow = drawCard(context, shot: shot, card: card, height: size.height, options: options)
+                let overflow = drawCard(context, shot: shot, card: card, height: size.height, options: options, unavailable: unavailable.contains(shot.frame.id))
                 if !overflow.isEmpty { continuations.append((shot.label + " — " + shot.frame.title, overflow)) }
             }
             footer(context, size: size, page: pageIndex + 1)
@@ -129,7 +189,7 @@ enum StoryboardExporter {
         return data as Data
     }
 
-    private static func drawCard(_ context: CGContext, shot: ExportShot, card: CGRect, height: CGFloat, options: StoryboardExportOptions) -> String {
+    private static func drawCard(_ context: CGContext, shot: ExportShot, card: CGRect, height: CGFloat, options: StoryboardExportOptions, unavailable: Bool) -> String {
         let inset: CGFloat = 7
         let notes = noteText(shot, options: options)
         let hasNotes = !notes.isEmpty
@@ -146,7 +206,9 @@ enum StoryboardExporter {
         let availableHeight = max(20, card.height - labelHeight - (hasNotes && !sideNotes ? 40 : 9))
         let imageHeight = min(imageWidth * 9 / 16, availableHeight)
         let imageRect = CGRect(x: card.minX + inset, y: card.minY + labelHeight, width: imageWidth, height: imageHeight)
-        if let imageData = shot.frame.image, let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+        if unavailable {
+            drawUnavailable(context, rect: imageRect, height: height, fontSize: 8)
+        } else if let imageData = shot.frame.image, let source = CGImageSourceCreateWithData(imageData as CFData, nil),
            let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
             let scale = min(imageRect.width / CGFloat(image.width), imageRect.height / CGFloat(image.height))
             let rendered = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
@@ -166,6 +228,30 @@ enum StoryboardExporter {
             return notes
         }
         return ""
+    }
+
+    private static func drawUnavailable(_ context: CGContext, rect: CGRect, height: CGFloat, fontSize: CGFloat) {
+        context.setFillColor(gray: 0.96, alpha: 1)
+        context.fill(flip(rect, height))
+        _ = text(context, L("3D view unavailable"),
+                 rect: CGRect(x: rect.minX + fontSize, y: rect.midY - fontSize, width: rect.width - fontSize * 2, height: fontSize * 2),
+                 height: height, fontSize: fontSize)
+    }
+
+    private static func unavailableImage() throws -> Data {
+        guard let context = CGContext(data: nil, width: 1024, height: 576, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw ExportError.encoding
+        }
+        drawUnavailable(context, rect: CGRect(x: 0, y: 0, width: 1024, height: 576), height: 576, fontSize: 28)
+        let data = NSMutableData()
+        guard let image = context.makeImage(),
+              let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+            throw ExportError.encoding
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw ExportError.encoding }
+        return data as Data
     }
 
     private static func noteText(_ shot: ExportShot, options: StoryboardExportOptions) -> String {
@@ -251,6 +337,7 @@ enum StoryboardExporter {
         let json = ExportData(title: document.title, production: document.production, scenes: document.scenes.filter { scenes.contains($0.id) },
                               shots: rows.map { ExportData.Shot(id: $0.frame.id, sceneID: $0.scene.id, number: $0.number, title: $0.frame.title, size: $0.frame.shot.rawValue, description: $0.description, details: $0.frame.details, image: $0.frame.image == nil ? nil : imageName($0), characters: includeCharacters ? $0.characters : nil, props: includeProps ? $0.props : nil) })
         try encoder.encode(json).write(to: staging.appendingPathComponent("storyboard.json"))
+        try Task.checkCancellation()
         try fm.moveItem(at: staging, to: folder)
     }
 

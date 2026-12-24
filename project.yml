@@ -32,6 +32,12 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        excludes:
+          - Renderer
+          - Renderer/**
+        buildPhase: resources
+      - path: Resources/Renderer
+        type: folder
         buildPhase: resources
     dependencies:
       - package: Flux2Swift
@@ -55,8 +61,8 @@ targets:
         CFBundleName: SceneSketch
         CFBundleDisplayName: SceneSketch
         CFBundleIconFile: AppIcon
-        CFBundleShortVersionString: '1.2.1'
-        CFBundleVersion: '8'
+        CFBundleShortVersionString: '2.0.0'
+        CFBundleVersion: '90'
         LSMinimumSystemVersion: '15.0'
         NSHighResolutionCapable: true
         CFBundleDocumentTypes:

@@ -13,14 +13,20 @@ final class ImportDescription {
     private(set) var failure: String?
     private var task: Task<Void, Never>?
     private var taskID: UUID?
-    private var pending: [ScreenplayDraft] = []
+    private struct Pending {
+        let draft: ScreenplayDraft
+        let onComplete: @MainActor (Set<UUID>) -> Void
+    }
+
+    private var pending: [Pending] = []
     private var originals: [UUID: String] = [:]
 
     func enqueue(_ draft: ScreenplayDraft, document: Binding<StoryboardDocument>, undoManager: UndoManager?,
-                 service: RenderService = .shared) {
+                 service: RenderService = .shared,
+                 onComplete: @escaping @MainActor (Set<UUID>) -> Void = { _ in }) {
         guard !draft.frames.isEmpty else { return }
         for frame in draft.frames { originals[frame.id] = frame.description }
-        pending.append(draft)
+        pending.append(Pending(draft: draft, onComplete: onComplete))
         guard task == nil else { return }
         failure = nil
         progress = Progress(current: 1, total: draft.frames.count, paused: false)
@@ -36,7 +42,8 @@ final class ImportDescription {
                 }
             }
             while !pending.isEmpty && !Task.isCancelled {
-                let next = pending.removeFirst()
+                let job = pending.removeFirst()
+                let next = job.draft
                 do {
                     _ = try await service.enrich(draft: next, shouldDescribe: { frame in
                         self.canDescribe(frame.id, in: document.wrappedValue)
@@ -61,6 +68,7 @@ final class ImportDescription {
                 }
                 guard taskID == id else { break }
                 for frame in next.frames { originals.removeValue(forKey: frame.id) }
+                if !Task.isCancelled { job.onComplete(Set(next.frames.map(\.id))) }
             }
         }
     }

@@ -10,6 +10,120 @@ struct StoryboardCheck {
     static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let mode = args.first else { return }
+        if mode == "drawover-cases" {
+            try await DrawOverChecks.run(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-lifecycle" {
+            try await DrawOverChecks.lifecycle(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-people" {
+            try await DrawOverChecks.checkPeople(Array(args.dropFirst()))
+            return
+        } else if mode == "drawover-screenshots" {
+            try await DrawOverChecks.screenshots(Array(args.dropFirst()))
+            return
+        } else if mode == "renderer-decisions" {
+            try await ReleaseCandidateChecks.rendererDecisions(
+                input: URL(fileURLWithPath: args[1], isDirectory: true),
+                output: URL(fileURLWithPath: args[2], isDirectory: true)
+            )
+            return
+        } else if mode == "catalog-http-check" {
+            try await ReleaseCandidateChecks.catalogHTTP(server: URL(string: args[1])!)
+            return
+        } else if mode == "catalog-file-check" || mode == "release-board-check" {
+            guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            let input = URL(fileURLWithPath: args[1])
+            let output = URL(fileURLWithPath: args[2], isDirectory: true)
+            if mode == "catalog-file-check" { try await ReleaseCandidateChecks.catalog(zip: input, output: output) }
+            else { try await ReleaseCandidateChecks.board(script: input, output: output) }
+            return
+        } else if mode == "description-layout-check" {
+            do { try await DescriptionLayoutChecks.run(mode: args[1], output: URL(fileURLWithPath: args[2], isDirectory: true)) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-1" {
+            do { try TrainedLayoutChecks.proof1Prompts(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-2" {
+            do { try await TrainedLayoutChecks.proof2Generation(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-3" {
+            do { try TrainedLayoutChecks.proof3Repair(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-4" {
+            do { try await TrainedLayoutChecks.proof4Looking(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "trained-proof-5" {
+            do { try await TrainedLayoutChecks.proof5AppFacts() }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "describe-render" {
+            do { try await TrainedLayoutChecks.describeRender(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "memory-limit-check" {
+            do { try await TrainedLayoutChecks.memoryLimitCheck(args: Array(args.dropFirst())) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "sentence-render" {
+            guard args.count == 3 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            do {
+                try await SentencePanelChecks.run(input: URL(fileURLWithPath: args[1]),
+                                                  output: URL(fileURLWithPath: args[2], isDirectory: true))
+            } catch {
+                print("FAIL: \(error.localizedDescription)")
+                exit(1)
+            }
+            return
+        } else if mode == "layout3d-cases" {
+            try await SceneLayoutChecks.run(args: Array(args.dropFirst()))
+            return
+        } else if mode == "layout3d-cancel" {
+            do { try await SceneLayoutChecks.cancelCachedLayout() }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "layout3d-screenshots" {
+            try await SceneLayoutChecks.screenshots(args: Array(args.dropFirst()))
+            return
+        } else if mode == "layout3d-review" {
+            do { try await SceneLayoutReviewChecks.run(filter: args.dropFirst().first) }
+            catch { print(error.localizedDescription); exit(1) }
+            return
+        } else if mode == "layout3d-inference" {
+            do { try await SceneLayoutInferenceChecks.run() }
+            catch { print(error.localizedDescription); exit(1) }
+            return
+        } else if mode == "layout3d-unit" {
+            do { try await SceneLayoutChecks.unit() }
+            catch { print(error.localizedDescription); exit(1) }
+            return
+        } else if mode == "render3d" {
+            try await Scene3DChecks.runRender3D(args: Array(args.dropFirst()))
+            return
+        } else if mode == "scene3d-cases" {
+            try await Scene3DChecks.runCases()
+            return
+        } else if mode == "editor3d-cases" {
+            try await Scene3DChecks.runEditorCases()
+            return
+        } else if mode == "stage2-swift-regression" {
+            do { try await Scene3DChecks.runSwiftRegression(args[1]) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(1) }
+            return
+        } else if mode == "scene3d-screenshots" {
+            guard args.count >= 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            try Scene3DChecks.runScreenshots(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
+            return
+        } else if mode == "editor3d-screenshots" {
+            guard args.count >= 2 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            try await Scene3DChecks.runEditorScreenshots(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
+            return
+        }
         let root = try RenderService.modelDirectory()
         TextEncoderModelDownloader.customModelsDirectory = root
         TextEncoderModelDownloader.reconfigureHubApi()
@@ -127,6 +241,20 @@ struct StoryboardCheck {
             try result.image.write(to: URL(fileURLWithPath: args[5]))
             print(result.prompt)
         } else if mode == "document" {
+            if args.count == 2 {
+                let url = URL(fileURLWithPath: args[1])
+                let saved = try Data(contentsOf: url)
+                let reopened = try StoryboardDocument(data: saved)
+                precondition(!CatalogPaths.isInstalled())
+                precondition(reopened.frames.allSatisfy { $0.scene3D == nil })
+                precondition(reopened.frames.contains { $0.approved && reopened.currentImage(for: $0) != nil })
+                let originalPayload = try JSONValue.decodeObject(from: saved)
+                let resavedPayload = try JSONValue.decodeObject(from: reopened.encodedData())
+                let onDisk = try Data(contentsOf: url)
+                precondition(resavedPayload == originalPayload && onDisk == saved)
+                print("PASS: opening the legacy board left the file untouched and preserved its complete payload across a save.")
+                return
+            }
             var original = StoryboardDocument()
             original.frames[0].description = "Two hikers on a bridge"
             original.frames[0].image = Data([1, 2, 3])

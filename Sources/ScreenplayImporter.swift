@@ -44,6 +44,9 @@ struct ScreenplayDraft: Identifiable, Sendable {
             importedSpeakers[frame.id] = precedingSpeakers[originalID]
         }
         if original.title == "Untitled story" || original.title == L("Untitled story") { result.title = title }
+        if result.production.period == nil {
+            result.production.period = .guess(from: scenes.map(\.sourceText).joined(separator: "\n"))
+        }
         let importedEntityIDs = Set(mapping.values)
         let imported = ScreenplayDraft(
             title: title,
@@ -118,26 +121,6 @@ enum ScreenplayImporter {
         default:
             return parseText(try String(contentsOf: url, encoding: .utf8), title: title)
         }
-    }
-
-    /// Reads a screenplay and filters location descriptions using the enrichment model (or 4B fallback).
-    static func read(
-        _ url: URL,
-        modelRoot: URL,
-        forceFallback: Bool = false,
-        progress: @escaping @Sendable (String) -> Void
-    ) async throws -> ScreenplayDraft {
-        var draft = try read(url, progress: progress)
-        guard draft.entities.contains(where: { $0.kind == .location && !$0.description.isEmpty }) else {
-            return draft
-        }
-        progress(L("Checking location descriptions…"))
-        let session = try await ShotEnricher.Session.load(modelRoot: modelRoot, forceFallback: forceFallback)
-        await ScreenplayBible.filterLocations(entities: &draft.entities, scenes: draft.scenes, frames: draft.frames) { name, line in
-            try await session.judgeLocation(name: name, description: line)
-        }
-        await session.unload()
-        return draft
     }
 
     struct PositionedScriptLine {

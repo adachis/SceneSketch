@@ -1,9 +1,10 @@
 .build/
-build/
+/build/
 *.xcodeproj/
 *.xcworkspace/
 .DS_Store
 Resources/*.safetensors
+Resources/SceneLayoutAdapter.json
 Models/
 *.log
 dist/

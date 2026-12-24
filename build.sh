@@ -10,6 +10,21 @@ if [[ ! -f Resources/StoryboardStyle.safetensors ]]; then
   echo "Missing Resources/StoryboardStyle.safetensors" >&2
   exit 1
 fi
+for name in SceneLayoutAdapter.safetensors SceneLayoutAdapter.json; do
+  if [[ ! -f "Resources/$name" && -f "../LoRA/$name" ]]; then
+    cp "../LoRA/$name" "Resources/$name"
+  fi
+  if [[ ! -f "Resources/$name" ]]; then
+    echo "Missing Resources/$name" >&2
+    exit 1
+  fi
+done
+EXPECTED_ADAPTER_SHA="640b437efcbd817ad0574f9ac95dbd07dbd288371ee5125602836ec902758428"
+ACTUAL_ADAPTER_SHA="$(shasum -a 256 Resources/SceneLayoutAdapter.safetensors | awk '{print $1}')"
+if [[ "$ACTUAL_ADAPTER_SHA" != "$EXPECTED_ADAPTER_SHA" ]]; then
+  echo "SceneLayoutAdapter.safetensors does not match this version of the app (got $ACTUAL_ADAPTER_SHA)" >&2
+  exit 1
+fi
 xcodegen generate
 mkdir -p Storyboard.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 cp Package.resolved Storyboard.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
@@ -35,12 +50,18 @@ ditto --norsrc --noextattr "$APP_PATH" "$STAGED_APP"
 xattr -cr "$STAGED_APP"
 strip -S "$STAGED_APP/Contents/MacOS/SceneSketch"
 SIGN_IDENTITY="${STORYBOARD_SIGN_IDENTITY:--}"
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
+if [[ "${STORYBOARD_UNSIGNED:-0}" == 1 ]]; then
+  if codesign -d "$STAGED_APP/Contents/MacOS/SceneSketch" 2>/dev/null; then
+    codesign --remove-signature "$STAGED_APP/Contents/MacOS/SceneSketch"
+  fi
+elif [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --deep --sign - "$STAGED_APP"
 else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGED_APP"
 fi
-codesign --verify --deep --strict "$STAGED_APP"
+if [[ "${STORYBOARD_UNSIGNED:-0}" != 1 ]]; then
+  codesign --verify --deep --strict "$STAGED_APP"
+fi
 mkdir -p "$PROJECT_ROOT/dist"
 ditto --norsrc --noextattr -c -k --keepParent "$STAGED_APP" "$PROJECT_ROOT/dist/SceneSketch.zip"
 echo "Built $PROJECT_ROOT/dist/SceneSketch.zip"

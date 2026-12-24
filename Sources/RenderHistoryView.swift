@@ -17,15 +17,18 @@ struct RenderHistoryView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         FrameImage(data: version.image).frame(width: 160, height: 90)
                         if version.createdAt.timeIntervalSince1970 > 0 { Text(version.createdAt, format: .dateTime.month().day().hour().minute()).font(.caption) }
+                        if version.renderKind == .scene3D { Text(L("3D render")).font(.caption).foregroundStyle(.secondary) }
                         if let index, version.id == document.frames[index].imageRevision { Text(L("Current image")).font(.caption.bold()) }
                     }.padding(.vertical, 5).tag(version.id)
                 }.frame(width: 200)
                 if let selected {
                     VStack(alignment: .leading, spacing: 12) {
                         FrameImage(data: selected.image).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        DisclosureGroup(L("Rendered prompt")) { ScrollView { Text(selected.prompt).font(.caption).textSelection(.enabled) }.frame(maxHeight: 100) }
+                        if !selected.prompt.isEmpty {
+                            DisclosureGroup(L("Rendered prompt")) { ScrollView { Text(selected.prompt).font(.caption).textSelection(.enabled) }.frame(maxHeight: 100) }
+                        }
                         HStack {
-                            Text(L("Seed: %@", String(selected.seed))).font(.caption).foregroundStyle(.secondary)
+                            Text(versionLabel(selected)).font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button(L("Restore shot description")) {
                                 guard let index else { return }
@@ -41,4 +44,12 @@ struct RenderHistoryView: View {
             }
         }.frame(width: 1000, height: 650).onAppear { selection = versions.first?.id }
     }
+    private func versionLabel(_ version: RenderVersion) -> String {
+        switch version.renderKind {
+        case .scene3D: L("3D render")
+        case .pencil: L("Pencil panel")
+        default: L("Seed: %@", String(version.seed))
+        }
+    }
+
 }

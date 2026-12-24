@@ -68,7 +68,7 @@ enum ShotEnricher {
         return .qwen3_4B(text)
     }
 
-    actor Session: ShotEnrichmentSession {
+    actor Session: ShotEnrichmentSession, SceneLayoutChoosing {
         let choice: EnrichmentModelChoice
         private var container: ModelContainer?
         private var previousCacheLimit: Int?
@@ -106,6 +106,68 @@ enum ShotEnricher {
             if let previousCacheLimit {
                 MLX.Memory.cacheLimit = previousCacheLimit
                 self.previousCacheLimit = nil
+            }
+        }
+
+        func choose(context: String, slots: [LayoutSlot], scratchpad: Bool) async throws -> [String] {
+            guard let container else { throw CancellationError() }
+            return try await SceneLayoutModel.choose(with: container, context: context, slots: slots, scratchpad: scratchpad)
+        }
+
+        func chooseForCast(scene: String, groups: [LayoutQuestionGroup]) async throws -> [[String]] {
+            guard let container else { throw CancellationError() }
+            return try await SceneLayoutModel.chooseForCast(with: container, scene: scene, groups: groups)
+        }
+
+        func people(in description: String) async throws -> [DescriptionPerson] {
+            guard let container else { throw CancellationError() }
+            let shot = String(description.prefix(2400))
+            let start = ContinuousClock.now
+            defer { LayoutDecisionTrace.write("cast inference elapsed \(start.duration(to: .now))") }
+            let groupMentions = DescriptionCast.groupMentions(in: shot)
+            let instructions = """
+            Return only a JSON array of the people visible in the shot, with one row per distinct person or group.
+            Each row is ["exact words from the shot", number of people, "short appearance traits"]. Use a one-element row when a single person's traits are unknown. Return [] when nobody appears.
+            Include the performer of the main action even when only an occupation or a descriptive role identifies them. If camera wording starts the sentence, still list the people appearing in the frame.
+            Use just the name for a named person. For unnamed people, copy their role or noun phrase. Resolve repeated mentions and pronouns to the same person. A lone acting pronoun can identify an unnamed person.
+            Include the observer in an over-the-shoulder shot and the person whose eyes define a POV, even when the observer has no other action. Exclude people only named as owners, offscreen voices, and people only discussed. Objects, animals, and places are not people.
+            Resolve sex separately for each person. A possessive pronoun describes the owner, not the person or thing owned. Use male or female when supported by the person's pronouns, kinship role, or a clearly gendered name. Don't guess from occupations. Parentheticals and age adjectives describe the person they modify. A teenage person is 13–19. Retain relevant age wording and visible traits, and leave unknown traits blank.
+            """
+            let chat = ChatSession(
+                container, instructions: instructions,
+                generateParameters: .init(maxTokens: min(192, max(72, shot.split(whereSeparator: \.isWhitespace).count * 3)), temperature: 0),
+                additionalContext: ["enable_thinking": false]
+            )
+            let groupHint = groupMentions.isEmpty ? "" :
+                "\nPossible group mentions: " + groupMentions.joined(separator: ", ") +
+                ". For a visible group with a stated number, copy the entire group phrase and use that number for count. A couple of people has count 2."
+            let observers = DescriptionCast.viewpointMentions(in: shot)
+            let viewpointHint = observers.isEmpty ? "" : "\nCamera viewpoint cast: " + observers.joined(separator: ", ")
+            let companions = groupMentions.isEmpty ? [] : DescriptionCast.companionMentions(in: shot)
+            let companionHint = companions.isEmpty ? "" :
+                "\nPossible additional performers outside the named group: " + companions.joined(separator: ", ")
+            let request = shot + groupHint + viewpointHint + companionHint
+            let response = try await chat.respond(to: request + "\n/no_think")
+            try Task.checkCancellation()
+            if let start = response.firstIndex(of: "["), let end = response.lastIndex(of: "]"), start <= end,
+               let people = try? JSONDecoder().decode([DescriptionPerson].self, from: Data(response[start...end].utf8)),
+               !people.isEmpty {
+                return people
+            }
+            return try await verifySentenceSubjects(in: shot, with: container)
+        }
+
+        private func verifySentenceSubjects(in shot: String, with container: ModelContainer) async throws -> [DescriptionPerson] {
+            let subjects = Array(DescriptionCast.sentenceSubjects(in: shot).prefix(12))
+            guard !subjects.isEmpty else { return [] }
+            let slots = subjects.map { LayoutSlot("Is \($0) a person visible in the shot?", ["absent", "present"]) }
+            let context = """
+            Decide which possible subjects are people physically present in the shot.  A name or pronoun that performs an action in the shot can be present.  Ignore words that name locations, objects, or people elsewhere.
+            Shot: \(shot)
+            """
+            let choices = try await SceneLayoutModel.choose(with: container, context: context, slots: slots, scratchpad: false)
+            return zip(subjects, choices).compactMap { subject, choice in
+                choice == "present" ? DescriptionPerson(mention: subject, count: 1, appearance: nil) : nil
             }
         }
 
