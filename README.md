@@ -6,8 +6,6 @@ Story content and reference images stay local.  After the initial model download
 
 [Download SceneSketch](https://github.com/adachis/SceneSketch/releases/latest)
 
-![SceneSketch storyboard workspace with scenes, a rendered frame, and linked character and prop descriptions](docs/images/storyboard.png)
-
 ## Requirements
 
 - Apple Silicon Mac running macOS 15 or later.
@@ -33,8 +31,6 @@ Keep descriptions and reference images for characters, locations, and props.  In
 Adding reference images offers three choices when a description already exists: keep them as visual references, enhance the description, or propose a replacement.  Review generated descriptions before applying them.  Character image analysis focuses on stable physical appearance and excludes clothing and accessories.  Clothing can be entered manually or represented as a separate prop.
 
 Each frame can use up to three reference images in total.  The reference meter shows the current selection.  The app chooses relevant images from the shot and linked library entries; you can override the selection.  Reference images are reduced for memory-efficient rendering, and character references use a face-focused crop when possible.
-
-![Story Library with a reusable television prop and its reference image](docs/images/story-library.png)
 
 ### Screenplay import
 
@@ -88,8 +84,6 @@ Export selected scenes as PDF, PNG images with JSON and CSV data, or a CSV shot 
 The export sheet also offers independent Characters and Props options.  Enabled lists use the library pills in each shot description, preserve first-mention order, and show each entry once.  Plain-text mentions and location pills do not add characters or props.  These names appear under each PDF shot, including when descriptions are hidden, and as optional columns or fields in CSV and JSON exports.
 
 Optional production fields include company, director, storyboard artist, revision, and date.  Shot fields include production number, lens, duration, camera movement, dialogue, and notes.  Paper size is chosen at export unless a preference is saved.
-
-![PDF export with scene selection, layout controls, and optional character and prop lists](docs/images/pdf-export.png)
 
 ### Languages
 
