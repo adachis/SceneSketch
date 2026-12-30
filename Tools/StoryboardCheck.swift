@@ -16,10 +16,10 @@ struct StoryboardCheck {
         if mode == "fidelity" {
             var document = StoryboardDocument()
             document.scenes[0].title = "INT. LIVING ROOM - EVENING"
-            let person = StoryEntity(kind: .character, name: "Mildred", description: "A young girl with an oval face and long straight brown hair.")
+            let person = StoryEntity(kind: .character, name: "Nora", description: "A young girl with an oval face and long straight brown hair.")
             let tv = StoryEntity(kind: .prop, name: "TV", description: "A box-shaped black CRT television with a curved glass screen.")
             document.entities = [person, tv]
-            document.frames[0].description = EntityTokens.token(person.id) + " lowers the binoculars, glancing over to the " + EntityTokens.token(tv.id) + "."
+            document.frames[0].description = EntityTokens.token(person.id) + " lowers the binoculars, glancing toward the " + EntityTokens.token(tv.id) + "."
             if args.count > 3 {
                 let source = try ReferenceImages.cgImage(Data(contentsOf: URL(fileURLWithPath: args[3])), maximumEdge: 2048)
                 let bounds = CGRect(x: Double(source.width) * 0.184, y: Double(source.height) * 0.239, width: Double(source.width) * 0.533, height: Double(source.height) * 0.498)

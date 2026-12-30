@@ -323,7 +323,7 @@ enum ScreenplayBible {
             }
         }
 
-        // 4. Pre-name modifiers before CAPS name: the powerfully built CORIN / A middle-aged woman with very curly red hair, DOTTY / a white woman in her fifties, BERYL
+        // 4. Pre-name modifiers before CAPS name: the broad-shouldered HOLT / An older man with a neat gray beard, EMIL / a Black woman in her forties, RUTH
         let preNameRegex = try! NSRegularExpression(
             pattern: #"(?:^|[.!?;:]\s+|,\s+|\band\s+|\bwhich\s+|\bwhere\s+)(?:[Tt]he|[Aa]n?)\s+([^.!?;:()"\n]{3,80}?)(?:,\s*|\s+)\b"# + capsPat + #"\b"#
         )

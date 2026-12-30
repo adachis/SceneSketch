@@ -27,8 +27,8 @@ enum ParsingChecks {
         precondition(forced.frames[0].sourceText.contains("Mara: Wait."))
         let spokenTransition = ScreenplayImporter.parseText("INT. ROOM - DAY\n\nMara waits.\n\nMARA\nCUT TO:\nA car, please.", title: "Spoken words")
         precondition(spokenTransition.frames.count == 1 && spokenTransition.frames[0].sourceText.contains("Mara: CUT TO: A car, please."))
-        let introduction = ScreenplayImporter.parseText("INT. ROOM - DAY\n\nA NEWS ANCHORWOMAN (20s) sits at a desk.\n\nANCHORWOMAN\nA storm is coming.", title: "Introduction")
-        precondition(introduction.entities.filter { $0.kind == .character }.map(\.name) == ["Anchorwoman"])
+        let introduction = ScreenplayImporter.parseText("INT. ROOM - DAY\n\nA HOTEL RECEPTIONIST (20s) waits by the phone.\n\nRECEPTIONIST\nWe have one room left.", title: "Introduction")
+        precondition(introduction.entities.filter { $0.kind == .character }.map(\.name) == ["Receptionist"])
 
         func p(_ kind: String, _ text: String, page: Bool = false) -> ScriptParagraph { .init(kind: kind, text: text, startsPage: page) }
         let continued = ScreenplayImporter.parse([p("Scene Heading", "INT. ROOM - DAY"), p("Action", "Mara opens the"), p("Action", "heavy door.", page: true)], title: "Continuation")

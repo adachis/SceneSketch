@@ -46,7 +46,7 @@ enum AgeRemapChecks {
             ("SARAH (9) waves from the steps.", "SARAH (11) waves from the steps."),
             ("SARAH (40) sits across from him.", "SARAH (35) sits across from him."),
             ("Walter (70s) looks out the window.", "Walter (early 80s) looks out the window."),
-            ("A NEWS ANCHORWOMAN (20s) sits at a desk.", "A NEWS ANCHORWOMAN (early 20s) sits at a desk."),
+            ("A HOTEL RECEPTIONIST (20s) waits by the phone.", "A HOTEL RECEPTIONIST (early 20s) waits by the phone."),
             ("Sarah (early 40s) pours coffee.", "Sarah (mid 30s) pours coffee."),
 
             // Decades

@@ -20,20 +20,20 @@ enum StagingChecks {
 
     static let positives: [PositiveCase] = [
         .init(
-            name: "Mildred exact with sourceText",
-            input: "Mildred (11, red-cheeked, bespectacled), inside her bedroom, leaning out the window with a pair of binoculars",
-            sourceText: "MILDRED (11, red-cheeked, bespectacled) at the window, looks through binoculars, into the backyard:",
-            subject: "Mildred (11, red-cheeked, bespectacled)",
-            expectedPlace: "from inside her bedroom",
+            name: "Nora exact with sourceText",
+            input: "Nora (34, sunburned, freckled), inside her attic, leaning out the window holding a pair of binoculars",
+            sourceText: "NORA (34, sunburned, freckled) stands at the window, looking through binoculars into the backyard.",
+            subject: "Nora (34, sunburned, freckled)",
+            expectedPlace: "from inside her attic",
             expectedPronoun: "she",
             expectedFragments: ["her hands hold binoculars against her eyes", "leans across the open sill", "into the back yard"]
         ),
         .init(
-            name: "Mildred exact without sourceText",
-            input: "Mildred (11, red-cheeked, bespectacled), inside her bedroom, leaning out the window with a pair of binoculars",
+            name: "Nora exact without sourceText",
+            input: "Nora (34, sunburned, freckled), inside her attic, leaning out the window holding a pair of binoculars",
             sourceText: "",
-            subject: "Mildred (11, red-cheeked, bespectacled)",
-            expectedPlace: "from inside her bedroom",
+            subject: "Nora (34, sunburned, freckled)",
+            expectedPlace: "from inside her attic",
             expectedPronoun: "she",
             expectedFragments: ["her hands hold binoculars against her eyes", "looking out through the window"]
         ),
@@ -234,15 +234,15 @@ enum StagingChecks {
         ),
         .init(
             name: "Already names POV",
-            input: "Mildred's POV through binoculars looking out her bedroom window into the back yard.",
+            input: "Nora's POV through binoculars looking out her bedroom window into the back yard.",
             sourceText: "",
-            expectedExact: "Mildred's POV through binoculars looking out her bedroom window into the back yard."
+            expectedExact: "Nora's POV through binoculars looking out her bedroom window into the back yard."
         ),
         .init(
             name: "Outside looking in (Tom in yard)",
-            input: "Tom, in the yard, looks in the window at Mildred",
+            input: "Tom, in the yard, looks in the window at Nora",
             sourceText: "",
-            expectedExact: "Tom, in the yard, looks in the window at Mildred"
+            expectedExact: "Tom, in the yard, looks in the window at Nora"
         ),
         .init(
             name: "Outside looking through cafe window into room",
@@ -270,27 +270,27 @@ enum StagingChecks {
         ),
         .init(
             name: "Looking at window itself",
-            input: "Mildred looks at the frosted bedroom window.",
+            input: "Nora looks at the frosted bedroom window.",
             sourceText: "",
-            expectedExact: "Mildred looks at the frosted bedroom window."
+            expectedExact: "Nora looks at the frosted bedroom window."
         ),
         .init(
             name: "Looking at card on window",
-            input: "Strawn looks to the card on the window, then back to Mildred.",
+            input: "Tom reads the note taped to the window and turns to Nora.",
             sourceText: "",
-            expectedExact: "Strawn looks to the card on the window, then back to Mildred."
+            expectedExact: "Tom reads the note taped to the window and turns to Nora."
         ),
         .init(
             name: "Outdoors without opening",
-            input: "Mildred raises an eyebrow, looking out at the vista beyond.",
+            input: "Nora shades her eyes, looking out at the valley below.",
             sourceText: "",
-            expectedExact: "Mildred raises an eyebrow, looking out at the vista beyond."
+            expectedExact: "Nora shades her eyes, looking out at the valley below."
         ),
         .init(
             name: "Existing lowers binoculars preserved",
-            input: "Mildred lowers the binoculars, glancing over to the TV.",
+            input: "Nora lowers the binoculars, glancing toward the clock.",
             sourceText: "",
-            expectedExact: "Mildred holds the binoculars down at waist level, turning their head and looking at the TV. The hands and binoculars are near the hips, far below the uncovered face."
+            expectedExact: "Nora holds the binoculars down at waist level, turning their head and looking at the clock. The hands and binoculars are near the hips, far below the uncovered face."
         )
     ]
 
